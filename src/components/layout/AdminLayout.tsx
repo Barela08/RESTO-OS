@@ -64,6 +64,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { label: 'Inventory & Stock', href: '/admin/inventory', icon: Package },
     { label: 'Staff Management', href: '/admin/staff', icon: Users },
     { label: 'Owner Analytics', href: '/owner', icon: TrendingUp },
+    { label: 'Notifications & Sync', href: '/admin/notifications', icon: Bell },
     { label: 'Settings', href: '/admin/settings', icon: Settings },
   ];
 

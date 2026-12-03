@@ -1,6 +1,6 @@
 // ====================================================================
 // RESTO OS - Customer Table Session Store
-// Enforces cryptographic verification and server-verified table sessions
+// Enforces cryptographic verification and Firestore-backed table sessions
 // ====================================================================
 
 import { create } from 'zustand';
@@ -8,6 +8,10 @@ import { RestaurantTable, TableSession } from '../types';
 import { dbAdapter } from '../services/databaseAdapter';
 import { EdgeFunctionsClient } from '../services/edgeFunctionsClient';
 import { isLiveSupabaseConfigured } from '../services/supabase';
+import { isFirebaseConfigured } from '../lib/firebase';
+import { TableRepository } from '../services/firebase/tableRepository';
+import { notificationEventService } from '../services/firebase/notificationEventService';
+import { deviceRegistrationService } from '../services/firebase/deviceRegistrationService';
 
 interface SessionState {
   currentSession: TableSession | null;
@@ -54,7 +58,55 @@ const safeSessionStorage = {
 };
 
 export const useSessionStore = create<SessionState>((set, get) => {
-  // Check if session token stored in sessionStorage / localStorage
+  let activeSessionUnsub: (() => void) | null = null;
+
+  const activateCustomerSessionRuntime = (table: RestaurantTable, session: TableSession) => {
+    dbAdapter.registerExternalSession(table, session);
+
+    if (activeSessionUnsub) {
+      activeSessionUnsub();
+      activeSessionUnsub = null;
+    }
+
+    if (isFirebaseConfigured()) {
+      const restaurantId = table.restaurant_id || 'rest-001-main';
+      dbAdapter.reinitializeFirestoreSync(restaurantId);
+
+      // Customer listens silently (notificationEventService strictly disables bells & vibration for 'customer')
+      notificationEventService.startListening({
+        restaurantId,
+        role: 'customer',
+        tableSessionId: session.id,
+      });
+
+      deviceRegistrationService
+        .registerDevice({
+          userId: session.id,
+          restaurantId,
+          role: 'customer',
+          fcmToken: null,
+        })
+        .catch(() => {});
+
+      activeSessionUnsub = TableRepository.subscribeToTableSession(
+        session.id,
+        (fsSession) => {
+          if (!fsSession || fsSession.status === 'COMPLETED' || fsSession.status === 'CLOSED') {
+            set((state) => ({
+              currentSession: state.currentSession
+                ? { ...state.currentSession, status: 'COMPLETED' }
+                : null,
+            }));
+          }
+        },
+        (err) => {
+          notificationEventService.reportSyncError('subscribeToTableSession', err);
+        }
+      );
+    }
+  };
+
+  // Check if session token stored in sessionStorage
   const savedSessionToken = safeSessionStorage.get('resto_customer_session');
   let restoredSession: TableSession | null = null;
   let restoredTable: RestaurantTable | null = null;
@@ -67,13 +119,18 @@ export const useSessionStore = create<SessionState>((set, get) => {
         restoredSession = liveSession;
         restoredTable = dbAdapter.getTables().find(t => t.id === liveSession.table_id) || null;
       } else if (parsed.id && parsed.session_token) {
-        // Fallback for valid server-issued active session
         restoredSession = parsed as TableSession;
-        restoredTable = dbAdapter.getTables().find(t => t.id === parsed.table_id) || null;
+        restoredTable = dbAdapter.getTables().find(t => t.id === parsed.table_id) || parsed.table || null;
       }
     } catch {
       // Ignored
     }
+  }
+
+  if (restoredSession && restoredTable && typeof window !== 'undefined') {
+    const s = restoredSession;
+    const t = restoredTable;
+    setTimeout(() => activateCustomerSessionRuntime(t, s), 0);
   }
 
   return {
@@ -95,8 +152,85 @@ export const useSessionStore = create<SessionState>((set, get) => {
       }
     },
 
-    // Production-ready server-side async verification
+    // Production-ready server-side async verification (Firestore primary)
     verifyAndSetTokenAsync: async (tokenHash: string) => {
+      if (isFirebaseConfigured()) {
+        const fbRes = await TableRepository.verifyQRToken(tokenHash);
+        if (fbRes.valid && fbRes.table && fbRes.session) {
+          const ft = fbRes.table;
+          const fs = fbRes.session;
+
+          const liveTable: RestaurantTable = {
+            id: ft.tableId,
+            restaurant_id: ft.restaurantId,
+            table_number: ft.tableNumber,
+            seating_capacity: ft.seatingCapacity || 4,
+            floor_area: ft.floorArea || 'MAIN_FLOOR',
+            status: (ft.status as any) || 'AVAILABLE',
+            current_waiter_id: ft.currentWaiterId || undefined,
+            is_active: ft.isActive !== false,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          };
+
+          if (liveTable.status === 'CLEANING') {
+            return {
+              valid: false,
+              errorCode: 'TABLE_CLEANING',
+              message: 'This table is currently being sanitized and reset. Please wait a moment or speak with staff.',
+            };
+          }
+
+          if (liveTable.status === 'OUT_OF_SERVICE' || liveTable.status === 'DISABLED') {
+            return {
+              valid: false,
+              errorCode: 'TABLE_UNAVAILABLE',
+              message: 'This table is currently not available for dining.',
+            };
+          }
+
+          const sessionObj: TableSession = {
+            id: fs.sessionId,
+            restaurant_id: fs.restaurantId,
+            table_id: fs.tableId,
+            table: liveTable,
+            qr_token_id: fs.qrTokenId || fbRes.token?.tokenId || `qrt-${ft.tableId}`,
+            session_token: fs.sessionToken,
+            status: 'ACTIVE',
+            opened_at: new Date().toISOString(),
+            guest_count: fs.guestCount || 2,
+            customer_name: fs.customerName || undefined,
+            customer_phone: fs.customerPhone || undefined,
+            created_at: new Date().toISOString(),
+          };
+
+          safeSessionStorage.set('resto_customer_session', JSON.stringify(sessionObj));
+
+          set({
+            currentSession: sessionObj,
+            table: liveTable,
+            isVerified: true,
+            qrTokenHash: tokenHash,
+            isRepeatScanPending: false,
+            repeatRequestId: null,
+          });
+
+          activateCustomerSessionRuntime(liveTable, sessionObj);
+
+          return {
+            valid: true,
+            isRepeatScan: false,
+            message: fbRes.message || 'Table session verified successfully.',
+          };
+        }
+
+        return {
+          valid: false,
+          errorCode: 'INVALID_TOKEN',
+          message: fbRes.message || 'Invalid or expired QR token.',
+        };
+      }
+
       if (isLiveSupabaseConfigured()) {
         const edgeRes = await EdgeFunctionsClient.verifyTableQR({ tokenHash });
         if (edgeRes.success && edgeRes.data) {
@@ -137,6 +271,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
             repeatRequestId: null,
           });
 
+          activateCustomerSessionRuntime(liveTable, sessionObj);
+
           return {
             valid: true,
             isRepeatScan: d.is_resumed,
@@ -151,7 +287,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         }
       }
 
-      // Fallback to synchronous adapter
+      // Fallback to synchronous adapter (offline/unit-test mode)
       return get().verifyAndSetToken(tokenHash);
     },
 
@@ -176,6 +312,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
           isVerified: true,
           qrTokenHash: tokenHash,
         });
+        if (result.table) {
+          activateCustomerSessionRuntime(result.table, result.session);
+        }
         return {
           valid: true,
           isRepeatScan: true,
@@ -192,6 +331,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
           qrTokenHash: tokenHash,
           isRepeatScanPending: false,
         });
+        activateCustomerSessionRuntime(result.table, result.session);
       }
 
       return {
@@ -202,6 +342,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
     },
 
     clearSession: () => {
+      if (activeSessionUnsub) {
+        activeSessionUnsub();
+        activeSessionUnsub = null;
+      }
+      notificationEventService.cleanup();
+      dbAdapter.cleanupFirestoreSync();
       safeSessionStorage.remove('resto_customer_session');
       set({
         currentSession: null,

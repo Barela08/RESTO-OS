@@ -61,11 +61,14 @@ import { getTodayDateString } from '../utils/date';
 import { supabase, isLiveSupabaseConfigured } from './supabase';
 import { EdgeFunctionsClient } from './edgeFunctionsClient';
 import { db, isFirebaseConfigured } from '../lib/firebase';
+import { Unsubscribe } from 'firebase/firestore';
 import {
   WaiterCallRepository,
   OrderRepository,
   TableRepository,
   BillingRepository,
+  notificationEventService,
+  mapFirestoreCallToWaiterCall,
 } from './firebase';
 
 type Listener = () => void;
@@ -360,75 +363,164 @@ class DatabaseAdapter {
   private syncChannel: BroadcastChannel | null = null;
   private isRealtimeConnected: boolean = false;
   private lastSyncTimestamp: string = new Date().toISOString();
+  private firestoreUnsubs: Unsubscribe[] = [];
+  private orderItemsByOrderId: Map<string, OrderItem[]> = new Map();
+
+  private isFirebaseMode(): boolean {
+    return isFirebaseConfigured() && Boolean(db);
+  }
+
+  private parseFirestoreTimestamp(val: any): string {
+    if (!val) return new Date().toISOString();
+    if (typeof val === 'string') return val;
+    if (typeof val.toDate === 'function') return val.toDate().toISOString();
+    if (typeof val.toMillis === 'function') return new Date(val.toMillis()).toISOString();
+    if (val.seconds) return new Date(val.seconds * 1000).toISOString();
+    return new Date().toISOString();
+  }
 
   constructor() {
-    this.initSyncChannel();
-    this.loadFromStorage();
+    if (!this.isFirebaseMode()) {
+      this.initSyncChannel();
+      this.loadFromStorage();
+    } else {
+      this.loadSettingsOnlyFromStorage();
+    }
     this.ensureTodayQRs();
     this.ensurePermanentQRs();
     this.initFirestoreSync();
   }
 
-  public initFirestoreSync() {
-    if (typeof window === 'undefined' || !db) return;
+  public cleanupFirestoreSync() {
+    this.firestoreUnsubs.forEach((unsub) => {
+      try {
+        unsub();
+      } catch {
+        // Ignore unsubscribe error
+      }
+    });
+    this.firestoreUnsubs = [];
+    this.isRealtimeConnected = false;
+  }
+
+  public reinitializeFirestoreSync(restaurantId?: string) {
+    this.cleanupFirestoreSync();
+    this.initFirestoreSync(restaurantId);
+  }
+
+  public initFirestoreSync(restaurantIdOverride?: string) {
+    if (!this.isFirebaseMode() || !db) return;
+
+    const restId = restaurantIdOverride || this.restaurant.id;
+    if (restaurantIdOverride) {
+      this.restaurant.id = restaurantIdOverride;
+    }
 
     try {
-      // 1. Subscribe to Firestore orders across all devices
-      OrderRepository.subscribeToOrders(this.restaurant.id, (firestoreOrders) => {
-        let changed = false;
-        firestoreOrders.forEach((fo) => {
-          const idx = this.orders.findIndex((o) => o.id === fo.orderId);
-          const mappedOrder: Order = {
-            id: fo.orderId,
-            restaurant_id: fo.restaurantId,
-            order_number: fo.orderNumber,
-            table_id: fo.tableId,
-            table_session_id: fo.tableSessionId,
-            customer_name: fo.customerName || undefined,
-            customer_phone: fo.customerPhone || undefined,
-            subtotal_amount: fo.subtotalAmount,
-            cgst_amount: fo.cgstAmount,
-            sgst_amount: fo.sgstAmount,
-            service_charge_amount: 0,
-            discount_amount: fo.discountAmount || 0,
-            total_amount: fo.totalAmount,
-            status: fo.status,
-            special_notes: fo.specialNotes || undefined,
-            items: [],
-            created_at: (fo.createdAt as any)?.toDate
-              ? (fo.createdAt as any).toDate().toISOString()
-              : new Date().toISOString(),
-            updated_at: (fo.updatedAt as any)?.toDate
-              ? (fo.updatedAt as any).toDate().toISOString()
-              : new Date().toISOString(),
-          };
+      // 1. Subscribe to Firestore orderItems for full cross-device item hydration
+      const unsubOrderItems = OrderRepository.subscribeToOrderItems(
+        restId,
+        (firestoreItems) => {
+          const grouped = new Map<string, OrderItem[]>();
+          firestoreItems.forEach((fi) => {
+            const mapped: OrderItem = {
+              id: fi.orderItemId,
+              order_id: fi.orderId,
+              menu_item_id: fi.menuItemId,
+              variant_id: fi.variantId || undefined,
+              item_name: fi.itemName,
+              unit_price: fi.unitPrice,
+              quantity: fi.quantity,
+              total_price: fi.totalPrice,
+              special_instructions: fi.specialInstructions || undefined,
+              status: 'NEW',
+              kitchen_station_id: fi.kitchenStationId || 'stn-1',
+              addons: (fi.addons || []).map((a) => ({ addon_name: a.name, unit_price: a.price })),
+            };
+            const arr = grouped.get(fi.orderId) || [];
+            arr.push(mapped);
+            grouped.set(fi.orderId, arr);
+          });
+          this.orderItemsByOrderId = grouped;
 
-          if (idx >= 0) {
-            mappedOrder.items = this.orders[idx].items;
-            if (
-              this.orders[idx].status !== fo.status ||
-              this.orders[idx].total_amount !== fo.totalAmount
-            ) {
-              this.orders[idx] = { ...this.orders[idx], ...mappedOrder };
-              changed = true;
+          let updated = false;
+          this.orders = this.orders.map((o) => {
+            const hydrated = grouped.get(o.id);
+            if (hydrated && hydrated.length > 0) {
+              updated = true;
+              return { ...o, items: hydrated };
             }
-          } else {
-            this.orders.unshift(mappedOrder);
-            changed = true;
+            return o;
+          });
+          if (updated) {
+            this.notify(false);
           }
-        });
-        if (changed) {
-          this.saveToStorage();
-          this.notify(false);
-        }
-      });
+        },
+        (err) => notificationEventService.reportSyncError('subscribeToOrderItems', err)
+      );
 
-      // 2. Subscribe to Kitchen Tickets
-      OrderRepository.subscribeToKitchenTickets(this.restaurant.id, undefined, (firestoreTickets) => {
-        let changed = false;
-        firestoreTickets.forEach((ft) => {
-          const idx = this.kitchenTickets.findIndex((t) => t.id === ft.ticketId);
-          const mappedTicket: KitchenTicket = {
+      // 2. Subscribe to Firestore orders across all devices (authoritative snapshot)
+      const unsubOrders = OrderRepository.subscribeToOrders(
+        restId,
+        (firestoreOrders) => {
+          const mappedOrders: Order[] = firestoreOrders.map((fo) => {
+            const embedded: OrderItem[] = (fo.items || []).map((it) => ({
+              id: it.orderItemId,
+              order_id: fo.orderId,
+              menu_item_id: it.menuItemId,
+              variant_id: it.variantId || undefined,
+              item_name: it.itemName,
+              unit_price: it.unitPrice,
+              quantity: it.quantity,
+              total_price: it.totalPrice,
+              special_instructions: it.specialInstructions || undefined,
+              status: 'NEW',
+              kitchen_station_id: it.kitchenStationId || 'stn-1',
+              addons: (it.addons || []).map((a) => ({ addon_name: a.name, unit_price: a.price })),
+            }));
+            const collectionItems = this.orderItemsByOrderId.get(fo.orderId);
+            const items = embedded.length > 0 ? embedded : collectionItems || [];
+            const tableRef = this.tables.find(
+              (t) => t.id === fo.tableId || t.table_number === fo.tableNumber
+            );
+
+            return {
+              id: fo.orderId,
+              restaurant_id: fo.restaurantId,
+              order_number: fo.orderNumber,
+              table_id: fo.tableId,
+              table: tableRef,
+              table_session_id: fo.tableSessionId,
+              customer_name: fo.customerName || undefined,
+              customer_phone: fo.customerPhone || undefined,
+              subtotal_amount: fo.subtotalAmount,
+              cgst_amount: fo.cgstAmount,
+              sgst_amount: fo.sgstAmount,
+              service_charge_amount: 0,
+              discount_amount: fo.discountAmount || 0,
+              total_amount: fo.totalAmount,
+              status: fo.status,
+              payment_status: fo.paymentStatus,
+              special_notes: fo.specialNotes || undefined,
+              items,
+              created_at: this.parseFirestoreTimestamp(fo.createdAt),
+              updated_at: this.parseFirestoreTimestamp(fo.updatedAt),
+            } as Order;
+          });
+
+          this.orders = mappedOrders;
+          this.isRealtimeConnected = true;
+          this.notify(false);
+        },
+        (err) => notificationEventService.reportSyncError('subscribeToOrders', err)
+      );
+
+      // 3. Subscribe to Kitchen Tickets
+      const unsubTickets = OrderRepository.subscribeToKitchenTickets(
+        restId,
+        undefined,
+        (firestoreTickets) => {
+          this.kitchenTickets = firestoreTickets.map((ft) => ({
             id: ft.ticketId,
             restaurant_id: ft.restaurantId,
             order_id: ft.orderId,
@@ -448,61 +540,144 @@ class DatabaseAdapter {
               special_instructions: it.specialInstructions,
               status: 'NEW',
             })),
-            created_at: (ft.createdAt as any)?.toDate
-              ? (ft.createdAt as any).toDate().toISOString()
-              : new Date().toISOString(),
-            updated_at: (ft.updatedAt as any)?.toDate
-              ? (ft.updatedAt as any).toDate().toISOString()
-              : new Date().toISOString(),
-          };
+            created_at: this.parseFirestoreTimestamp(ft.createdAt),
+            updated_at: this.parseFirestoreTimestamp(ft.updatedAt),
+          }));
+          this.notify(false);
+        },
+        (err) => notificationEventService.reportSyncError('subscribeToKitchenTickets', err)
+      );
 
-          if (idx >= 0) {
-            if (this.kitchenTickets[idx].status !== ft.status) {
-              this.kitchenTickets[idx] = { ...this.kitchenTickets[idx], ...mappedTicket };
+      // 4. Subscribe to Tables
+      const unsubTables = TableRepository.subscribeToTables(
+        restId,
+        (firestoreTables) => {
+          let changed = false;
+          firestoreTables.forEach((ft) => {
+            const localTable = this.tables.find(
+              (t) => t.id === ft.tableId || t.table_number === ft.tableNumber
+            );
+            if (localTable) {
+              if (
+                localTable.status !== ft.status ||
+                localTable.current_waiter_id !== ft.currentWaiterId
+              ) {
+                localTable.status = ft.status;
+                localTable.current_waiter_id = ft.currentWaiterId;
+                localTable.updated_at = this.parseFirestoreTimestamp(ft.updatedAt);
+                changed = true;
+              }
+            } else {
+              this.tables.push({
+                id: ft.tableId,
+                restaurant_id: ft.restaurantId,
+                table_number: ft.tableNumber,
+                seating_capacity: ft.seatingCapacity,
+                floor_area: ft.floorArea,
+                status: ft.status,
+                current_waiter_id: ft.currentWaiterId,
+                is_active: ft.isActive,
+                created_at: this.parseFirestoreTimestamp(ft.createdAt),
+                updated_at: this.parseFirestoreTimestamp(ft.updatedAt),
+              });
               changed = true;
             }
-          } else {
-            this.kitchenTickets.unshift(mappedTicket);
-            changed = true;
+          });
+          if (changed) {
+            this.notify(false);
           }
-        });
-        if (changed) {
-          this.saveToStorage();
-          this.notify(false);
-        }
-      });
+        },
+        (err) => notificationEventService.reportSyncError('subscribeToTables', err)
+      );
 
-      // 3. Subscribe to Tables
-      TableRepository.subscribeToTables(this.restaurant.id, (firestoreTables) => {
-        let changed = false;
-        firestoreTables.forEach((ft) => {
-          const localTable = this.tables.find(
-            (t) => t.id === ft.tableId || t.table_number === ft.tableNumber
-          );
-          if (localTable) {
-            if (
-              localTable.status !== ft.status ||
-              (ft.currentWaiterId && localTable.current_waiter_id !== ft.currentWaiterId)
-            ) {
-              localTable.status = ft.status;
-              if (ft.currentWaiterId) localTable.current_waiter_id = ft.currentWaiterId;
-              localTable.updated_at = new Date().toISOString();
-              changed = true;
-            }
-          }
-        });
-        if (changed) {
-          this.saveToStorage();
+      // 5. Subscribe to Waiter Calls
+      const unsubCalls = WaiterCallRepository.subscribeToWaiterCalls(
+        restId,
+        'ALL',
+        (firestoreCalls) => {
+          this.waiterCalls = firestoreCalls.map(mapFirestoreCallToWaiterCall);
           this.notify(false);
-        }
-      });
+        },
+        (err) => notificationEventService.reportSyncError('subscribeToWaiterCalls', err)
+      );
+
+      // 6. Subscribe to Payments
+      const unsubPayments = BillingRepository.subscribeToPayments(
+        restId,
+        (firestorePayments) => {
+          this.payments = firestorePayments.map((fp) => ({
+            id: fp.paymentId,
+            restaurant_id: fp.restaurantId,
+            table_session_id: fp.tableSessionId,
+            table_id: '',
+            amount: fp.amount,
+            payment_method: fp.paymentMethod,
+            payment_status: fp.status,
+            transaction_ref: fp.transactionReference,
+            cash_received_amount: fp.cashTenderedAmount,
+            cash_change_amount: fp.cashChangeAmount,
+            confirmed_by_staff_id: fp.verifiedByUserId,
+            confirmed_at: fp.completedAt ? this.parseFirestoreTimestamp(fp.completedAt) : undefined,
+            created_at: this.parseFirestoreTimestamp(fp.createdAt),
+          }));
+          this.notify(false);
+        },
+        (err) => notificationEventService.reportSyncError('subscribeToPayments', err)
+      );
+
+      // 7. Subscribe to Permanent Invoices
+      const unsubInvoices = BillingRepository.subscribeToInvoices(
+        restId,
+        (firestoreInvoices) => {
+          this.invoices = firestoreInvoices.map((fi) => {
+            const matchingPayment = this.payments.find(
+              (p) => p.table_session_id === fi.tableSessionId && p.payment_status === 'PAID'
+            );
+            return {
+              id: fi.invoiceId,
+              restaurant_id: fi.restaurantId,
+              invoice_number: fi.invoiceNumber,
+              payment_id: matchingPayment?.id || '',
+              table_session_id: fi.tableSessionId,
+              table_id: fi.tableId,
+              order_id: fi.orderIds?.[0],
+              customer_name: fi.customerName || 'Guest',
+              customer_phone: fi.customerPhone || undefined,
+              subtotal_amount: fi.subtotalAmount,
+              cgst_rate: this.settings.cgst_rate,
+              cgst_amount: fi.cgstAmount,
+              sgst_rate: this.settings.sgst_rate,
+              sgst_amount: fi.sgstAmount,
+              service_charge_amount: 0,
+              discount_amount: fi.discountAmount || 0,
+              total_amount: fi.netAmount,
+              payment_method: matchingPayment?.payment_method || 'UPI',
+              transaction_ref: matchingPayment?.transaction_ref,
+              issued_at: this.parseFirestoreTimestamp(fi.createdAt),
+            };
+          });
+          this.notify(false);
+        },
+        (err) => notificationEventService.reportSyncError('subscribeToInvoices', err)
+      );
+
+      this.firestoreUnsubs.push(
+        unsubOrderItems,
+        unsubOrders,
+        unsubTickets,
+        unsubTables,
+        unsubCalls,
+        unsubPayments,
+        unsubInvoices
+      );
+      this.isRealtimeConnected = true;
     } catch (err) {
-      console.warn('[databaseAdapter] Firestore sync initialization error:', err);
+      notificationEventService.reportSyncError('initFirestoreSync', err);
     }
   }
 
   private initSyncChannel() {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || this.isFirebaseMode()) return;
     try {
       if ('BroadcastChannel' in window) {
         this.syncChannel = new BroadcastChannel('resto_os_live_sync');
@@ -563,7 +738,22 @@ class DatabaseAdapter {
     };
   }
 
+  private loadSettingsOnlyFromStorage() {
+    try {
+      if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+      const saved = localStorage.getItem('resto_os_db_v2');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.voiceSettings) this.voiceSettings = { ...this.voiceSettings, ...parsed.voiceSettings };
+        if (parsed.paymentSettings) this.paymentSettings = { ...this.paymentSettings, ...parsed.paymentSettings };
+      }
+    } catch {
+      // Use defaults
+    }
+  }
+
   private loadFromStorage() {
+    if (this.isFirebaseMode()) return;
     try {
       if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
       const saved = localStorage.getItem('resto_os_db_v2');
@@ -604,6 +794,17 @@ class DatabaseAdapter {
   private saveToStorage() {
     try {
       if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+      if (this.isFirebaseMode()) {
+        // In Firebase mode, never store cross-device live operational state in localStorage
+        localStorage.setItem(
+          'resto_os_db_v2',
+          JSON.stringify({
+            voiceSettings: this.voiceSettings,
+            paymentSettings: this.paymentSettings,
+          })
+        );
+        return;
+      }
       const payload = {
         tables: this.tables,
         qrTokens: this.qrTokens,
@@ -641,7 +842,7 @@ class DatabaseAdapter {
   private notify(broadcast = true) {
     this.saveToStorage();
     this.lastSyncTimestamp = new Date().toISOString();
-    if (broadcast && this.syncChannel) {
+    if (!this.isFirebaseMode() && broadcast && this.syncChannel) {
       try {
         this.syncChannel.postMessage({ type: 'SYNC', timestamp: Date.now() });
       } catch {
@@ -852,6 +1053,24 @@ class DatabaseAdapter {
     this.saveToStorage();
     this.notify();
     return newSession;
+  }
+
+  public registerExternalSession(table: RestaurantTable, session: TableSession): void {
+    const tIdx = this.tables.findIndex(t => t.id === table.id);
+    if (tIdx >= 0) {
+      this.tables[tIdx] = { ...this.tables[tIdx], ...table };
+    } else {
+      this.tables.push(table);
+    }
+
+    const sIdx = this.sessions.findIndex(s => s.id === session.id);
+    if (sIdx >= 0) {
+      this.sessions[sIdx] = { ...this.sessions[sIdx], ...session };
+    } else {
+      this.sessions.push(session);
+    }
+
+    this.notify(false);
   }
 
   public createTableSession(params: {
@@ -1142,8 +1361,8 @@ class DatabaseAdapter {
     // Kitchen station device receives the ticket via Firestore and plays the kitchen chime.
     this.notify();
 
-    // Background Firestore Persistence
-    if (db) {
+    // Background Firestore Persistence with shared orderId & orderNumber
+    if (db && isFirebaseConfigured()) {
       const enrichedItems = params.items.map((entry) => {
         const menuItem = this.menuItems.find((m) => m.id === entry.menuItemId);
         return {
@@ -1160,6 +1379,8 @@ class DatabaseAdapter {
       });
 
       OrderRepository.createOrder({
+        orderId: order.id,
+        orderNumber: order.order_number,
         restaurantId: this.restaurant.id,
         tableSessionId: session.id,
         tableId: table.id,
@@ -1169,11 +1390,9 @@ class DatabaseAdapter {
         customerName: params.customerName || session.customer_name,
         specialNotes: params.specialNotes,
         idempotencyKey: params.idempotencyKey,
-      }).catch((err) => console.warn('[databaseAdapter] Firestore sync order warning:', err));
-
-      TableRepository.updateTableStatus(this.restaurant.id, table.id, 'OCCUPIED').catch((err) =>
-        console.warn('[TableRepository] Firestore table status warning:', err)
-      );
+      }).catch((err) => {
+        notificationEventService.reportSyncError('placeOrder', err);
+      });
     }
 
     if (isLiveSupabaseConfigured() && typeof window !== 'undefined') {
@@ -1212,28 +1431,35 @@ class DatabaseAdapter {
     specialNotes?: string;
     idempotencyKey?: string;
   }): Promise<Order> {
-    const order = this.placeOrder(params);
-    const session = this.sessions.find((s) => s.id === params.tableSessionId);
-    const table = session ? this.tables.find((t) => t.id === session.table_id) : undefined;
+    if (this.isFirebaseMode() && db) {
+      const session = this.sessions.find((s) => s.id === params.tableSessionId);
+      const table = session ? this.tables.find((t) => t.id === session.table_id) : undefined;
+      if (!session || !table) {
+        throw new Error('Active table session required to place orders.');
+      }
 
-    if (db && table && session) {
+      const orderId = `ord-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+      const orderNumber = `ORD-${new Date().getHours()}${new Date().getMinutes()}-${Math.floor(100 + Math.random() * 900)}`;
+
+      const enrichedItems = params.items.map((entry) => {
+        const menuItem = this.menuItems.find((m) => m.id === entry.menuItemId);
+        return {
+          menuItemId: entry.menuItemId,
+          variantId: entry.variantId,
+          addonIds: entry.addonIds,
+          quantity: entry.quantity,
+          specialInstructions: entry.specialInstructions,
+          name: menuItem?.name,
+          basePrice: menuItem?.base_price,
+          isAvailable: menuItem?.is_available,
+          kitchenStationId: menuItem?.kitchen_station_id,
+        };
+      });
+
       try {
-        const enrichedItems = params.items.map((entry) => {
-          const menuItem = this.menuItems.find((m) => m.id === entry.menuItemId);
-          return {
-            menuItemId: entry.menuItemId,
-            variantId: entry.variantId,
-            addonIds: entry.addonIds,
-            quantity: entry.quantity,
-            specialInstructions: entry.specialInstructions,
-            name: menuItem?.name,
-            basePrice: menuItem?.base_price,
-            isAvailable: menuItem?.is_available,
-            kitchenStationId: menuItem?.kitchen_station_id,
-          };
-        });
-
-        await OrderRepository.createOrder({
+        const fo = await OrderRepository.createOrder({
+          orderId,
+          orderNumber,
           restaurantId: this.restaurant.id,
           tableSessionId: session.id,
           tableId: table.id,
@@ -1245,13 +1471,53 @@ class DatabaseAdapter {
           idempotencyKey: params.idempotencyKey,
         });
 
-        await TableRepository.updateTableStatus(this.restaurant.id, table.id, 'OCCUPIED');
+        const confirmedOrder: Order = {
+          id: fo.orderId,
+          restaurant_id: fo.restaurantId,
+          order_number: fo.orderNumber,
+          table_id: fo.tableId,
+          table,
+          table_session_id: fo.tableSessionId,
+          waiter_id: table.current_waiter_id,
+          customer_name: fo.customerName || undefined,
+          customer_phone: fo.customerPhone || undefined,
+          subtotal_amount: fo.subtotalAmount,
+          cgst_amount: fo.cgstAmount,
+          sgst_amount: fo.sgstAmount,
+          service_charge_amount: 0,
+          discount_amount: fo.discountAmount || 0,
+          total_amount: fo.totalAmount,
+          status: fo.status,
+          special_notes: fo.specialNotes || undefined,
+          items: (fo.items || []).map((it) => ({
+            id: it.orderItemId,
+            order_id: fo.orderId,
+            menu_item_id: it.menuItemId,
+            variant_id: it.variantId || undefined,
+            item_name: it.itemName,
+            unit_price: it.unitPrice,
+            quantity: it.quantity,
+            total_price: it.totalPrice,
+            special_instructions: it.specialInstructions,
+            status: 'NEW',
+            kitchen_station_id: it.kitchenStationId || 'stn-1',
+            addons: [],
+          })),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+
+        this.orders = [confirmedOrder, ...this.orders.filter((o) => o.id !== confirmedOrder.id)];
+        table.status = 'OCCUPIED';
+        this.notify(false);
+        return confirmedOrder;
       } catch (err) {
-        console.warn('[databaseAdapter] Firestore placeOrderAsync write warning:', err);
+        notificationEventService.reportSyncError('placeOrderAsync', err);
+        throw err;
       }
     }
 
-    return order;
+    return this.placeOrder(params);
   }
 
   // ------------------------------------------------------------------
@@ -1546,9 +1812,10 @@ class DatabaseAdapter {
 
     this.notify();
 
-    // 1. Firebase Firestore Write Synchronization
+    // 1. Firebase Firestore Write Synchronization using shared callId
     if (isFirebaseConfigured()) {
       WaiterCallRepository.requestWaiter({
+        callId: call.id,
         restaurantId: this.restaurant.id,
         tableId: session.table_id,
         tableNumber,
@@ -1566,7 +1833,7 @@ class DatabaseAdapter {
           call.id = fc.callId;
         }
       }).catch((err) => {
-        console.warn('[RESTO Firebase] Waiter call sync notice:', err);
+        notificationEventService.reportSyncError('requestService', err);
       });
     }
 
@@ -1609,7 +1876,6 @@ class DatabaseAdapter {
     }
     const tableNumber = table.table_number || 'T-00';
 
-    // Prevent duplicate active calls for the same session while one is ongoing
     const activeCall = this.waiterCalls.find(
       c => c.table_session_id === session.id &&
            c.request_type === params.requestType &&
@@ -1619,7 +1885,6 @@ class DatabaseAdapter {
       return activeCall;
     }
 
-    // Resolve assigned waiter: Table waiter -> Restaurant backup waiter -> default waiter
     const assignedWaiterId = table.current_waiter_id || this.settings.backup_waiter_id || 'st-wtr-1';
     const assignedWaiterStaff = this.staff.find(s => s.id === assignedWaiterId);
     const assignedWaiterName = assignedWaiterStaff ? assignedWaiterStaff.name : 'Floor Captain';
@@ -1627,10 +1892,10 @@ class DatabaseAdapter {
     let callId = `call-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const nowIso = new Date().toISOString();
 
-    // Guarantee write to Firestore
-    if (isFirebaseConfigured()) {
+    if (this.isFirebaseMode()) {
       try {
         const fc = await WaiterCallRepository.requestWaiter({
+          callId,
           restaurantId: this.restaurant.id,
           tableId: session.table_id,
           tableNumber,
@@ -1648,7 +1913,8 @@ class DatabaseAdapter {
           callId = fc.callId;
         }
       } catch (err) {
-        console.warn('[RESTO Firebase] WaiterCallRepository.requestWaiter warning:', err);
+        notificationEventService.reportSyncError('requestServiceAsync', err);
+        throw err;
       }
     }
 
@@ -1685,13 +1951,15 @@ class DatabaseAdapter {
         reference_id: call.id,
         sound_type: 'BELL',
       });
-      this.emitNotificationEvent('REQUEST_BILL', call.id, {
-        call_id: call.id,
-        table_id: session.table_id,
-        table_number: tableNumber,
-        waiter_id: assignedWaiterId,
-        waiter_name: assignedWaiterName,
-      });
+      if (!this.isFirebaseMode()) {
+        this.emitNotificationEvent('REQUEST_BILL', call.id, {
+          call_id: call.id,
+          table_id: session.table_id,
+          table_number: tableNumber,
+          waiter_id: assignedWaiterId,
+          waiter_name: assignedWaiterName,
+        });
+      }
     }
 
     this.addNotification({
@@ -1703,7 +1971,7 @@ class DatabaseAdapter {
       sound_type: 'BELL',
     });
 
-    if (params.requestType === 'CALL_WAITER' || params.requestType === 'ASSISTANCE') {
+    if (!this.isFirebaseMode() && (params.requestType === 'CALL_WAITER' || params.requestType === 'ASSISTANCE')) {
       this.emitNotificationEvent('CALL_WAITER', call.id, {
         call_id: call.id,
         table_id: session.table_id,
@@ -1719,7 +1987,6 @@ class DatabaseAdapter {
 
     this.notify();
 
-    // Supabase PostgreSQL Write Synchronization
     if (isLiveSupabaseConfigured() && call.id.length === 36) {
       supabase.from('waiter_calls').insert({
         restaurant_id: this.restaurant.id,
@@ -1738,9 +2005,46 @@ class DatabaseAdapter {
     return call;
   }
 
+  public async acceptWaiterCallAsync(
+    callId: string,
+    staffId: string = 'st-wtr-1',
+    staffName?: string
+  ): Promise<WaiterCall> {
+    const call = this.waiterCalls.find(c => c.id === callId);
+    if (!call) throw new Error('Waiter call not found');
+
+    const s = this.staff.find(st => st.id === staffId);
+    const resolvedName =
+      staffName || s?.name || (staffId.includes('adm') ? 'Floor Supervisor' : 'Assigned Waiter');
+
+    if (this.isFirebaseMode()) {
+      const updated = await WaiterCallRepository.claimWaiterCall(
+        call.restaurant_id,
+        callId,
+        staffId,
+        resolvedName
+      );
+      call.status = 'ACCEPTED';
+      call.assigned_waiter_id = updated.assignedWaiterId;
+      call.assigned_waiter_name = updated.assignedWaiterName;
+      (call as any).accepted_by = staffId;
+      call.accepted_at = new Date().toISOString();
+      call.acknowledged_at = call.accepted_at;
+      call.updated_at = call.accepted_at;
+      this.notify(false);
+      return call;
+    }
+
+    return this.acceptWaiterCall(callId, staffId);
+  }
+
   public acceptWaiterCall(callId: string, staffId?: string): WaiterCall {
     const call = this.waiterCalls.find(c => c.id === callId);
     if (!call) throw new Error('Waiter call not found');
+
+    if (!['PENDING', 'REQUESTED', 'SENT', 'ESCALATED'].includes(call.status)) {
+      throw new Error(`Call already accepted (${call.status})`);
+    }
 
     call.status = 'ACCEPTED';
     const nowIso = new Date().toISOString();
@@ -1766,13 +2070,14 @@ class DatabaseAdapter {
     this.notify();
 
     if (isFirebaseConfigured()) {
-      WaiterCallRepository.updateCallStatus(
+      WaiterCallRepository.claimWaiterCall(
         call.restaurant_id,
         call.id,
-        'ACCEPTED',
-        staffId,
-        call.assigned_waiter_name
-      ).catch((err) => console.warn('[RESTO Firebase] Accept call warning:', err));
+        staffId || call.assigned_waiter_id || 'st-wtr-1',
+        call.assigned_waiter_name || 'Assigned Waiter'
+      ).catch((err) => {
+        notificationEventService.reportSyncError('acceptWaiterCall', err);
+      });
     }
 
     if (isLiveSupabaseConfigured() && typeof window !== 'undefined' && call.id.length === 36) {
@@ -2351,11 +2656,30 @@ class DatabaseAdapter {
       }
     }
 
-    this.emitNotificationEvent('PAYMENT_RECEIVED', payment.id, {
-      table_number: table?.table_number || 'T-00',
-      amount: payment.amount,
-      method: payment.payment_method,
-    });
+    if (this.isFirebaseMode()) {
+      BillingRepository.generateInvoiceForSession(this.restaurant.id, payment.table_session_id)
+        .then((fi) =>
+          BillingRepository.settlePayment({
+            restaurantId: this.restaurant.id,
+            invoiceId: fi.invoiceId,
+            tableSessionId: payment.table_session_id,
+            tableId: payment.table_id,
+            tableNumber: table?.table_number,
+            amount: payment.amount,
+            paymentMethod: payment.payment_method,
+            transactionReference: invoice.transaction_ref,
+            cashTenderedAmount: params.cashReceivedAmount,
+            verifiedByUserId: params.staffId,
+          })
+        )
+        .catch((err) => notificationEventService.reportSyncError('confirmPayment', err));
+    } else {
+      this.emitNotificationEvent('PAYMENT_RECEIVED', payment.id, {
+        table_number: table?.table_number || 'T-00',
+        amount: payment.amount,
+        method: payment.payment_method,
+      });
+    }
 
     if (isLiveSupabaseConfigured() && typeof window !== 'undefined') {
       if (payment.id && payment.id.length === 36) {
@@ -2433,10 +2757,14 @@ class DatabaseAdapter {
 
     this.notify();
 
-    if (db) {
-      TableRepository.updateTableStatus(this.restaurant.id, table.id, 'CLEANING').catch((err) =>
-        console.warn('[TableRepository] Table status update to CLEANING warning:', err)
-      );
+    if (this.isFirebaseMode()) {
+      TableRepository.closeTableSessionAndUpdateTable({
+        restaurantId: this.restaurant.id,
+        tableId: table.id,
+        tableNumber: table.table_number,
+        nextTableStatus: 'CLEANING',
+        tableSessionId: activeSession?.id,
+      }).catch((err) => notificationEventService.reportSyncError('completeTableService', err));
     }
 
     if (isLiveSupabaseConfigured() && typeof window !== 'undefined' && table.id.length === 36) {
@@ -2446,10 +2774,12 @@ class DatabaseAdapter {
       }).eq('id', table.id).then(() => {}, (err: any) => console.error('[RESTO Supabase] Table cleaning update warning:', err));
     }
 
-    this.emitNotificationEvent('TABLE_CLEANING', table.id, {
-      table_number: table.table_number,
-      staff_id: staffId,
-    });
+    if (!this.isFirebaseMode()) {
+      this.emitNotificationEvent('TABLE_CLEANING', table.id, {
+        table_number: table.table_number,
+        staff_id: staffId,
+      });
+    }
 
     return { table, session: activeSession || null };
   }
@@ -2681,6 +3011,42 @@ class DatabaseAdapter {
     this.notificationEvents.unshift(event);
     if (this.notificationEvents.length > 200) {
       this.notificationEvents.pop();
+    }
+
+    if (this.isFirebaseMode()) {
+      // Persist to Firestore so all devices receive via onSnapshot instead of BroadcastChannel
+      const persistentType =
+        eventType === 'NEW_TABLE_ORDER' ? 'NEW_ORDER' : (eventType as any);
+      if (
+        [
+          'NEW_ORDER',
+          'ORDER_PREPARING',
+          'ORDER_READY',
+          'CALL_WAITER',
+          'REQUEST_BILL',
+          'PAYMENT_RECEIVED',
+          'TABLE_CLEANING',
+          'TABLE_AVAILABLE',
+          'URGENT_ASSISTANCE',
+        ].includes(persistentType)
+      ) {
+        notificationEventService
+          .emitPersistentEvent({
+            eventId: referenceId ? `evt_${persistentType}_${referenceId}` : undefined,
+            restaurantId: this.restaurant.id,
+            eventType: persistentType,
+            orderId: payload?.order_id || undefined,
+            callId: payload?.call_id || undefined,
+            tableId: payload?.table_id || undefined,
+            tableNumber: payload?.table_number || undefined,
+            title: `${persistentType.replace(/_/g, ' ')} — Table ${payload?.table_number || ''}`,
+            body: payload?.reason || payload?.notes || 'Restaurant status update',
+            eventPayload: payload,
+          })
+          .catch(() => {});
+      }
+      this.notify(false);
+      return event;
     }
 
     if (this.syncChannel) {
@@ -4105,10 +4471,13 @@ class DatabaseAdapter {
     table.updated_at = new Date().toISOString();
     this.notify();
 
-    if (db) {
-      TableRepository.updateTableStatus(this.restaurant.id, tableId, 'AVAILABLE').catch((err) =>
-        console.warn('[TableRepository] Table cleaned warning:', err)
-      );
+    if (this.isFirebaseMode()) {
+      TableRepository.closeTableSessionAndUpdateTable({
+        restaurantId: this.restaurant.id,
+        tableId,
+        tableNumber: table.table_number,
+        nextTableStatus: 'AVAILABLE',
+      }).catch((err) => notificationEventService.reportSyncError('markTableCleaned', err));
     }
 
     if (isLiveSupabaseConfigured() && typeof window !== 'undefined' && tableId.length === 36) {
@@ -4118,10 +4487,12 @@ class DatabaseAdapter {
       }).eq('id', tableId).then(() => {}, (err: any) => console.error('[RESTO Supabase] Table cleaned warning:', err));
     }
 
-    this.emitNotificationEvent('TABLE_AVAILABLE', table.id, {
-      table_number: table.table_number,
-      staff_id: staffId,
-    });
+    if (!this.isFirebaseMode()) {
+      this.emitNotificationEvent('TABLE_AVAILABLE', table.id, {
+        table_number: table.table_number,
+        staff_id: staffId,
+      });
+    }
 
     return table;
   }

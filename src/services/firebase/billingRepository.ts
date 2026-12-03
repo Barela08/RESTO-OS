@@ -13,7 +13,6 @@ import {
   updateDoc,
   query,
   where,
-  orderBy,
   onSnapshot,
   writeBatch,
   serverTimestamp,
@@ -26,18 +25,30 @@ import {
 } from '../../types/firestore';
 import { PaymentMethod } from '../../types';
 import { TableRepository } from './tableRepository';
+import { notificationEventService } from './notificationEventService';
 
 export interface SettlePaymentInput {
   restaurantId: string;
   invoiceId: string;
   tableSessionId: string;
   tableId: string;
+  tableNumber?: string;
   amount: number;
   paymentMethod: PaymentMethod;
   transactionReference?: string;
   cashTenderedAmount?: number;
   verifiedByUserId: string;
 }
+
+const toMillis = (val: any): number => {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string') return new Date(val).getTime() || 0;
+  if (typeof val.toMillis === 'function') return val.toMillis();
+  if (typeof val.toDate === 'function') return val.toDate().getTime();
+  if (val.seconds) return val.seconds * 1000;
+  return 0;
+};
 
 export class BillingRepository {
   /**
@@ -51,7 +62,6 @@ export class BillingRepository {
       throw new Error('Database not initialized');
     }
 
-    // Check if invoice already exists
     const existingQ = query(
       collection(db, 'invoices'),
       where('tableSessionId', '==', tableSessionId)
@@ -62,14 +72,12 @@ export class BillingRepository {
       return { ...d.data(), invoiceId: d.id } as FirestoreInvoice;
     }
 
-    // Fetch session
     const sessionSnap = await getDoc(doc(db, 'tableSessions', tableSessionId));
     if (!sessionSnap.exists()) {
       throw new Error('Table session not found');
     }
     const sessionData = sessionSnap.data();
 
-    // Fetch all orders for this session
     const ordersQ = query(
       collection(db, 'orders'),
       where('tableSessionId', '==', tableSessionId)
@@ -95,9 +103,9 @@ export class BillingRepository {
       tableSessionId,
       tableId: sessionData.tableId,
       tableNumber: sessionData.tableNumber,
-      customerId: sessionData.customerId,
-      customerName: sessionData.customerName,
-      customerPhone: sessionData.customerPhone,
+      customerId: sessionData.customerId || null,
+      customerName: sessionData.customerName || null,
+      customerPhone: sessionData.customerPhone || null,
       orderIds,
       subtotalAmount: subtotal,
       cgstAmount,
@@ -110,7 +118,6 @@ export class BillingRepository {
 
     await setDoc(doc(db, 'invoices', invoiceId), invoicePayload);
 
-    // Update table session status to PAYMENT_PENDING
     await updateDoc(doc(db, 'tableSessions', tableSessionId), {
       status: 'PAYMENT_PENDING',
       totalAmount: netAmount,
@@ -121,14 +128,14 @@ export class BillingRepository {
   }
 
   /**
-   * Settle invoice payment atomically and update table status to CLEANING
+   * Settle invoice payment atomically, emit persistent PAYMENT_RECEIVED event,
+   * close table session, and update table status to CLEANING while keeping invoices permanently.
    */
   public static async settlePayment(input: SettlePaymentInput): Promise<FirestorePayment> {
     if (!db) {
       throw new Error('Database not initialized');
     }
 
-    // 1. Check for duplicate payment on this invoice
     const existingPaymentQ = query(
       collection(db, 'payments'),
       where('invoiceId', '==', input.invoiceId),
@@ -164,26 +171,28 @@ export class BillingRepository {
 
     const batch = writeBatch(db);
 
-    // Save payment record
     const payRef = doc(db, 'payments', paymentId);
     batch.set(payRef, paymentPayload);
 
-    // Mark invoice PAID
     const invRef = doc(db, 'invoices', input.invoiceId);
-    batch.update(invRef, {
-      status: 'PAID',
-      paidAt: serverTimestamp(),
-    });
+    const invSnap = await getDoc(invRef).catch(() => null);
+    if (invSnap && invSnap.exists()) {
+      batch.update(invRef, {
+        status: 'PAID',
+        paidAt: serverTimestamp(),
+      });
+    }
 
-    // Close table session
     const sessionRef = doc(db, 'tableSessions', input.tableSessionId);
-    batch.update(sessionRef, {
-      status: 'COMPLETED',
-      closedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const sesSnap = await getDoc(sessionRef).catch(() => null);
+    if (sesSnap && sesSnap.exists()) {
+      batch.update(sessionRef, {
+        status: 'COMPLETED',
+        closedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
 
-    // Mark all session orders PAID
     const ordersQ = query(
       collection(db, 'orders'),
       where('tableSessionId', '==', input.tableSessionId)
@@ -198,8 +207,30 @@ export class BillingRepository {
 
     await batch.commit();
 
-    // Set Table Status to CLEANING
-    await TableRepository.updateTableStatus(input.restaurantId, input.tableId, 'CLEANING');
+    await TableRepository.closeTableSessionAndUpdateTable({
+      restaurantId: input.restaurantId,
+      tableId: input.tableId,
+      tableNumber: input.tableNumber,
+      nextTableStatus: 'CLEANING',
+      tableSessionId: input.tableSessionId,
+    });
+
+    await notificationEventService.emitPersistentEvent(
+      {
+        eventId: `evt_PAYMENT_RECEIVED_${paymentId}`,
+        restaurantId: input.restaurantId,
+        eventType: 'PAYMENT_RECEIVED',
+        recipientRoles: ['counter', 'waiter', 'admin', 'owner', 'customer'],
+        tableSessionId: input.tableSessionId,
+        tableId: input.tableId,
+        tableNumber: input.tableNumber || input.tableId,
+        title: `Payment Received — Table ${input.tableNumber || input.tableId}`,
+        body: `₹${input.amount} paid via ${input.paymentMethod}`,
+        spokenText: `Payment received for Table ${input.tableNumber || input.tableId}.`,
+        clickAction: '/counter',
+      },
+      { dispatchBackgroundPush: true }
+    );
 
     return paymentPayload;
   }
@@ -250,21 +281,60 @@ export class BillingRepository {
   }
 
   /**
-   * Listen to active invoices for cash counter
+   * Listen to invoices (permanent historical & live billing records)
    */
   public static subscribeToInvoices(
     restaurantId: string,
-    callback: (invoices: FirestoreInvoice[]) => void
+    callback: (invoices: FirestoreInvoice[]) => void,
+    onError?: (err: Error) => void
   ): Unsubscribe {
     if (!db) return () => {};
     const q = query(
       collection(db, 'invoices'),
-      where('restaurantId', '==', restaurantId),
-      orderBy('createdAt', 'desc')
+      where('restaurantId', '==', restaurantId)
     );
-    return onSnapshot(q, (snap) => {
-      const invoices = snap.docs.map((d) => ({ ...d.data(), invoiceId: d.id } as FirestoreInvoice));
-      callback(invoices);
-    });
+    return onSnapshot(
+      q,
+      (snap) => {
+        const invoices = snap.docs
+          .map((d) => ({ ...d.data(), invoiceId: d.id } as FirestoreInvoice))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        notificationEventService.updateListenerHealth('invoices', 'ACTIVE');
+        callback(invoices);
+      },
+      (err) => {
+        notificationEventService.updateListenerHealth('invoices', 'ERROR', err.message);
+        if (onError) onError(err);
+      }
+    );
+  }
+
+  /**
+   * Listen to payment settlements in real time
+   */
+  public static subscribeToPayments(
+    restaurantId: string,
+    callback: (payments: FirestorePayment[]) => void,
+    onError?: (err: Error) => void
+  ): Unsubscribe {
+    if (!db) return () => {};
+    const q = query(
+      collection(db, 'payments'),
+      where('restaurantId', '==', restaurantId)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        const payments = snap.docs
+          .map((d) => ({ ...d.data(), paymentId: d.id } as FirestorePayment))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        notificationEventService.updateListenerHealth('payments', 'ACTIVE');
+        callback(payments);
+      },
+      (err) => {
+        notificationEventService.updateListenerHealth('payments', 'ERROR', err.message);
+        if (onError) onError(err);
+      }
+    );
   }
 }

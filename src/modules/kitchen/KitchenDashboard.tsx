@@ -6,10 +6,12 @@ import { StaffLayout } from '../../components/layout/StaffLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { audioService } from '../../services/audioService';
+import { isFirebaseConfigured } from '../../lib/firebase';
 import {
   OrderRepository,
   mapFirestoreKitchenTicketToKitchenTicket,
 } from '../../services/firebase/orderRepository';
+import { notificationEventService } from '../../services/firebase/notificationEventService';
 import {
   ChefHat,
   Clock,
@@ -65,7 +67,7 @@ export const KitchenDashboard: React.FC = () => {
               hasFreshNew = true;
             }
           });
-          if (hasFreshNew) {
+          if (hasFreshNew && !isFirebaseConfigured()) {
             audioService.playNewOrderChime();
           }
         }
@@ -92,23 +94,23 @@ export const KitchenDashboard: React.FC = () => {
   const readyTickets = filteredTickets.filter(t => t.status === 'READY' || (t.status as any) === 'READY_FOR_HANDOVER');
 
   const handleAccept = async (ticketId: string) => {
+    const ticket = tickets.find((t) => t.id === ticketId);
     dbAdapter.updateKitchenTicketStatus(ticketId, 'ACCEPTED');
-    await OrderRepository.updateKitchenTicketStatus(restaurantId, ticketId, 'ACCEPTED').catch(() => {});
+    if (ticket?.order_id) {
+      await notificationEventService.acknowledgeEvent(`evt_NEW_ORDER_${ticket.order_id}`).catch(() => {});
+    }
   };
 
   const handleStartPrep = async (ticketId: string) => {
     dbAdapter.updateKitchenTicketStatus(ticketId, 'PREPARING');
-    await OrderRepository.updateKitchenTicketStatus(restaurantId, ticketId, 'PREPARING').catch(() => {});
   };
 
   const handleMarkReady = async (ticketId: string) => {
     dbAdapter.updateKitchenTicketStatus(ticketId, 'READY_FOR_HANDOVER');
-    await OrderRepository.updateKitchenTicketStatus(restaurantId, ticketId, 'READY_FOR_HANDOVER').catch(() => {});
   };
 
   const handleHandover = async (ticketId: string) => {
     dbAdapter.updateKitchenTicketStatus(ticketId, 'PICKED_UP');
-    await OrderRepository.updateKitchenTicketStatus(restaurantId, ticketId, 'PICKED_UP').catch(() => {});
   };
 
   const handleConfirmReject = async () => {
@@ -118,7 +120,6 @@ export const KitchenDashboard: React.FC = () => {
     dbAdapter.updateKitchenTicketStatus(tId, 'REJECTED', reason);
     setRejectingTicketId(null);
     setRejectionReason('');
-    await OrderRepository.updateKitchenTicketStatus(restaurantId, tId, 'REJECTED', reason).catch(() => {});
   };
 
   return (

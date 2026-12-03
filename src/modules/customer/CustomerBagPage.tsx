@@ -50,6 +50,7 @@ export const CustomerBagPage: React.FC = () => {
   const [appliedDiscount, setAppliedDiscount] = useState<number>(0);
   const [couponMessage, setCouponMessage] = useState<string | null>(null);
   const [recognitionNote, setRecognitionNote] = useState<string | null>(null);
+  const [orderError, setOrderError] = useState<string | null>(null);
 
   const handlePhoneChange = (val: string) => {
     setCustomerPhone(val);
@@ -94,8 +95,9 @@ export const CustomerBagPage: React.FC = () => {
   };
 
   const handlePlaceOrder = async () => {
+    setOrderError(null);
     if (!currentSession) {
-      alert('Please connect to a dining table first.');
+      setOrderError('Please connect to a dining table QR before placing an order.');
       return;
     }
     if (cartItems.length === 0) return;
@@ -121,7 +123,7 @@ export const CustomerBagPage: React.FC = () => {
       clearCart();
       navigate(`/order/track/${order.id}`);
     } catch (err: unknown) {
-      alert((err as Error).message || 'Failed to place order');
+      setOrderError((err as Error).message || 'Failed to submit order to kitchen. Please retry.');
     } finally {
       setIsSubmitting(false);
     }
@@ -368,6 +370,13 @@ export const CustomerBagPage: React.FC = () => {
                 <span className="text-brand-orange">{formatCurrency(finalTotal)}</span>
               </div>
             </div>
+
+            {orderError && (
+              <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
+                <span>{orderError}</span>
+              </div>
+            )}
 
             {/* Place Order CTA */}
             <Button

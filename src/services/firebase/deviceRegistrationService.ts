@@ -195,13 +195,39 @@ export class DeviceRegistrationService {
 
     try {
       const deviceRef = doc(db, 'deviceRegistrations', id);
+      await setDoc(
+        deviceRef,
+        {
+          deviceId: id,
+          fcmToken,
+          notificationPermission: typeof Notification !== 'undefined' ? Notification.permission : 'default',
+          lastActiveAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          isActive: true,
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      console.warn('[DeviceRegistration] FCM token update warning:', err);
+    }
+  }
+
+  /**
+   * Clear an expired or invalidated FCM token for this device
+   */
+  public async clearFcmToken(deviceId?: string): Promise<void> {
+    const id = deviceId || this.getOrCreateDeviceId();
+    if (!db) return;
+
+    try {
+      const deviceRef = doc(db, 'deviceRegistrations', id);
       await updateDoc(deviceRef, {
-        fcmToken,
+        fcmToken: null,
         notificationPermission: typeof Notification !== 'undefined' ? Notification.permission : 'default',
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      console.warn('[DeviceRegistration] FCM token update warning:', err);
+      console.warn('[DeviceRegistration] Clear FCM token warning:', err);
     }
   }
 
@@ -225,6 +251,27 @@ export class DeviceRegistrationService {
       return snap.docs.map((d) => d.data() as FirestoreDeviceRegistration);
     } catch (err) {
       console.warn('[DeviceRegistration] Query active devices error:', err);
+      return [];
+    }
+  }
+
+  /**
+   * Query all registered devices for a restaurant (for Admin diagnostics)
+   */
+  public async getActiveDevicesForRestaurant(
+    restaurantId: string
+  ): Promise<FirestoreDeviceRegistration[]> {
+    if (!db) return [];
+
+    try {
+      const q = query(
+        collection(db, 'deviceRegistrations'),
+        where('restaurantId', '==', restaurantId)
+      );
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as FirestoreDeviceRegistration);
+    } catch (err) {
+      console.warn('[DeviceRegistration] Query restaurant devices error:', err);
       return [];
     }
   }

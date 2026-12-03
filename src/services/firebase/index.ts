@@ -12,3 +12,5 @@ export * from './customerRepository';
 export * from './auditLogRepository';
 export * from './rtdbPresenceService';
 export * from './fcmService';
+export * from './deviceRegistrationService';
+export * from './notificationEventService';

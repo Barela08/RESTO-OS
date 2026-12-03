@@ -214,6 +214,19 @@ export interface FirestoreOrder {
   totalAmount: number;
   specialNotes?: string | null;
   idempotencyKey?: string | null;
+  items?: {
+    orderItemId: string;
+    menuItemId: string;
+    itemName: string;
+    variantId?: string | null;
+    variantName?: string | null;
+    addons?: { id: string; name: string; price: number }[];
+    unitPrice: number;
+    quantity: number;
+    totalPrice: number;
+    specialInstructions?: string;
+    kitchenStationId?: string;
+  }[];
   createdAt: Timestamp | FieldValue | string;
   updatedAt?: Timestamp | FieldValue | string;
 }
@@ -415,14 +428,46 @@ export interface FirestoreNotification {
   createdAt: Timestamp | FieldValue | string;
 }
 
+export type PersistentNotificationEventType =
+  | 'NEW_ORDER'
+  | 'ORDER_PREPARING'
+  | 'ORDER_READY'
+  | 'CALL_WAITER'
+  | 'REQUEST_BILL'
+  | 'PAYMENT_RECEIVED'
+  | 'TABLE_CLEANING'
+  | 'TABLE_AVAILABLE'
+  | 'URGENT_ASSISTANCE';
+
+export type NotificationDeliveryStatus = 'PENDING' | 'DELIVERED' | 'ACKNOWLEDGED' | 'FAILED';
+
 export interface FirestoreNotificationEvent {
   eventId: string;
   restaurantId: string;
-  eventType: 'NEW_ORDER' | 'CALL_WAITER' | 'ORDER_READY' | 'REQUEST_BILL' | 'PAYMENT_RECEIVED';
+  recipientRole: StaffRoleType | 'customer' | 'all';
+  recipientRoles?: (StaffRoleType | 'customer')[];
+  recipientUserId?: string | null;
+  deviceId?: string | null;
+  tableSessionId?: string | null;
+  eventType: PersistentNotificationEventType;
+  orderId?: string | null;
+  callId?: string | null;
+  tableId?: string | null;
+  tableNumber?: string | null;
+  title?: string;
+  body?: string;
+  clickAction?: string;
   eventPayload: Record<string, any>;
   spokenText?: string;
   language?: 'hi' | 'en';
+  deliveryStatus: NotificationDeliveryStatus;
+  deliveredToDevices?: string[];
+  acknowledgedAt?: Timestamp | FieldValue | string | null;
+  acknowledgedBy?: string | null;
+  retryCount: number;
+  lastError?: string | null;
   createdAt: Timestamp | FieldValue | string;
+  updatedAt?: Timestamp | FieldValue | string;
 }
 
 export interface FirestoreAuditLog {

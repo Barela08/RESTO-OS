@@ -26,6 +26,8 @@ import {
 } from '../../types/firestore';
 import { OrderStatus, KitchenTicketStatus, KitchenTicket } from '../../types';
 import { rtdbPresenceService } from './rtdbPresenceService';
+import { notificationEventService } from './notificationEventService';
+import { deviceRegistrationService } from './deviceRegistrationService';
 
 export interface CreateOrderItemInput {
   menuItemId: string;
@@ -40,6 +42,8 @@ export interface CreateOrderItemInput {
 }
 
 export interface CreateOrderInput {
+  orderId?: string;
+  orderNumber?: string;
   restaurantId: string;
   tableSessionId: string;
   tableId: string;
@@ -50,6 +54,16 @@ export interface CreateOrderInput {
   specialNotes?: string;
   idempotencyKey?: string;
 }
+
+const toMillis = (val: any): number => {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string') return new Date(val).getTime() || 0;
+  if (typeof val.toMillis === 'function') return val.toMillis();
+  if (typeof val.toDate === 'function') return val.toDate().getTime();
+  if (val.seconds) return val.seconds * 1000;
+  return 0;
+};
 
 export class OrderRepository {
   /**
@@ -79,23 +93,26 @@ export class OrderRepository {
       }
     }
 
-    // 2. Fetch all referenced menu items and addons from Firestore to calculate trusted prices
+    // 2. Fetch all referenced menu items from Firestore to calculate trusted prices
     const itemIds = [...new Set(input.items.map((i) => i.menuItemId))];
     const itemDocs = await Promise.all(
-      itemIds.map((id) => getDoc(doc(firestore, 'menuItems', id)))
+      itemIds.map((id) => getDoc(doc(firestore, 'menuItems', id)).catch(() => null))
     );
 
     const itemMap = new Map<string, any>();
     itemDocs.forEach((docSnap) => {
-      if (docSnap.exists()) {
+      if (docSnap && docSnap.exists()) {
         itemMap.set(docSnap.id, docSnap.data());
       }
     });
 
     // 3. Compute trusted prices and prepare order items
     let subtotal = 0;
-    const orderId = `ord-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    const orderNumber = `ORD-${new Date().getHours()}${new Date().getMinutes()}-${Math.floor(100 + Math.random() * 900)}`;
+    const orderId =
+      input.orderId || `ord-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const orderNumber =
+      input.orderNumber ||
+      `ORD-${new Date().getHours()}${new Date().getMinutes()}-${Math.floor(100 + Math.random() * 900)}`;
 
     const orderItems: FirestoreOrderItem[] = [];
     const stationItemsMap: Record<string, any[]> = {};
@@ -104,7 +121,6 @@ export class OrderRepository {
       const entry = input.items[idx];
       let menuItem = itemMap.get(entry.menuItemId);
       if (!menuItem && entry.name && typeof entry.basePrice === 'number') {
-        // Fallback to verified catalog values if item not yet seeded into Firestore
         menuItem = {
           name: entry.name,
           basePrice: entry.basePrice,
@@ -130,8 +146,7 @@ export class OrderRepository {
         }
       }
 
-      // Addons total
-      let addonsTotal = 0;
+      const addonsTotal = 0;
       const appliedAddons: { id: string; name: string; price: number }[] = [];
 
       const unitPrice = (menuItem.basePrice || 0) + variantDelta + addonsTotal;
@@ -171,6 +186,20 @@ export class OrderRepository {
     const discountAmount = 0;
     const totalAmount = Math.round((subtotal + cgstAmount + sgstAmount - discountAmount) * 100) / 100;
 
+    const embeddedItems = orderItems.map((oi) => ({
+      orderItemId: oi.orderItemId,
+      menuItemId: oi.menuItemId,
+      itemName: oi.itemName,
+      variantId: oi.variantId || null,
+      variantName: oi.variantName || null,
+      addons: oi.addons,
+      unitPrice: oi.unitPrice,
+      quantity: oi.quantity,
+      totalPrice: oi.totalPrice,
+      specialInstructions: oi.specialInstructions || '',
+      kitchenStationId: oi.kitchenStationId,
+    }));
+
     const orderPayload: FirestoreOrder = {
       orderId,
       orderNumber,
@@ -190,24 +219,28 @@ export class OrderRepository {
       totalAmount,
       specialNotes: input.specialNotes || null,
       idempotencyKey: input.idempotencyKey || null,
+      items: embeddedItems,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
 
+    // Check optional existing table/session documents before updating in batch
+    const [tableSnap, sessionSnap] = await Promise.all([
+      input.tableId ? getDoc(doc(firestore, 'restaurantTables', input.tableId)).catch(() => null) : Promise.resolve(null),
+      input.tableSessionId ? getDoc(doc(firestore, 'tableSessions', input.tableSessionId)).catch(() => null) : Promise.resolve(null),
+    ]);
+
     // 5. Execute atomic write batch
     const batch = writeBatch(firestore);
 
-    // Write Order
     const orderDocRef = doc(firestore, 'orders', orderId);
     batch.set(orderDocRef, orderPayload);
 
-    // Write Order Items
     orderItems.forEach((oi) => {
       const oiDocRef = doc(firestore, 'orderItems', oi.orderItemId);
       batch.set(oiDocRef, oi);
     });
 
-    // Write Kitchen Tickets partitioned by station
     Object.keys(stationItemsMap).forEach((stId) => {
       const ticketId = `tkt-${orderId}-${stId}`;
       const ticketPayload: FirestoreKitchenTicket = {
@@ -231,7 +264,6 @@ export class OrderRepository {
       batch.set(tktDocRef, ticketPayload);
     });
 
-    // Write Initial Order Status History
     const historyId = `osh-${orderId}-new`;
     const historyPayload: FirestoreOrderStatusHistory = {
       historyId,
@@ -240,14 +272,87 @@ export class OrderRepository {
       previousStatus: 'PLACED',
       newStatus: 'PLACED',
       changedByRole: 'customer',
-      reason: 'Customer placed order from table permanent QR',
+      reason: 'Customer placed order from table QR',
       timestamp: serverTimestamp(),
     };
     batch.set(doc(firestore, 'orderStatusHistory', historyId), historyPayload);
 
+    if (tableSnap && tableSnap.exists()) {
+      batch.update(doc(firestore, 'restaurantTables', input.tableId), {
+        status: 'OCCUPIED',
+        currentSessionId: input.tableSessionId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (sessionSnap && sessionSnap.exists()) {
+      const currentTotal = Number(sessionSnap.data()?.totalAmount || 0);
+      batch.update(doc(firestore, 'tableSessions', input.tableSessionId), {
+        totalAmount: Math.round((currentTotal + totalAmount) * 100) / 100,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Write durable NEW_ORDER persistent notification event atomically in the same batch
+    const newOrderEventId = `evt_NEW_ORDER_${orderId}`;
+    batch.set(doc(firestore, 'notificationEvents', newOrderEventId), {
+      eventId: newOrderEventId,
+      restaurantId: input.restaurantId,
+      recipientRole: 'all',
+      recipientRoles: ['kitchen', 'waiter', 'counter', 'admin', 'owner', 'customer'],
+      recipientUserId: null,
+      deviceId: deviceRegistrationService.getOrCreateDeviceId(),
+      tableSessionId: input.tableSessionId,
+      eventType: 'NEW_ORDER',
+      orderId,
+      callId: null,
+      tableId: input.tableId,
+      tableNumber: input.tableNumber,
+      title: `New Order ${orderNumber} — Table ${input.tableNumber}`,
+      body: `${orderPayload.itemCount} item(s) • ₹${totalAmount}`,
+      clickAction: '/kitchen',
+      eventPayload: {
+        order_id: orderId,
+        order_number: orderNumber,
+        table_id: input.tableId,
+        table_number: input.tableNumber,
+        total_amount: totalAmount,
+      },
+      spokenText: `New order received from Table ${input.tableNumber}.`,
+      language: 'en',
+      deliveryStatus: 'PENDING',
+      deliveredToDevices: [],
+      acknowledgedAt: null,
+      acknowledgedBy: null,
+      retryCount: 0,
+      lastError: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
     await batch.commit();
 
-    // 6. Broadcast Realtime Signal to Kitchen & Waiter Devices
+    // 6. Dispatch optional background Web Push for Kitchen/Waiter/Counter (non-blocking, honest telemetry)
+    notificationEventService
+      .dispatchServerPush(input.restaurantId, 'kitchen', {
+        eventId: newOrderEventId,
+        restaurantId: input.restaurantId,
+        recipientRole: 'kitchen',
+        eventType: 'NEW_ORDER',
+        orderId,
+        tableId: input.tableId,
+        tableNumber: input.tableNumber,
+        title: `New Order ${orderNumber} — Table ${input.tableNumber}`,
+        body: `${orderPayload.itemCount} item(s) • ₹${totalAmount}`,
+        clickAction: '/kitchen',
+        eventPayload: { order_id: orderId, table_number: input.tableNumber },
+        deliveryStatus: 'PENDING',
+        retryCount: 0,
+        createdAt: new Date().toISOString(),
+      })
+      .catch(() => {});
+
+    // Non-authoritative RTDB presence pulse
     rtdbPresenceService.emitLiveSignal(input.restaurantId, {
       eventType: 'NEW_ORDER',
       tableNumber: input.tableNumber,
@@ -262,7 +367,7 @@ export class OrderRepository {
   }
 
   /**
-   * Update order status with validation of allowed transitions
+   * Update order status with validation and persistent event emission
    */
   public static async updateOrderStatus(
     restaurantId: string,
@@ -280,18 +385,19 @@ export class OrderRepository {
       throw new Error('Order not found');
     }
 
-    const previousStatus = orderSnap.data().status as OrderStatus;
-    const tableNumber = orderSnap.data().tableNumber;
+    const orderData = orderSnap.data();
+    const previousStatus = orderData.status as OrderStatus;
+    const tableNumber = orderData.tableNumber;
+    const tableId = orderData.tableId;
+    const tableSessionId = orderData.tableSessionId;
 
     const batch = writeBatch(db);
 
-    // Update Order
     batch.update(orderRef, {
       status: newStatus,
       updatedAt: serverTimestamp(),
     });
 
-    // Log History
     const historyId = `osh-${orderId}-${Date.now()}`;
     const historyDoc = doc(db, 'orderStatusHistory', historyId);
     batch.set(historyDoc, {
@@ -308,8 +414,39 @@ export class OrderRepository {
 
     await batch.commit();
 
-    // Broadcast Realtime Event
-    if (newStatus === 'READY') {
+    if (newStatus === 'PREPARING') {
+      await notificationEventService.emitPersistentEvent({
+        eventId: `evt_ORDER_PREPARING_${orderId}`,
+        restaurantId,
+        eventType: 'ORDER_PREPARING',
+        recipientRoles: ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'],
+        tableSessionId,
+        orderId,
+        tableId,
+        tableNumber,
+        title: `Preparing Order — Table ${tableNumber}`,
+        body: `Kitchen started preparing order ${orderData.orderNumber || orderId}.`,
+        clickAction: `/order/track/${orderId}`,
+      });
+    } else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
+      await notificationEventService.emitPersistentEvent(
+        {
+          eventId: `evt_ORDER_READY_${orderId}`,
+          restaurantId,
+          eventType: 'ORDER_READY',
+          recipientRoles: ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'],
+          tableSessionId,
+          orderId,
+          tableId,
+          tableNumber,
+          title: `Order Ready — Table ${tableNumber}`,
+          body: `Order ${orderData.orderNumber || orderId} is ready for pickup and serving.`,
+          spokenText: `Table ${tableNumber} order is ready for handover.`,
+          clickAction: '/waiter',
+        },
+        { dispatchBackgroundPush: true }
+      );
+
       rtdbPresenceService.emitLiveSignal(restaurantId, {
         eventType: 'ORDER_READY',
         tableNumber,
@@ -319,22 +456,102 @@ export class OrderRepository {
   }
 
   /**
-   * Subscribe to live orders for counter/admin
+   * Subscribe to live orders for counter/admin/waiter (sorts in memory to avoid index failures)
    */
   public static subscribeToOrders(
     restaurantId: string,
-    callback: (orders: FirestoreOrder[]) => void
+    callback: (orders: FirestoreOrder[]) => void,
+    onError?: (err: Error) => void
   ): Unsubscribe {
     if (!db) return () => {};
     const q = query(
       collection(db, 'orders'),
-      where('restaurantId', '==', restaurantId),
-      orderBy('createdAt', 'desc')
+      where('restaurantId', '==', restaurantId)
     );
-    return onSnapshot(q, (snap) => {
-      const orders = snap.docs.map((d) => ({ ...d.data(), orderId: d.id } as FirestoreOrder));
-      callback(orders);
-    });
+    return onSnapshot(
+      q,
+      (snap) => {
+        const orders = snap.docs
+          .map((d) => ({ ...d.data(), orderId: d.id } as FirestoreOrder))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        notificationEventService.updateListenerHealth('orders', 'ACTIVE');
+        callback(orders);
+      },
+      (err) => {
+        notificationEventService.updateListenerHealth('orders', 'ERROR', err.message);
+        if (onError) onError(err);
+      }
+    );
+  }
+
+  /**
+   * Subscribe to orderItems collection for full item hydration on any device
+   */
+  public static subscribeToOrderItems(
+    restaurantId: string,
+    callback: (items: FirestoreOrderItem[]) => void,
+    onError?: (err: Error) => void
+  ): Unsubscribe {
+    if (!db) return () => {};
+    const q = query(
+      collection(db, 'orderItems'),
+      where('restaurantId', '==', restaurantId)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs.map(
+          (d) => ({ ...d.data(), orderItemId: d.id } as FirestoreOrderItem)
+        );
+        notificationEventService.updateListenerHealth('orderItems', 'ACTIVE');
+        callback(items);
+      },
+      (err) => {
+        notificationEventService.updateListenerHealth('orderItems', 'ERROR', err.message);
+        if (onError) onError(err);
+      }
+    );
+  }
+
+  /**
+   * Direct single-order listener for Customer tracking screen across page reloads
+   */
+  public static subscribeToOrderById(
+    orderId: string,
+    callback: (order: FirestoreOrder | null, items: FirestoreOrderItem[]) => void,
+    onError?: (err: Error) => void
+  ): Unsubscribe {
+    if (!db || !orderId) return () => {};
+
+    let latestOrder: FirestoreOrder | null = null;
+    let latestItems: FirestoreOrderItem[] = [];
+
+    const unsubOrder = onSnapshot(
+      doc(db, 'orders', orderId),
+      (snap) => {
+        latestOrder = snap.exists() ? ({ ...snap.data(), orderId: snap.id } as FirestoreOrder) : null;
+        callback(latestOrder, latestItems);
+      },
+      (err) => {
+        if (onError) onError(err);
+      }
+    );
+
+    const unsubItems = onSnapshot(
+      query(collection(db, 'orderItems'), where('orderId', '==', orderId)),
+      (snap) => {
+        latestItems = snap.docs.map(
+          (d) => ({ ...d.data(), orderItemId: d.id } as FirestoreOrderItem)
+        );
+        callback(latestOrder, latestItems);
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubOrder();
+      unsubItems();
+    };
   }
 
   /**
@@ -343,7 +560,8 @@ export class OrderRepository {
   public static subscribeToKitchenTickets(
     restaurantId: string,
     stationId?: string,
-    callback?: (tickets: FirestoreKitchenTicket[]) => void
+    callback?: (tickets: FirestoreKitchenTicket[]) => void,
+    onError?: (err: Error) => void
   ): Unsubscribe {
     if (!db || !callback) return () => {};
     let q = query(
@@ -353,12 +571,20 @@ export class OrderRepository {
     if (stationId) {
       q = query(q, where('stationId', '==', stationId));
     }
-    return onSnapshot(q, (snap) => {
-      const tickets = snap.docs.map(
-        (d) => ({ ...d.data(), ticketId: d.id } as FirestoreKitchenTicket)
-      );
-      callback(tickets);
-    });
+    return onSnapshot(
+      q,
+      (snap) => {
+        const tickets = snap.docs
+          .map((d) => ({ ...d.data(), ticketId: d.id } as FirestoreKitchenTicket))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        notificationEventService.updateListenerHealth('kitchenTickets', 'ACTIVE');
+        callback(tickets);
+      },
+      (err) => {
+        notificationEventService.updateListenerHealth('kitchenTickets', 'ERROR', err.message);
+        if (onError) onError(err);
+      }
+    );
   }
 
   /**
@@ -399,20 +625,7 @@ export class OrderRepository {
 
     await updateDoc(ticketRef, updatePayload);
 
-    // If marked READY or READY_FOR_HANDOVER, broadcast realtime event to waiter
-    if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
-      rtdbPresenceService.emitLiveSignal(restaurantId, {
-        eventType: 'ORDER_READY',
-        tableNumber,
-        payload: {
-          ticketId,
-          orderId,
-          stationId: ticketData.stationId,
-        },
-      });
-    }
-
-    // Check sibling tickets to update parent order status
+    // Check sibling tickets to update parent order status & emit persistent event
     if (orderId) {
       try {
         const sibQuery = query(collection(db, 'kitchenTickets'), where('orderId', '==', orderId));
@@ -424,7 +637,7 @@ export class OrderRepository {
             parentOrderStatus = 'PICKED_UP';
           } else if (statuses.every((s) => s === 'READY' || s === 'READY_FOR_HANDOVER' || s === 'HANDED_OVER' || s === 'PICKED_UP')) {
             parentOrderStatus = 'READY_FOR_HANDOVER';
-          } else if (statuses.some((s) => s === 'PREPARING' || s === 'READY')) {
+          } else if (statuses.some((s) => s === 'PREPARING' || s === 'READY' || s === 'READY_FOR_HANDOVER')) {
             parentOrderStatus = 'PREPARING';
           } else if (statuses.some((s) => s === 'ACCEPTED')) {
             parentOrderStatus = 'ACCEPTED';
@@ -444,6 +657,20 @@ export class OrderRepository {
       } catch (err) {
         console.warn('[OrderRepository] Failed to sync parent order status:', err);
       }
+    } else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
+      await notificationEventService.emitPersistentEvent(
+        {
+          eventId: `evt_ORDER_READY_${ticketId}`,
+          restaurantId,
+          eventType: 'ORDER_READY',
+          recipientRoles: ['waiter', 'kitchen', 'counter', 'admin', 'owner'],
+          tableNumber,
+          title: `Order Ready — Table ${tableNumber}`,
+          body: `Kitchen ticket ${ticketId} is ready.`,
+          clickAction: '/waiter',
+        },
+        { dispatchBackgroundPush: true }
+      );
     }
   }
 }
@@ -467,7 +694,7 @@ export function mapFirestoreKitchenTicketToKitchenTicket(ft: FirestoreKitchenTic
       status: 'PENDING',
       name: i.itemName,
     } as any)),
-    created_at: typeof ft.createdAt === 'string' ? ft.createdAt : new Date().toISOString(),
+    created_at: typeof ft.createdAt === 'string' ? ft.createdAt : new Date(toMillis(ft.createdAt) || Date.now()).toISOString(),
     updated_at: new Date().toISOString(),
   };
 }

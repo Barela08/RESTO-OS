@@ -30,7 +30,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   const location = useLocation();
   const navigate = useNavigate();
 
-  const { table, currentSession, isVerified, verifyAndSetToken } = useSessionStore();
+  const { table, currentSession, isVerified, verifyAndSetTokenAsync } = useSessionStore();
   const { getItemCount, getTotal } = useCartStore();
   const { customer, isLoggedIn, logout } = useCustomerAuthStore();
   const restaurant = dbAdapter.getRestaurant();
@@ -40,14 +40,15 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     const params = new URLSearchParams(location.search);
     const token = params.get('token');
     if (token) {
-      verifyAndSetToken(token);
+      verifyAndSetTokenAsync(token).catch(() => {});
     }
-  }, [location.search, verifyAndSetToken]);
+  }, [location.search, verifyAndSetTokenAsync]);
 
   // Assistance Modal state
   const [isAssistanceModalOpen, setIsAssistanceModalOpen] = useState(false);
   const [assistanceType, setAssistanceType] = useState<'CALL_WAITER' | 'REQUEST_BILL' | 'WATER'>('CALL_WAITER');
   const [assistanceSent, setAssistanceSent] = useState(false);
+  const [assistanceError, setAssistanceError] = useState<string | null>(null);
   const [assistanceNotes, setAssistanceNotes] = useState('');
   const [isSubmittingAssistance, setIsSubmittingAssistance] = useState(false);
 
@@ -114,6 +115,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
     setIsSubmittingAssistance(true);
+    setAssistanceError(null);
     try {
       await dbAdapter.createServiceRequestAsync({
         tableSessionId: currentSession.id,
@@ -128,12 +130,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       }, 1800);
     } catch (err: any) {
       console.error('[CustomerLayout] Failed to send assistance alert:', err);
-      setAssistanceSent(true);
-      setTimeout(() => {
-        setAssistanceSent(false);
-        setIsAssistanceModalOpen(false);
-        setAssistanceNotes('');
-      }, 1800);
+      setAssistanceError(err?.message || 'Unable to send assistance request right now. Please try again or alert staff directly.');
     } finally {
       setIsSubmittingAssistance(false);
     }
@@ -722,6 +719,12 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                 className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-brand-orange"
               />
             </div>
+
+            {assistanceError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+                {assistanceError}
+              </div>
+            )}
 
             <Button
               className="w-full mt-2"

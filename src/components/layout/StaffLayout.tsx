@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Volume2, VolumeX, LogOut, ArrowLeft, RefreshCw, Mic, Sparkles } from 'lucide-react';
+import { Volume2, VolumeX, LogOut, ArrowLeft, RefreshCw, Mic, Bell, BellOff, Wifi } from 'lucide-react';
 import { audioService } from '../../services/audioService';
 import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { useAuthStore } from '../../store/authStore';
+import { fcmService } from '../../services/firebase/fcmService';
+import { notificationEventService, NotificationDiagnosticsSnapshot } from '../../services/firebase/notificationEventService';
 
 interface StaffLayoutProps {
   title: string;
@@ -26,6 +28,10 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
   const [isMuted, setIsMuted] = useState(audioService.getIsMuted());
   const [isAudioUnlocked, setIsAudioUnlocked] = useState(voiceAnnouncementService.getIsAudioUnlocked());
   const [voiceSettings, setVoiceSettings] = useState(dbAdapter.getVoiceSettings());
+  const [diag, setDiag] = useState<NotificationDiagnosticsSnapshot>(() =>
+    notificationEventService.getDiagnosticsSnapshot()
+  );
+  const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -34,7 +40,13 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
     const updateVoice = () => {
       setVoiceSettings(dbAdapter.getVoiceSettings());
     };
-    return dbAdapter.subscribe(updateVoice);
+    const unsubDb = dbAdapter.subscribe(updateVoice);
+    const unsubDiag = notificationEventService.subscribeDiagnostics(setDiag);
+
+    return () => {
+      unsubDb();
+      unsubDiag();
+    };
   }, [activeRole]);
 
   const toggleSound = () => {
@@ -46,13 +58,24 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
   const handleUnlockAudio = () => {
     voiceAnnouncementService.unlockAudio();
     setIsAudioUnlocked(true);
-    // Play test announcement
     voiceAnnouncementService.testSpeech(
       voiceSettings.language === 'hi'
         ? `Audio active ho gaya hai. ${activeRole} station ready hai.`
         : `Audio activated. ${activeRole} station is ready.`,
       voiceSettings.language
     );
+  };
+
+  const handleEnableBrowserAlerts = async () => {
+    setPushStatusMsg(null);
+    const token = await fcmService.requestPermissionAndGetToken(activeRole);
+    if (token) {
+      setPushStatusMsg('Push alerts active on this device.');
+    } else if (fcmService.getPermissionState() === 'denied') {
+      setPushStatusMsg('Browser notification permission blocked in site settings.');
+    } else if (!diag.firebaseConfigured) {
+      setPushStatusMsg('Configure Firebase env keys to enable Web Push.');
+    }
   };
 
   return (
@@ -101,7 +124,26 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
               <span className="px-2 py-0.5 rounded-full bg-brand-purple/20 text-brand-purple text-[10px] font-bold uppercase tracking-wider">
                 {activeRole}
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-mono">
+              <span
+                className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                  diag.firestoreConnected === 'CONNECTED'
+                    ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300'
+                    : diag.firebaseConfigured
+                    ? 'bg-amber-950/60 border-amber-700/60 text-amber-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+                title={diag.lastSyncError || 'Firestore Real-Time Sync Status'}
+              >
+                <Wifi className="w-3 h-3" />
+                <span>
+                  {diag.firestoreConnected === 'CONNECTED'
+                    ? 'Live Sync'
+                    : diag.firebaseConfigured
+                    ? diag.firestoreConnected
+                    : 'Offline Mode'}
+                </span>
+              </span>
+              <span className="hidden md:inline px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-mono">
                 {voiceSettings.voice_enabled ? `Voice: ${voiceSettings.language.toUpperCase()}` : 'Voice OFF'}
               </span>
             </div>
@@ -109,8 +151,35 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           {actions}
+
+          {diag.notificationPermission !== 'unsupported' && (
+            <button
+              onClick={handleEnableBrowserAlerts}
+              title={pushStatusMsg || `Browser Push: ${diag.notificationPermission}`}
+              className={`p-2 rounded-xl text-xs flex items-center gap-1.5 transition-colors border ${
+                diag.notificationPermission === 'granted' && diag.fcmTokenRegistered
+                  ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60'
+                  : diag.notificationPermission === 'denied'
+                  ? 'bg-red-950/60 text-red-300 border-red-800'
+                  : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-slate-700'
+              }`}
+            >
+              {diag.notificationPermission === 'denied' ? (
+                <BellOff className="w-3.5 h-3.5" />
+              ) : (
+                <Bell className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline font-semibold text-[11px]">
+                {diag.notificationPermission === 'granted' && diag.fcmTokenRegistered
+                  ? 'Push Ready'
+                  : diag.notificationPermission === 'denied'
+                  ? 'Push Blocked'
+                  : 'Enable Alerts'}
+              </span>
+            </button>
+          )}
 
           <button
             onClick={() => {

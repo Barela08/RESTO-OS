@@ -35,6 +35,7 @@ import { AdminInventory } from '../../modules/admin/AdminInventory';
 import { AdminPayments } from '../../modules/admin/AdminPayments';
 import { AdminLoyalty } from '../../modules/admin/AdminLoyalty';
 import { AdminSettings } from '../../modules/admin/AdminSettings';
+import { AdminNotificationsDiagnostics } from '../../modules/admin/AdminNotificationsDiagnostics';
 
 // Owner Views
 import { OwnerDashboard } from '../../modules/owner/OwnerDashboard';
@@ -265,6 +266,14 @@ export const AppRouter: React.FC = () => {
           element={
             <RoleBasedGuard allowedRoles={['admin', 'owner']}>
               <AdminSettings />
+            </RoleBasedGuard>
+          }
+        />
+        <Route
+          path="/admin/notifications"
+          element={
+            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+              <AdminNotificationsDiagnostics />
             </RoleBasedGuard>
           }
         />

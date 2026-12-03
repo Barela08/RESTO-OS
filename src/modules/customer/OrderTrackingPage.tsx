@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { db } from '../../lib/firebase';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { isFirebaseConfigured } from '../../lib/firebase';
+import { OrderRepository } from '../../services/firebase/orderRepository';
 import { Order, OrderStatus } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime } from '../../utils/date';
@@ -10,12 +10,8 @@ import { Button } from '../../components/ui/Button';
 import { OrderStatusBadge } from '../../components/ui/Badge';
 import {
   CheckCircle2,
-  Clock,
   ChefHat,
-  Bell,
   CreditCard,
-  Utensils,
-  ChevronRight,
   Sparkles,
 } from 'lucide-react';
 
@@ -35,28 +31,62 @@ export const OrderTrackingPage: React.FC = () => {
     const unsubLocal = dbAdapter.subscribe(fetchOrder);
 
     let unsubFirestore = () => {};
-    if (db && id) {
-      try {
-        const orderRef = doc(db, 'orders', id);
-        unsubFirestore = onSnapshot(orderRef, (snap) => {
-          if (snap.exists()) {
-            const data = snap.data();
-            const rawStatus = data.status;
-            const mappedStatus =
-              rawStatus === 'READY_FOR_HANDOVER' ? 'READY' : rawStatus;
-            setOrder((prev) => {
-              if (!prev) return prev;
-              return {
-                ...prev,
-                status: mappedStatus as OrderStatus,
-                updated_at: new Date().toISOString(),
-              };
-            });
-          }
+    if (isFirebaseConfigured() && id) {
+      unsubFirestore = OrderRepository.subscribeToOrderById(id, (fo) => {
+        if (!fo) return;
+        const mappedStatus =
+          (fo.status as string) === 'READY_FOR_HANDOVER' ? 'READY' : fo.status;
+        const createdAtStr =
+          (fo.createdAt as any)?.toDate?.()?.toISOString?.() ||
+          (typeof fo.createdAt === 'string' ? fo.createdAt : new Date().toISOString());
+
+        setOrder((prev) => {
+          const tableRef =
+            prev?.table ||
+            dbAdapter.getTables().find((t) => t.id === fo.tableId || t.table_number === fo.tableNumber);
+
+          const hydratedItems =
+            fo.items && fo.items.length > 0
+              ? fo.items.map((it) => ({
+                  id: it.orderItemId,
+                  order_id: fo.orderId,
+                  menu_item_id: it.menuItemId,
+                  variant_id: it.variantId || undefined,
+                  item_name: it.itemName,
+                  unit_price: it.unitPrice,
+                  quantity: it.quantity,
+                  total_price: it.totalPrice,
+                  special_instructions: it.specialInstructions,
+                  status: 'NEW' as const,
+                  kitchen_station_id: it.kitchenStationId || 'stn-1',
+                  addons: (it.addons || []).map((a) => ({ addon_name: a.name, unit_price: a.price })),
+                }))
+              : prev?.items || [];
+
+          return {
+            id: fo.orderId,
+            restaurant_id: fo.restaurantId,
+            order_number: fo.orderNumber || prev?.order_number || fo.orderId,
+            table_id: fo.tableId,
+            table: tableRef || ({ table_number: fo.tableNumber } as any),
+            table_session_id: fo.tableSessionId,
+            customer_name: fo.customerName || prev?.customer_name,
+            customer_phone: fo.customerPhone || prev?.customer_phone,
+            subtotal_amount: fo.subtotalAmount ?? prev?.subtotal_amount ?? 0,
+            cgst_amount: fo.cgstAmount ?? prev?.cgst_amount ?? 0,
+            sgst_amount: fo.sgstAmount ?? prev?.sgst_amount ?? 0,
+            service_charge_amount: prev?.service_charge_amount ?? 0,
+            discount_amount: fo.discountAmount ?? prev?.discount_amount ?? 0,
+            total_amount: fo.totalAmount ?? prev?.total_amount ?? 0,
+            status: mappedStatus as OrderStatus,
+            payment_status: fo.paymentStatus || prev?.payment_status,
+            special_notes: fo.specialNotes || prev?.special_notes,
+            items: hydratedItems,
+            created_at: prev?.created_at || createdAtStr,
+            updated_at: new Date().toISOString(),
+          };
         });
-      } catch (err) {
-        console.warn('[OrderTracking] Firestore subscription notice:', err);
-      }
+      });
     }
 
     return () => {
@@ -77,7 +107,7 @@ export const OrderTrackingPage: React.FC = () => {
     );
   }
 
-  // Stages definition
+  // Stages definition (silent live status display for customers — never plays staff alerts)
   const stages = [
     { key: 'PLACED', label: 'Order Placed', desc: 'Sent to kitchen stations' },
     { key: 'ACCEPTED', label: 'Accepted by Kitchen', desc: 'Chef acknowledged ticket' },
@@ -91,7 +121,9 @@ export const OrderTrackingPage: React.FC = () => {
       case 'PLACED': return 0;
       case 'ACCEPTED': return 1;
       case 'PREPARING': return 2;
-      case 'READY': return 3;
+      case 'READY':
+      case 'READY_FOR_HANDOVER':
+        return 3;
       case 'SERVED':
       case 'COMPLETED': return 4;
       default: return 0;
@@ -147,7 +179,6 @@ export const OrderTrackingPage: React.FC = () => {
 
             return (
               <div key={stage.key} className="relative flex items-start gap-3 text-xs">
-                {/* Milestone Node */}
                 <span
                   className={`absolute -left-6 top-0 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold transition-all ${
                     isCompleted

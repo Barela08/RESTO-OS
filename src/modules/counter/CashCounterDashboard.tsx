@@ -2,6 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { audioService } from '../../services/audioService';
 import { OrderRepository } from '../../services/firebase/orderRepository';
+import { useAuthStore } from '../../store/authStore';
+import { isFirebaseConfigured } from '../../lib/firebase';
+import { notificationEventService } from '../../services/firebase/notificationEventService';
 import {
   Order,
   Payment,
@@ -88,9 +91,12 @@ export const CashCounterDashboard: React.FC = () => {
   const [selectedOrderForDetail, setSelectedOrderForDetail] = useState<Order | null>(null);
   const [orderRegisterFilter, setOrderRegisterFilter] = useState<'ALL' | 'NEW' | 'PREPARING' | 'READY' | 'UNPAID' | 'PAID'>('ALL');
   const [orderRegisterSearch, setOrderRegisterSearch] = useState<string>('');
+  const [counterFeedback, setCounterFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  const { currentProfile } = useAuthStore();
+  const activeCounterId = currentProfile?.id || 'st-ctr-1';
   const restaurant = dbAdapter.getRestaurant();
-  const restaurantId = restaurant?.id || 'rest-001-main';
+  const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
 
   const notifiedCounterOrderIdsRef = useRef<Set<string>>(new Set());
   const isInitialCounterMountRef = useRef<boolean>(true);
@@ -120,7 +126,7 @@ export const CashCounterDashboard: React.FC = () => {
             hasNewOrder = true;
           }
         });
-        if (hasNewOrder) {
+        if (hasNewOrder && !isFirebaseConfigured()) {
           audioService.playCounterChime();
         }
       }
@@ -210,16 +216,19 @@ export const CashCounterDashboard: React.FC = () => {
   const handleConfirmCashCollection = () => {
     if (!confirmingPayment) return;
     if (cashReceived < confirmingPayment.amount) {
-      alert('Received cash amount is less than the bill total!');
+      setCounterFeedback({ type: 'error', message: 'Received cash amount is less than the bill total.' });
       return;
     }
 
     const result = dbAdapter.confirmPayment({
       paymentId: confirmingPayment.id,
-      staffId: 'st-ctr-1',
+      staffId: activeCounterId,
       cashReceivedAmount: cashReceived,
     });
 
+    if (confirmingPayment.order_id) {
+      notificationEventService.acknowledgeEvent(`evt_NEW_ORDER_${confirmingPayment.order_id}`, activeCounterId).catch(() => {});
+    }
     audioService.playCounterChime();
     setConfirmedResult(result);
   };
@@ -229,22 +238,31 @@ export const CashCounterDashboard: React.FC = () => {
   // ------------------------------------------------------------------
   const handleApproveUpi = (reqId: string) => {
     try {
-      const result = dbAdapter.approveUpiPayment(reqId, 'st-ctr-1');
+      const result = dbAdapter.approveUpiPayment(reqId, activeCounterId);
       audioService.playCounterChime();
-      alert(`Payment Approved! Invoice #${result.invoice.invoice_number} generated successfully.`);
+      setCounterFeedback({
+        type: 'success',
+        message: `Payment Approved! Invoice #${result.invoice.invoice_number} generated.`,
+      });
     } catch (err: unknown) {
-      alert((err as Error).message || 'Failed to approve UPI payment.');
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Failed to approve UPI payment.',
+      });
     }
   };
 
   const handleRejectUpi = () => {
     if (!rejectingUpiReq) return;
     try {
-      dbAdapter.rejectUpiPayment(rejectingUpiReq.id, 'st-ctr-1', upiRejectionReason);
+      dbAdapter.rejectUpiPayment(rejectingUpiReq.id, activeCounterId, upiRejectionReason);
       setRejectingUpiReq(null);
-      alert('UPI payment request has been rejected.');
+      setCounterFeedback({ type: 'success', message: 'UPI payment request has been rejected.' });
     } catch (err: unknown) {
-      alert((err as Error).message || 'Failed to reject payment.');
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Failed to reject payment.',
+      });
     }
   };
 
@@ -263,13 +281,16 @@ export const CashCounterDashboard: React.FC = () => {
     try {
       const res = dbAdapter.redeemRewardCode({
         redemptionCode: rewardCodeInput.trim(),
-        staffId: 'st-ctr-1',
+        staffId: activeCounterId,
       });
       setRewardRedemptionSuccess(`Reward "${res.reward.title}" redeemed successfully for customer!`);
       setVerifiedRewardData(null);
       setRewardCodeInput('');
     } catch (err: unknown) {
-      alert((err as Error).message || 'Failed to redeem reward.');
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Failed to redeem reward.',
+      });
     }
   };
 
@@ -277,7 +298,7 @@ export const CashCounterDashboard: React.FC = () => {
     reqId: string,
     decision: 'APPROVED_CONTINUE' | 'APPROVED_NEW' | 'REJECTED'
   ) => {
-    dbAdapter.handleRepeatScanApproval(reqId, decision, 'st-ctr-1');
+    dbAdapter.handleRepeatScanApproval(reqId, decision, activeCounterId);
   };
 
   return (
@@ -287,6 +308,24 @@ export const CashCounterDashboard: React.FC = () => {
       activeRole="counter"
     >
       <div className="space-y-6">
+        {counterFeedback && (
+          <div
+            className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center justify-between ${
+              counterFeedback.type === 'error'
+                ? 'bg-red-950/60 border-red-700/60 text-red-200'
+                : 'bg-emerald-950/60 border-emerald-700/60 text-emerald-200'
+            }`}
+          >
+            <span>{counterFeedback.message}</span>
+            <button
+              onClick={() => setCounterFeedback(null)}
+              className="text-[11px] opacity-80 hover:opacity-100 underline ml-4"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Metric Summary Cards */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-sm">
@@ -1473,7 +1512,10 @@ export const CashCounterDashboard: React.FC = () => {
                       setSelectedOrderForDetail(null);
                       setSelectedInvoice(inv);
                     } else {
-                      alert('Settlement invoice record loading...');
+                      setCounterFeedback({
+                        type: 'error',
+                        message: 'Settlement invoice record is still syncing from Firestore.',
+                      });
                     }
                   }}
                 >

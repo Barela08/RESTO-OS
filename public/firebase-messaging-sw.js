@@ -7,49 +7,53 @@
 importScripts('https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js');
 
-// Parse query params or fallback config
-const urlParams = new URL(location).searchParams;
-const projectId = urlParams.get('projectId') || 'resto-os-3bf6c';
-const messagingSenderId = urlParams.get('messagingSenderId') || '349513191718';
-const appId = urlParams.get('appId') || '1:349513191718:web:aea175d7b371305a70f1e7';
-const apiKey = urlParams.get('apiKey') || 'AIzaSyCXPAvSEUFL9KQ1mRXsodFLoNptIyrmUNU';
+// Parse Firebase config passed dynamically from client registration query string
+const urlParams = new URL(location.href).searchParams;
+const projectId = urlParams.get('projectId') || '';
+const messagingSenderId = urlParams.get('messagingSenderId') || '';
+const appId = urlParams.get('appId') || '';
+const apiKey = urlParams.get('apiKey') || '';
 
-if (firebase && !firebase.apps.length) {
+const hasValidConfig = Boolean(apiKey && projectId && messagingSenderId && appId);
+
+if (hasValidConfig && typeof firebase !== 'undefined' && !firebase.apps.length) {
   firebase.initializeApp({
-    apiKey: apiKey,
-    projectId: projectId,
-    messagingSenderId: messagingSenderId,
-    appId: appId,
+    apiKey,
+    projectId,
+    messagingSenderId,
+    appId,
   });
 }
 
-try {
-  const messaging = firebase.messaging();
+if (hasValidConfig && typeof firebase !== 'undefined' && firebase.apps.length > 0) {
+  try {
+    const messaging = firebase.messaging();
 
-  messaging.onBackgroundMessage((payload) => {
-    console.log('[firebase-messaging-sw.js] Received background message:', payload);
+    messaging.onBackgroundMessage((payload) => {
+      const title = payload.notification?.title || payload.data?.title || 'RESTO OS Notification';
+      const body = payload.notification?.body || payload.data?.body || payload.data?.message || 'New restaurant alert';
+      const clickAction = payload.data?.clickAction || payload.fcmOptions?.link || '/';
 
-    const title = payload.notification?.title || payload.data?.title || 'RESTO OS Notification';
-    const body = payload.notification?.body || payload.data?.message || 'New restaurant alert';
-    const clickAction = payload.data?.clickAction || payload.fcmOptions?.link || '/';
+      const notificationOptions = {
+        body,
+        icon: '/favicon.svg',
+        badge: '/favicon.svg',
+        tag: payload.data?.tag || payload.data?.eventId || 'resto-alert',
+        renotify: true,
+        data: {
+          url: clickAction,
+          eventType: payload.data?.eventType,
+          tableNumber: payload.data?.tableNumber,
+          orderId: payload.data?.orderId,
+          callId: payload.data?.callId,
+        },
+      };
 
-    const notificationOptions = {
-      body: body,
-      icon: '/icons/icon-192x192.png',
-      badge: '/icons/badge-72x72.png',
-      tag: payload.data?.tag || 'resto-alert',
-      renotify: true,
-      data: {
-        url: clickAction,
-        eventType: payload.data?.eventType,
-        tableNumber: payload.data?.tableNumber,
-      },
-    };
-
-    return self.registration.showNotification(title, notificationOptions);
-  });
-} catch (e) {
-  console.warn('[firebase-messaging-sw.js] Error initializing messaging:', e);
+      return self.registration.showNotification(title, notificationOptions);
+    });
+  } catch (e) {
+    console.warn('[firebase-messaging-sw.js] Error initializing messaging:', e);
+  }
 }
 
 self.addEventListener('notificationclick', (event) => {
@@ -62,7 +66,9 @@ self.addEventListener('notificationclick', (event) => {
       .then((clientList) => {
         for (const client of clientList) {
           if (client.url.includes(self.location.origin) && 'focus' in client) {
-            client.navigate(targetUrl);
+            if ('navigate' in client) {
+              client.navigate(targetUrl);
+            }
             return client.focus();
           }
         }

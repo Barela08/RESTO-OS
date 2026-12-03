@@ -43,6 +43,8 @@ import {
 } from 'lucide-react';
 import { WaiterCallRepository, mapFirestoreCallToWaiterCall } from '../../services/firebase/waiterCallRepository';
 import { OrderRepository, mapFirestoreKitchenTicketToKitchenTicket } from '../../services/firebase/orderRepository';
+import { notificationEventService } from '../../services/firebase/notificationEventService';
+import { isFirebaseConfigured } from '../../lib/firebase';
 
 export const WaiterDashboard: React.FC = () => {
   const [tables, setTables] = useState<RestaurantTable[]>([]);
@@ -94,6 +96,7 @@ export const WaiterDashboard: React.FC = () => {
   // Waiter incoming order acknowledgement and detail modal state (Module 4)
   const [acknowledgedOrderIds, setAcknowledgedOrderIds] = useState<Set<string>>(new Set());
   const [selectedOrderForModal, setSelectedOrderForModal] = useState<Order | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Set of call IDs already announced to prevent duplicate audio/voice on re-renders
   const notifiedCallIdsRef = useRef<Set<string>>(new Set());
@@ -150,7 +153,7 @@ export const WaiterDashboard: React.FC = () => {
               hasNewReady = true;
             }
           });
-          if (hasNewReady) {
+          if (hasNewReady && !isFirebaseConfigured()) {
             audioService.playWaiterCallBell();
             audioService.vibrate([250, 100, 250]);
           }
@@ -188,28 +191,30 @@ export const WaiterDashboard: React.FC = () => {
         notifiedCallIdsRef.current.add(call.id);
       });
 
-      // Play bell alert sound
-      audioService.playWaiterCallBell();
+      if (!isFirebaseConfigured()) {
+        // Play bell alert sound + vibrate on mobile when operating offline
+        audioService.playWaiterCallBell();
+        audioService.vibrate([250, 100, 250]);
 
-      // Announce the newest call clearly via speech synthesis
-      const callToAnnounce = myNewCalls[0];
-      voiceAnnouncementService.announceEvent(
-        {
-          id: `ev-${callToAnnounce.id}`,
-          restaurant_id: callToAnnounce.restaurant_id,
-          event_type: 'CALL_WAITER',
-          reference_id: callToAnnounce.id,
-          event_payload: {
-            table_number: callToAnnounce.table_number,
-            table_id: callToAnnounce.table_id,
-            waiter_id: callToAnnounce.assigned_waiter_id,
-            call_id: callToAnnounce.id,
-            notes: callToAnnounce.notes,
+        const callToAnnounce = myNewCalls[0];
+        voiceAnnouncementService.announceEvent(
+          {
+            id: `ev-${callToAnnounce.id}`,
+            restaurant_id: callToAnnounce.restaurant_id,
+            event_type: 'CALL_WAITER',
+            reference_id: callToAnnounce.id,
+            event_payload: {
+              table_number: callToAnnounce.table_number,
+              table_id: callToAnnounce.table_id,
+              waiter_id: callToAnnounce.assigned_waiter_id,
+              call_id: callToAnnounce.id,
+              notes: callToAnnounce.notes,
+            },
+            created_at: callToAnnounce.created_at,
           },
-          created_at: callToAnnounce.created_at,
-        },
-        dbAdapter.getVoiceSettings()
-      );
+          dbAdapter.getVoiceSettings()
+        );
+      }
     }
   }, [waiterCalls, currentWaiterId, isAdminOrSupervisor]);
 
@@ -241,10 +246,15 @@ export const WaiterDashboard: React.FC = () => {
 
   const handleAcknowledgeOrder = (orderId: string) => {
     setAcknowledgedOrderIds((prev) => new Set([...prev, orderId]));
+    notificationEventService.acknowledgeEvent(`evt_NEW_ORDER_${orderId}`, currentWaiterId).catch(() => {});
   };
 
   const handleAcknowledgePickup = (ticketId: string) => {
+    const ticket = readyTickets.find((t) => t.id === ticketId);
     dbAdapter.acknowledgeTicketPickup(ticketId, currentWaiterId);
+    if (ticket?.order_id) {
+      notificationEventService.acknowledgeEvent(`evt_ORDER_READY_${ticket.order_id}`, currentWaiterId).catch(() => {});
+    }
     setReadyTickets(
       dbAdapter.getKitchenTickets().filter(
         (t) => t.status === 'READY' || (t.status as any) === 'READY_FOR_HANDOVER'
@@ -268,8 +278,17 @@ export const WaiterDashboard: React.FC = () => {
     return res;
   };
 
-  const handleAcceptCall = (callId: string) => {
-    dbAdapter.acceptWaiterCall(callId, currentWaiterId);
+  const handleAcceptCall = async (callId: string) => {
+    setActionFeedback(null);
+    try {
+      await dbAdapter.acceptWaiterCallAsync(callId, currentWaiterId, currentWaiterName);
+      setActionFeedback({ type: 'success', message: 'Waiter call claimed successfully.' });
+    } catch (err: unknown) {
+      setActionFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Call was already accepted by another waiter.',
+      });
+    }
   };
 
   const handleOnTheWayCall = (callId: string) => {
@@ -286,15 +305,6 @@ export const WaiterDashboard: React.FC = () => {
 
   const handleMarkServed = (orderId: string) => {
     dbAdapter.markOrderServed(orderId);
-    const restaurantId = currentProfile?.restaurant_id || dbAdapter.getRestaurant().id || 'rest-001-main';
-    OrderRepository.updateOrderStatus(
-      restaurantId,
-      orderId,
-      'SERVED',
-      currentWaiterId,
-      'waiter',
-      'Waiter delivered food to table'
-    ).catch(() => {});
   };
 
   const handleClaimTableAssignment = (tableId: string) => {
@@ -366,7 +376,7 @@ export const WaiterDashboard: React.FC = () => {
       setVerifiedReward(null);
       setRewardCodeInput('');
     } catch (err: unknown) {
-      alert((err as Error).message || 'Failed to redeem reward.');
+      setActionFeedback({ type: 'error', message: (err as Error).message || 'Failed to redeem reward.' });
     }
   };
 
@@ -412,6 +422,24 @@ export const WaiterDashboard: React.FC = () => {
       }
     >
       <div className="space-y-6">
+        {actionFeedback && (
+          <div
+            className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center justify-between ${
+              actionFeedback.type === 'error'
+                ? 'bg-red-950/60 border-red-700/60 text-red-200'
+                : 'bg-emerald-950/60 border-emerald-700/60 text-emerald-200'
+            }`}
+          >
+            <span>{actionFeedback.message}</span>
+            <button
+              onClick={() => setActionFeedback(null)}
+              className="text-[11px] opacity-80 hover:opacity-100 underline ml-4"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Navigation Tabs Bar */}
         <div className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-slate-800 text-xs font-semibold no-scrollbar">
           <button
@@ -1178,7 +1206,10 @@ export const WaiterDashboard: React.FC = () => {
                         handleMarkServed(o.id);
                       }
                     });
-                    alert(`Marked ready food delivered for Table ${selectedTable.table_number}.`);
+                    setActionFeedback({
+                      type: 'success',
+                      message: `Marked ready food delivered for Table ${selectedTable.table_number}.`,
+                    });
                   }}
                 >
                   Mark Food Delivered
@@ -1192,7 +1223,10 @@ export const WaiterDashboard: React.FC = () => {
                     leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
                     onClick={() => {
                       handleCompleteTableService(selectedTable.id);
-                      alert(`Service completed for Table ${selectedTable.table_number}. Table moved to CLEANING.`);
+                      setActionFeedback({
+                        type: 'success',
+                        message: `Service completed for Table ${selectedTable.table_number}. Table moved to CLEANING.`,
+                      });
                     }}
                   >
                     Complete Service (Move to Cleaning)
@@ -1207,7 +1241,10 @@ export const WaiterDashboard: React.FC = () => {
                     leftIcon={<Brush className="w-3.5 h-3.5" />}
                     onClick={() => {
                       handleMarkTableCleanedAction(selectedTable.id);
-                      alert(`Table ${selectedTable.table_number} is now Cleaned & Available for new guests.`);
+                      setActionFeedback({
+                        type: 'success',
+                        message: `Table ${selectedTable.table_number} is now Cleaned & Available for new guests.`,
+                      });
                     }}
                   >
                     Confirm Cleaned & Ready (Available)
@@ -1222,7 +1259,10 @@ export const WaiterDashboard: React.FC = () => {
                     leftIcon={<Brush className="w-3 h-3" />}
                     onClick={() => {
                       handleMarkTableCleanedAction(selectedTable.id);
-                      alert(`Table ${selectedTable.table_number} is now marked Available.`);
+                      setActionFeedback({
+                        type: 'success',
+                        message: `Table ${selectedTable.table_number} is now marked Available.`,
+                      });
                     }}
                   >
                     Reset to Available

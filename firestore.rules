@@ -513,11 +513,32 @@ service cloud.firestore {
 
     function isValidNotificationEvent(data) {
       return hasRequiredFields(['eventId', 'restaurantId', 'eventType']) &&
-             data.eventId is string && data.eventId.size() > 0 && data.eventId.size() <= 60 &&
+             data.eventId is string && data.eventId.size() > 0 && data.eventId.size() <= 100 &&
              data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 50 &&
-             data.eventType in ['NEW_ORDER', 'CALL_WAITER', 'ORDER_READY', 'REQUEST_BILL', 'PAYMENT_RECEIVED'] &&
+             data.eventType in [
+               'NEW_ORDER',
+               'ORDER_PREPARING',
+               'ORDER_READY',
+               'CALL_WAITER',
+               'REQUEST_BILL',
+               'PAYMENT_RECEIVED',
+               'URGENT_ASSISTANCE',
+               'TABLE_CLEANING',
+               'TABLE_AVAILABLE'
+             ] &&
+             (!('deliveryStatus' in data) || data.deliveryStatus in ['PENDING', 'DELIVERED', 'ACKNOWLEDGED', 'FAILED']) &&
              isValidOptionalString('spokenText', 0, 300) &&
              isValidOptionalString('language', 1, 10);
+    }
+
+    function isValidDeviceRegistration(data) {
+      return hasRequiredFields(['deviceId', 'userId', 'restaurantId', 'role', 'deviceType', 'isActive']) &&
+             data.deviceId is string && data.deviceId.size() > 0 && data.deviceId.size() <= 100 &&
+             data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 50 &&
+             data.role in ['master_admin', 'owner', 'admin', 'counter', 'waiter', 'kitchen', 'customer'] &&
+             data.deviceType in ['desktop', 'mobile', 'tablet'] &&
+             data.isActive is bool;
     }
 
     function isValidAuditLog(data) {
@@ -608,6 +629,11 @@ service cloud.firestore {
                          (
                            isStaffOf(resource.data.restaurantId) &&
                            areImmutableFieldsUnchanged(['tableId', 'restaurantId', 'tableNumber', 'seatingCapacity', 'floorArea', 'createdAt'])
+                         ) ||
+                         (
+                           areImmutableFieldsUnchanged(['tableId', 'restaurantId', 'tableNumber', 'seatingCapacity', 'floorArea', 'currentWaiterId', 'isActive', 'createdAt']) &&
+                           resource.data.status in ['AVAILABLE', 'OCCUPIED'] &&
+                           request.resource.data.status in ['OCCUPIED', 'PAYMENT_PENDING']
                          )
                        );
       allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
@@ -732,6 +758,7 @@ service cloud.firestore {
     match /kitchenTickets/{ticketId} {
       allow read: if isKitchenOf(resource.data.restaurantId) ||
                      isWaiterOf(resource.data.restaurantId) ||
+                     isCounterOf(resource.data.restaurantId) ||
                      isOwnerOrAdminOf(resource.data.restaurantId);
 
       allow create: if isValidKitchenTicket(request.resource.data) &&
@@ -751,6 +778,7 @@ service cloud.firestore {
     match /kitchenTicketItems/{ticketItemId} {
       allow read: if isKitchenOf(resource.data.restaurantId) ||
                      isWaiterOf(resource.data.restaurantId) ||
+                     isCounterOf(resource.data.restaurantId) ||
                      isOwnerOrAdminOf(resource.data.restaurantId);
       allow create: if isValidKitchenTicketItem(request.resource.data);
       allow update, delete: if isOwnerOrAdminOf(resource.data.restaurantId);
@@ -758,7 +786,8 @@ service cloud.firestore {
 
     // 14. Waiter Calling & Floor Requests
     match /waiterCalls/{callId} {
-      allow read: if true;
+      allow read: if isStaffOf(resource.data.restaurantId) ||
+                     (resource.data.tableSessionId is string && resource.data.tableSessionId.size() > 0);
 
       allow create: if isValidWaiterCall(request.resource.data) &&
                        request.resource.data.status in ['PENDING', 'REQUESTED'];
@@ -767,7 +796,7 @@ service cloud.firestore {
                        areImmutableFieldsUnchanged(['callId', 'restaurantId', 'tableId', 'tableSessionId', 'createdAt']) &&
                        (
                          isStaffOf(resource.data.restaurantId) ||
-                         request.resource.data.status in ['ACCEPTED', 'ON_THE_WAY', 'ARRIVED', 'COMPLETED', 'CANCELLED']
+                         (resource.data.status in ['PENDING', 'REQUESTED'] && request.resource.data.status == 'CANCELLED')
                        );
 
       allow delete: if false;
@@ -786,10 +815,12 @@ service cloud.firestore {
 
     // 16. Service Requests
     match /serviceRequests/{requestId} {
-      allow read: if true;
+      allow read: if isStaffOf(resource.data.restaurantId) ||
+                     (resource.data.tableSessionId is string && resource.data.tableSessionId.size() > 0);
       allow create: if isValidServiceRequest(request.resource.data) &&
                        request.resource.data.status in ['PENDING', 'REQUESTED', 'NEW'];
       allow update: if isValidServiceRequest(request.resource.data) &&
+                       isStaffOf(resource.data.restaurantId) &&
                        areImmutableFieldsUnchanged(['requestId', 'restaurantId', 'tableSessionId', 'createdAt']);
       allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
     }
@@ -884,10 +915,36 @@ service cloud.firestore {
     }
 
     match /notificationEvents/{eventId} {
-      allow read: if isStaffOf(resource.data.restaurantId);
+      allow read: if isStaffOf(resource.data.restaurantId) ||
+                     (resource.data.tableSessionId is string && resource.data.tableSessionId.size() > 0);
       allow create: if isValidNotificationEvent(request.resource.data) &&
-                       isStaffOf(request.resource.data.restaurantId);
-      allow update, delete: if isOwnerOrAdminOf(resource.data.restaurantId);
+                       (
+                         isStaffOf(request.resource.data.restaurantId) ||
+                         (
+                           request.resource.data.eventType in ['NEW_ORDER', 'CALL_WAITER', 'REQUEST_BILL'] &&
+                           request.resource.data.tableSessionId is string &&
+                           request.resource.data.tableSessionId.size() > 0
+                         )
+                       );
+      allow update: if isValidNotificationEvent(request.resource.data) &&
+                       isStaffOf(resource.data.restaurantId) &&
+                       areImmutableFieldsUnchanged(['eventId', 'restaurantId', 'eventType', 'createdAt']);
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
+    }
+
+    // 23. Physical Device Registrations & FCM Push Tokens
+    match /deviceRegistrations/{deviceId} {
+      allow read: if isStaffOf(resource.data.restaurantId);
+      allow create, update: if isValidDeviceRegistration(request.resource.data) &&
+                               (
+                                 (isStaffOf(request.resource.data.restaurantId) && request.resource.data.userId == request.auth.uid) ||
+                                 isOwnerOrAdminOf(request.resource.data.restaurantId) ||
+                                 (
+                                   request.resource.data.role == 'customer' &&
+                                   (!('fcmToken' in request.resource.data) || request.resource.data.fcmToken == null)
+                                 )
+                               );
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
     // 22. Security Audit Logs

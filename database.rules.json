@@ -24,10 +24,10 @@
 
     "liveEvents": {
       "$restaurantId": {
-        ".read": "true",
+        ".read": "auth != null",
         ".indexOn": ["timestamp"],
         "$eventId": {
-          ".write": "true",
+          ".write": "auth != null",
           ".validate": "newData.hasChildren(['eventId', 'eventType', 'timestamp'])"
         }
       }
@@ -37,7 +37,7 @@
       "$restaurantId": {
         ".read": "auth != null",
         "$deviceId": {
-          ".write": "true",
+          ".write": "auth != null",
           ".validate": "newData.hasChildren(['deviceId', 'lastPing'])"
         }
       }

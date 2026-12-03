@@ -10,6 +10,7 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  runTransaction,
   query,
   where,
   onSnapshot,
@@ -19,8 +20,10 @@ import {
 import { FirestoreWaiterCall } from '../../types/firestore';
 import { WaiterCall, WaiterCallStatus } from '../../types';
 import { rtdbPresenceService } from './rtdbPresenceService';
+import { notificationEventService } from './notificationEventService';
 
 export interface CreateWaiterCallInput {
+  callId?: string;
   restaurantId: string;
   tableId: string;
   tableNumber: string;
@@ -73,7 +76,7 @@ export class WaiterCallRepository {
     }
 
     // 2. Create unique persistent waiterCall document
-    const callId = `call-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const callId = input.callId || `call-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const callRef = doc(db, 'waiterCalls', callId);
 
     const callPayload: any = {
@@ -103,7 +106,33 @@ export class WaiterCallRepository {
     // 3. Await Firestore write confirmation
     await setDoc(callRef, callPayload);
 
-    // 4. Emit live signal to Realtime Database if available
+    // 4. Persist durable notification event for waiter / counter devices
+    const eventType = input.requestType === 'REQUEST_BILL' ? 'REQUEST_BILL' : 'CALL_WAITER';
+    await notificationEventService.emitPersistentEvent(
+      {
+        eventId: `evt_${eventType}_${callId}`,
+        restaurantId: input.restaurantId,
+        eventType,
+        recipientRoles:
+          eventType === 'REQUEST_BILL'
+            ? ['counter', 'waiter', 'admin', 'owner', 'customer']
+            : ['waiter', 'counter', 'admin', 'owner', 'customer'],
+        tableSessionId: input.tableSessionId,
+        callId,
+        tableId: input.tableId,
+        tableNumber: input.tableNumber,
+        title:
+          eventType === 'REQUEST_BILL'
+            ? `Bill Requested — Table ${input.tableNumber}`
+            : `Waiter Requested — Table ${input.tableNumber}`,
+        body: input.requestMessage || `Assistance requested (${input.requestType})`,
+        spokenText: `Table ${input.tableNumber} needs a waiter.`,
+        clickAction: eventType === 'REQUEST_BILL' ? '/counter' : '/waiter',
+      },
+      { dispatchBackgroundPush: true }
+    );
+
+    // 5. Emit non-authoritative signal to RTDB if available
     try {
       rtdbPresenceService.emitLiveSignal(input.restaurantId, {
         eventType: 'CALL_WAITER',
@@ -123,6 +152,60 @@ export class WaiterCallRepository {
   }
 
   /**
+   * Atomically claim a waiter call using a Firestore transaction so two waiters
+   * on different devices cannot accept the same pending call simultaneously.
+   */
+  public static async claimWaiterCall(
+    restaurantId: string,
+    callId: string,
+    waiterId: string,
+    waiterName: string
+  ): Promise<FirestoreWaiterCall> {
+    if (!db) {
+      throw new Error('Firestore is not initialized');
+    }
+
+    const callRef = doc(db, 'waiterCalls', callId);
+    const updatedCall = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(callRef);
+      if (!snap.exists()) {
+        throw new Error('Waiter call record no longer exists.');
+      }
+      const data = snap.data() as FirestoreWaiterCall;
+      if (data.restaurantId !== restaurantId) {
+        throw new Error('Restaurant scope mismatch for waiter call.');
+      }
+      if (!['PENDING', 'REQUESTED', 'SENT', 'ESCALATED'].includes(data.status)) {
+        throw new Error(
+          `Already claimed by ${data.assignedWaiterName || 'another waiter'} (${data.status}).`
+        );
+      }
+
+      tx.update(callRef, {
+        status: 'ACCEPTED',
+        assignedWaiterId: waiterId,
+        assignedWaiterName: waiterName,
+        acceptedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        ...data,
+        callId: snap.id,
+        status: 'ACCEPTED' as WaiterCallStatus,
+        assignedWaiterId: waiterId,
+        assignedWaiterName: waiterName,
+      };
+    });
+
+    await notificationEventService
+      .acknowledgeEvent(`evt_CALL_WAITER_${callId}`, waiterId)
+      .catch(() => {});
+
+    return updatedCall;
+  }
+
+  /**
    * Update waiter call status across the workflow:
    * PENDING -> ACCEPTED -> ON_THE_WAY -> ARRIVED -> COMPLETED / CANCELLED
    */
@@ -135,15 +218,18 @@ export class WaiterCallRepository {
   ): Promise<void> {
     if (!db) return;
 
+    if (status === 'ACCEPTED' && waiterId) {
+      await this.claimWaiterCall(restaurantId, callId, waiterId, waiterName || 'Waiter');
+      return;
+    }
+
     const callRef = doc(db, 'waiterCalls', callId);
     const updatePayload: Record<string, any> = {
       status,
       updatedAt: serverTimestamp(),
     };
 
-    if (status === 'ACCEPTED') {
-      updatePayload.acceptedAt = serverTimestamp();
-    } else if (status === 'ON_THE_WAY') {
+    if (status === 'ON_THE_WAY') {
       updatePayload.onTheWayAt = serverTimestamp();
     } else if (status === 'ARRIVED') {
       updatePayload.arrivedAt = serverTimestamp();
@@ -161,6 +247,12 @@ export class WaiterCallRepository {
     }
 
     await updateDoc(callRef, updatePayload);
+
+    if (status === 'COMPLETED' || status === 'CANCELLED') {
+      await notificationEventService
+        .acknowledgeEvent(`evt_CALL_WAITER_${callId}`, waiterId)
+        .catch(() => {});
+    }
   }
 
   /**
@@ -186,19 +278,16 @@ export class WaiterCallRepository {
           (d) => ({ ...d.data(), callId: d.id } as FirestoreWaiterCall)
         );
 
-        // Filter active calls only
         calls = calls.filter((c) =>
           ['PENDING', 'REQUESTED', 'SENT', 'ACCEPTED', 'ON_THE_WAY', 'ARRIVED'].includes(c.status)
         );
 
-        // Sort descending by creation timestamp
         calls.sort((a, b) => {
           const timeA = (a.createdAt as any)?.toMillis?.() || new Date(a.createdAt as any).getTime() || 0;
           const timeB = (b.createdAt as any)?.toMillis?.() || new Date(b.createdAt as any).getTime() || 0;
           return timeB - timeA;
         });
 
-        // Filter by assigned waiter if specified and not 'ALL'
         if (assignedWaiterId && assignedWaiterId !== 'ALL') {
           calls = calls.filter(
             (c) =>
@@ -208,10 +297,12 @@ export class WaiterCallRepository {
           );
         }
 
+        notificationEventService.updateListenerHealth('waiterCalls', 'ACTIVE');
         callback(calls);
       },
       (err) => {
         console.warn('[WaiterCallRepository] onSnapshot subscription warning:', err);
+        notificationEventService.updateListenerHealth('waiterCalls', 'ERROR', err.message);
         if (onError) onError(err);
       }
     );
@@ -219,7 +310,6 @@ export class WaiterCallRepository {
 
   /**
    * Listen to active waiter call for a customer table session in real time
-   * Reflects ACCEPTED, ON_THE_WAY, ARRIVED, COMPLETED back to customer device
    */
   public static subscribeToCallForSession(
     restaurantId: string,
@@ -242,7 +332,6 @@ export class WaiterCallRepository {
           (d) => ({ ...d.data(), callId: d.id } as FirestoreWaiterCall)
         );
 
-        // Find current ongoing call
         const active = calls.find((c) =>
           ['PENDING', 'REQUESTED', 'SENT', 'ACCEPTED', 'ON_THE_WAY', 'ARRIVED'].includes(c.status)
         );
