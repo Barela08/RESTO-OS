@@ -1,6 +1,7 @@
 // ====================================================================
 // RESTO OS - Centralized Firebase Configuration & Modular SDK Services
-// Spark (₹0 Tier) Compatible | Safe Singleton Initialization
+// Loads live provisioned firebase-applet-config.json with env overrides
+// and initializes Firestore against the exact provisioned database ID.
 // ====================================================================
 
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
@@ -8,6 +9,7 @@ import { getAuth, Auth } from 'firebase/auth';
 import { getFirestore, Firestore, doc, getDocFromServer } from 'firebase/firestore';
 import { getDatabase, Database } from 'firebase/database';
 import { getMessaging, Messaging, isSupported } from 'firebase/messaging';
+import appletConfig from '../../firebase-applet-config.json';
 
 export interface FirebaseConfigOptions {
   apiKey?: string;
@@ -18,6 +20,7 @@ export interface FirebaseConfigOptions {
   appId?: string;
   measurementId?: string;
   databaseURL?: string;
+  firestoreDatabaseId?: string;
   vapidKey?: string;
 }
 
@@ -49,14 +52,57 @@ export interface FirestoreErrorInfo {
   };
 }
 
-// Read strictly from Vite import.meta.env (zero hardcoded legacy project fallbacks)
-const apiKey: string = ((import.meta.env.VITE_FIREBASE_API_KEY as string) || '').trim();
-const authDomain: string = ((import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string) || '').trim();
-const projectId: string = ((import.meta.env.VITE_FIREBASE_PROJECT_ID as string) || '').trim();
-const storageBucket: string = ((import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string) || '').trim();
-const messagingSenderId: string = ((import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string) || '').trim();
-const appId: string = ((import.meta.env.VITE_FIREBASE_APP_ID as string) || '').trim();
-const measurementId: string = ((import.meta.env.VITE_FIREBASE_MEASUREMENT_ID as string) || '').trim();
+const isTestEnvironment =
+  import.meta.env.MODE === 'test' ||
+  (typeof process !== 'undefined' && Boolean(process.env?.VITEST));
+
+const hasEmulatorHost =
+  typeof process !== 'undefined' &&
+  Boolean(process.env?.FIRESTORE_EMULATOR_HOST || process.env?.FIREBASE_DATABASE_EMULATOR_HOST);
+
+const isPlaceholderValue = (val?: string): boolean => {
+  if (!val) return true;
+  const lower = val.trim().toLowerCase();
+  return (
+    !lower ||
+    lower.includes('placeholder') ||
+    lower.includes('your-') ||
+    lower.includes('remixed-project-id') ||
+    lower.includes('remixed-firestore-database-id')
+  );
+};
+
+const pickConfig = (envValue: unknown, appletValue?: string): string => {
+  const envStr = typeof envValue === 'string' ? envValue.trim() : '';
+  if (envStr && !isPlaceholderValue(envStr)) return envStr;
+  const appStr = typeof appletValue === 'string' ? appletValue.trim() : '';
+  if (!isTestEnvironment && appStr && !isPlaceholderValue(appStr)) return appStr;
+  return envStr || appStr;
+};
+
+const apiKey: string = pickConfig(import.meta.env.VITE_FIREBASE_API_KEY, appletConfig.apiKey);
+const projectId: string = pickConfig(import.meta.env.VITE_FIREBASE_PROJECT_ID, appletConfig.projectId);
+const authDomain: string = pickConfig(
+  import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  appletConfig.authDomain || (projectId ? `${projectId}.firebaseapp.com` : '')
+);
+const storageBucket: string = pickConfig(
+  import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  appletConfig.storageBucket || (projectId ? `${projectId}.firebasestorage.app` : '')
+);
+const messagingSenderId: string = pickConfig(
+  import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appletConfig.messagingSenderId
+);
+const appId: string = pickConfig(import.meta.env.VITE_FIREBASE_APP_ID, appletConfig.appId);
+const measurementId: string = pickConfig(
+  import.meta.env.VITE_FIREBASE_MEASUREMENT_ID,
+  appletConfig.measurementId
+);
+const firestoreDatabaseId: string = pickConfig(
+  import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID,
+  appletConfig.firestoreDatabaseId
+);
 const explicitDatabaseUrl: string = ((import.meta.env.VITE_FIREBASE_DATABASE_URL as string) || '').trim();
 const databaseURL: string =
   explicitDatabaseUrl ||
@@ -72,6 +118,7 @@ export const firebaseConfig: FirebaseConfigOptions = {
   appId,
   measurementId: measurementId || undefined,
   databaseURL: databaseURL || undefined,
+  firestoreDatabaseId: firestoreDatabaseId || undefined,
   vapidKey: vapidKey || undefined,
 };
 
@@ -80,14 +127,9 @@ export const firebaseConfig: FirebaseConfigOptions = {
  */
 export const isFirebaseConfigured = (): boolean => {
   return (
-    !!apiKey &&
-    !apiKey.includes('placeholder') &&
-    !apiKey.includes('your-') &&
-    !!projectId &&
-    !projectId.includes('your-project') &&
-    !projectId.includes('placeholder') &&
-    !!appId &&
-    !appId.includes('placeholder')
+    !isPlaceholderValue(apiKey) &&
+    !isPlaceholderValue(projectId) &&
+    !isPlaceholderValue(appId)
   );
 };
 
@@ -104,22 +146,19 @@ let db: Firestore | null = null;
 let rtdb: Database | null = null;
 let messagingPromise: Promise<Messaging | null> | null = null;
 
-const isTestEnvironment =
-  import.meta.env.MODE === 'test' ||
-  (typeof process !== 'undefined' && Boolean(process.env?.VITEST));
-const hasEmulatorHost =
-  typeof process !== 'undefined' &&
-  Boolean(process.env?.FIRESTORE_EMULATOR_HOST || process.env?.FIREBASE_DATABASE_EMULATOR_HOST);
-
 if (isFirebaseConfigured()) {
   try {
     app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig as Record<string, unknown>);
     if (!isTestEnvironment || hasEmulatorHost) {
       auth = getAuth(app);
-      db = getFirestore(app);
-      if (databaseURL) {
+      db =
+        firestoreDatabaseId && firestoreDatabaseId !== '(default)'
+          ? getFirestore(app, firestoreDatabaseId)
+          : getFirestore(app);
+
+      if (explicitDatabaseUrl) {
         try {
-          rtdb = getDatabase(app, databaseURL);
+          rtdb = getDatabase(app, explicitDatabaseUrl);
         } catch (rtdbErr) {
           rtdb = null;
           console.warn('[Firebase RTDB] Optional Realtime Database skipped:', rtdbErr);
@@ -131,14 +170,15 @@ if (isFirebaseConfigured()) {
   }
 } else if (typeof window !== 'undefined' && !isTestEnvironment) {
   console.warn(
-    '[Firebase] Configuration missing: set VITE_FIREBASE_* environment variables for cross-device Firestore synchronization.'
+    '[Firebase] Configuration missing: ensure firebase-applet-config.json or VITE_FIREBASE_* variables are configured.'
   );
 }
 
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
-  path: string | null
+  path: string | null,
+  options?: { rethrow?: boolean }
 ): FirestoreErrorInfo {
   const currentUser = auth?.currentUser;
   const errInfo: FirestoreErrorInfo = {
@@ -160,7 +200,10 @@ export function handleFirestoreError(
         })) || [],
     },
   };
-  console.error('[Firestore Error]', JSON.stringify(errInfo));
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  if (options?.rethrow) {
+    throw new Error(JSON.stringify(errInfo));
+  }
   return errInfo;
 }
 
@@ -169,11 +212,12 @@ export async function testConnection(): Promise<{ ok: boolean; error?: string }>
     return { ok: false, error: 'Firestore client is not initialized.' };
   }
   try {
-    await getDocFromServer(doc(db, 'restaurants', '_healthcheck_'));
+    await getDocFromServer(doc(db, 'test', 'connection'));
     return { ok: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
       return { ok: false, error: 'Firestore client is offline or unreachable.' };
     }
     // permission-denied or not-found still confirms live server connectivity
@@ -181,9 +225,15 @@ export async function testConnection(): Promise<{ ok: boolean; error?: string }>
   }
 }
 
+// Validate Firestore connectivity once at browser startup
+if (typeof window !== 'undefined' && !isTestEnvironment && db) {
+  void testConnection();
+}
+
 export const getFirebaseRuntimeInfo = () => ({
   configured: isFirebaseConfigured(),
   projectId: firebaseConfig.projectId || null,
+  firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || '(default)',
   authDomain: firebaseConfig.authDomain || null,
   hasDatabaseUrl: Boolean(explicitDatabaseUrl),
   hasAuth: Boolean(auth),

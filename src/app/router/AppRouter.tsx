@@ -130,7 +130,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/kitchen"
               element={
-                <RoleBasedGuard allowedRoles={['kitchen', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['kitchen', 'admin', 'owner', 'master_admin']}>
                   <KitchenDashboard />
                 </RoleBasedGuard>
               }
@@ -138,7 +138,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/waiter"
               element={
-                <RoleBasedGuard allowedRoles={['waiter', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['waiter', 'admin', 'owner', 'master_admin']}>
                   <WaiterDashboard />
                 </RoleBasedGuard>
               }
@@ -146,19 +146,19 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/counter"
               element={
-                <RoleBasedGuard allowedRoles={['counter', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['counter', 'admin', 'owner', 'master_admin']}>
                   <CashCounterDashboard />
                 </RoleBasedGuard>
               }
             />
 
             {/* ============================================================== */}
-            {/* ADMIN MANAGEMENT ROUTES (ADMIN & OWNER ACCESS)                 */}
+            {/* ADMIN MANAGEMENT ROUTES (MASTER ADMIN, ADMIN & OWNER ACCESS)   */}
             {/* ============================================================== */}
             <Route
               path="/admin"
               element={
-                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminDashboard />
                 </RoleBasedGuard>
               }
@@ -166,7 +166,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/tables"
               element={
-                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminTables />
                 </RoleBasedGuard>
               }
@@ -174,7 +174,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/qr"
               element={
-                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminDailyQR />
                 </RoleBasedGuard>
               }
@@ -182,7 +182,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/menu"
               element={
-                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminMenu />
                 </RoleBasedGuard>
               }
@@ -190,7 +190,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/staff"
               element={
-                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminStaff />
                 </RoleBasedGuard>
               }
@@ -198,7 +198,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/inventory"
               element={
-                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminInventory />
                 </RoleBasedGuard>
               }
@@ -206,7 +206,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/payments"
               element={
-                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminPayments />
                 </RoleBasedGuard>
               }
@@ -214,7 +214,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/loyalty"
               element={
-                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminLoyalty />
                 </RoleBasedGuard>
               }
@@ -222,7 +222,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/settings"
               element={
-                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminSettings />
                 </RoleBasedGuard>
               }
@@ -230,7 +230,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/notifications"
               element={
-                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminNotificationsDiagnostics />
                 </RoleBasedGuard>
               }
@@ -242,7 +242,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/owner"
               element={
-                <RoleBasedGuard allowedRoles={['owner', 'admin']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'owner', 'admin']}>
                   <OwnerDashboard />
                 </RoleBasedGuard>
               }

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, useLocation, Link } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { Button } from '../../components/ui/Button';
 import {
@@ -29,6 +29,15 @@ export const StaffLoginPage: React.FC = () => {
 
   const fromLocation = (location.state as { from?: { pathname: string } })?.from?.pathname;
 
+  const navigateForRole = (role: Parameters<typeof getDashboardForRole>[0]) => {
+    const targetDashboard = getDashboardForRole(role);
+    let destination = targetDashboard;
+    if (fromLocation && fromLocation.startsWith(targetDashboard)) {
+      destination = fromLocation;
+    }
+    navigate(destination, { replace: true });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -53,14 +62,7 @@ export const StaffLoginPage: React.FC = () => {
         return;
       }
 
-      const targetDashboard = getDashboardForRole(result.role);
-
-      let destination = targetDashboard;
-      if (fromLocation && fromLocation.startsWith(targetDashboard)) {
-        destination = fromLocation;
-      }
-
-      navigate(destination, { replace: true });
+      navigateForRole(result.role);
     } catch (err: any) {
       setErrorMessage(err.message || 'An error occurred during authentication.');
     } finally {
@@ -69,28 +71,28 @@ export const StaffLoginPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#0B1220] flex items-center justify-center p-4 text-white font-sans">
-      <div className="max-w-md w-full bg-[#111827] border border-slate-800 rounded-2xl p-8 shadow-elevated relative">
+    <div className="min-h-screen bg-[#0B1220] flex items-center justify-center p-4 text-white font-sans select-none">
+      <div className="max-w-md w-full bg-[#111827] border border-slate-800 rounded-3xl p-8 shadow-2xl relative">
         {/* Brand Header */}
         <div className="text-center mb-6">
-          <div className="w-12 h-12 rounded-xl bg-brand-orange flex items-center justify-center text-white font-bold text-lg mx-auto mb-3">
+          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-brand-orange via-amber-500 to-brand-purple flex items-center justify-center text-white font-black text-xl mx-auto mb-3 shadow-lg ring-4 ring-slate-800/80">
             R
           </div>
-          <h1 className="text-2xl font-bold tracking-wide text-white">RESTO OS</h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Staff Terminal & Operations Sign In
+          <h1 className="text-2xl font-black tracking-wide text-white">RESTO OS</h1>
+          <p className="text-xs text-slate-400 mt-1 font-medium">
+            Unified Staff Terminal & Management Authentication
           </p>
         </div>
 
         {/* Error / Lockout Banner */}
         {errorMessage && (
-          <div className="mb-4 p-3.5 bg-red-950/80 border border-red-800 text-red-200 rounded-xl text-xs flex items-start gap-2.5">
+          <div className="mb-4 p-3.5 bg-red-950/80 border border-red-800 text-red-200 rounded-2xl text-xs flex items-start gap-2.5 shadow-sm animate-pulse-subtle">
             <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
             <div className="flex-1">
               <p className="font-bold">{errorMessage}</p>
               {lockedUntil && (
-                <p className="text-[11px] text-red-300 mt-1 tabular-nums">
-                  Account locked until {new Date(lockedUntil).toLocaleTimeString()}.
+                <p className="text-[11px] text-red-300 mt-1">
+                  Brute force rate limit enforced: Locked until {new Date(lockedUntil).toLocaleTimeString()}.
                 </p>
               )}
             </div>
@@ -99,12 +101,12 @@ export const StaffLoginPage: React.FC = () => {
 
         {/* Forgot Password Notice */}
         {forgotPasswordMsg && (
-          <div className="mb-4 p-3 bg-blue-950/80 border border-blue-800 text-blue-200 rounded-xl text-xs flex items-start gap-2">
+          <div className="mb-4 p-3 bg-blue-950/80 border border-blue-800 text-blue-200 rounded-2xl text-xs flex items-start gap-2 shadow-sm">
             <HelpCircle className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
             <div>
               <p className="font-bold">Password Reset Policy</p>
               <p className="text-[11px] text-blue-300 mt-0.5">
-                Staff credentials can be reset by your restaurant Administrator or Owner in Staff Management.
+                Staff credentials can be reset directly by the restaurant Owner or Administrator in the Staff Management console.
               </p>
             </div>
           </div>
@@ -113,17 +115,18 @@ export const StaffLoginPage: React.FC = () => {
         {/* Authentication Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+            <label htmlFor="staff-login-id" className="block text-xs font-bold text-slate-300 mb-1.5">
               Login ID / Username or Email
             </label>
             <div className="relative">
               <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                id="staff-login-id"
                 type="text"
                 value={loginId}
                 onChange={(e) => setLoginId(e.target.value)}
-                placeholder="Enter staff username or email"
-                className="w-full pl-10 pr-4 py-3 bg-slate-900 border border-slate-700/80 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-brand-orange focus:ring-1 focus:ring-brand-orange transition-colors"
+                placeholder="Enter your assigned email or login ID"
+                className="w-full pl-10 pr-4 py-3 bg-slate-900 border border-slate-700/80 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-brand-orange focus:ring-1 focus:ring-brand-orange transition-all"
                 required
                 autoComplete="username"
               />
@@ -132,7 +135,7 @@ export const StaffLoginPage: React.FC = () => {
 
           <div>
             <div className="flex items-center justify-between mb-1.5">
-              <label className="block text-xs font-semibold text-slate-300">
+              <label htmlFor="staff-password" className="block text-xs font-bold text-slate-300">
                 Password
               </label>
               <button
@@ -146,18 +149,19 @@ export const StaffLoginPage: React.FC = () => {
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
+                id="staff-password"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password"
-                className="w-full pl-10 pr-10 py-3 bg-slate-900 border border-slate-700/80 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-brand-orange focus:ring-1 focus:ring-brand-orange transition-colors font-mono"
+                placeholder="••••••••••••"
+                className="w-full pl-10 pr-10 py-3 bg-slate-900 border border-slate-700/80 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-brand-orange focus:ring-1 focus:ring-brand-orange transition-all font-mono"
                 required
                 autoComplete="current-password"
               />
               <button
                 type="button"
-                onClick={() => setShowPassword(!showPassword)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPassword(!showPassword)}
                 className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
                 tabIndex={-1}
               >
@@ -170,22 +174,20 @@ export const StaffLoginPage: React.FC = () => {
             type="submit"
             variant="orange"
             size="lg"
-            className="w-full mt-2 font-bold"
+            className="w-full mt-2 font-bold shadow-lg"
             disabled={isLoading}
           >
-            {isLoading ? 'Signing In...' : 'Sign In & Open Terminal'}
+            {isLoading ? 'Verifying Credentials...' : 'Authorize & Open Terminal'}
           </Button>
         </form>
 
-        {/* Footer Security & Admin Link */}
-        <div className="mt-5 pt-4 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
+        {/* Security Assurance Badge */}
+        <div className="mt-5 pt-4 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
           <span className="flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-            <span>Role-Verified Session</span>
+            <ShieldCheck className="w-3.5 h-3.5 text-green-500" />
+            <span>Server-Verified Sessions</span>
           </span>
-          <Link to="/admin/login" className="text-slate-300 hover:text-white hover:underline">
-            Admin Console Login
-          </Link>
+          <span className="font-mono text-[10px]">Firebase Auth Protected</span>
         </div>
       </div>
     </div>

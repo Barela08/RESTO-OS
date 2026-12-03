@@ -6,17 +6,19 @@ import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { formatCurrency } from '../../utils/currency';
 import { Button } from '../../components/ui/Button';
-import { DishImage } from '../../components/ui/DishImage';
 import {
   ShoppingBag,
   Plus,
   Minus,
   Trash2,
+  ArrowRight,
+  Sparkles,
   Receipt,
   UtensilsCrossed,
   ShieldCheck,
   CheckCircle2,
-  Award,
+  Clock,
+  Tag,
   AlertCircle,
 } from 'lucide-react';
 
@@ -50,6 +52,9 @@ export const CustomerBagPage: React.FC = () => {
   const [customerName, setCustomerName] = useState(customer?.full_name || currentSession?.customer_name || '');
   const [customerPhone, setCustomerPhone] = useState(customer?.phone || currentSession?.customer_phone || '');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [couponCode, setCouponCode] = useState('');
+  const [appliedDiscount, setAppliedDiscount] = useState<number>(0);
+  const [couponMessage, setCouponMessage] = useState<string | null>(null);
   const [recognitionNote, setRecognitionNote] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
 
@@ -60,7 +65,7 @@ export const CustomerBagPage: React.FC = () => {
       const res = lookupAndRecognize(val);
       if (res.isExisting && res.customer) {
         setCustomerName(res.customer.full_name);
-        setRecognitionNote(`Recognized member: ${res.customer.full_name}`);
+        setRecognitionNote(`Auto-recognized: ${res.customer.full_name}`);
       } else {
         setRecognitionNote('New guest phone number');
       }
@@ -74,8 +79,28 @@ export const CustomerBagPage: React.FC = () => {
   const sgstRate = settings.sgst_rate ?? 2.5;
   const cgst = getCGST(cgstRate);
   const sgst = getSGST(sgstRate);
-  const finalTotal = getTotal(cgstRate, sgstRate);
+  const rawTotal = getTotal(cgstRate, sgstRate);
+  const finalTotal = Math.max(0, rawTotal - appliedDiscount);
   const itemCount = getItemCount();
+
+  const handleApplyCoupon = (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = couponCode.trim().toUpperCase();
+    if (code === 'WELCOME50') {
+      const discount = Math.min(50, Math.round(subtotal * 0.1));
+      setAppliedDiscount(discount);
+      setCouponMessage(`Promo code applied! You saved ${formatCurrency(discount)}`);
+    } else if (code === 'BISTRO100') {
+      if (subtotal >= 600) {
+        setAppliedDiscount(100);
+        setCouponMessage(`VIP promo applied! ₹100 discount added.`);
+      } else {
+        setCouponMessage(`Minimum order amount of ₹600 required for BISTRO100.`);
+      }
+    } else {
+      setCouponMessage('Invalid or expired coupon code.');
+    }
+  };
 
   const handlePlaceOrder = async () => {
     setOrderError(null);
@@ -101,6 +126,7 @@ export const CustomerBagPage: React.FC = () => {
         customerPhone: customerPhone.trim() || customer?.phone || undefined,
         specialNotes: specialInstructions.trim() || undefined,
         idempotencyKey,
+        discountAmount: appliedDiscount,
       });
 
       clearCart();
@@ -114,20 +140,20 @@ export const CustomerBagPage: React.FC = () => {
 
   if (cartItems.length === 0) {
     return (
-      <div className="max-w-2xl mx-auto py-12 text-center bg-white rounded-2xl p-8 border border-slate-200 shadow-sm tabular-nums">
-        <div className="w-16 h-16 rounded-2xl bg-orange-50 text-brand-orange flex items-center justify-center mx-auto mb-4">
-          <ShoppingBag className="w-8 h-8" />
+      <div className="max-w-2xl mx-auto py-12 text-center bg-white rounded-3xl p-8 border border-slate-100 shadow-card">
+        <div className="w-20 h-20 rounded-3xl bg-orange-50 text-brand-orange flex items-center justify-center mx-auto mb-4 shadow-inner">
+          <ShoppingBag className="w-10 h-10" />
         </div>
-        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight mb-2">
+        <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mb-2">
           Your Dining Bag is Empty
         </h2>
         <p className="text-xs sm:text-sm text-slate-500 max-w-sm mx-auto mb-6">
-          Add dishes from the menu to start your table order.
+          Looks like you haven't added any dishes yet. Browse our chef-curated menu to start your feast!
         </p>
         <Link to="/menu">
           <Button variant="orange" size="md" className="inline-flex items-center gap-2">
             <UtensilsCrossed className="w-4 h-4" />
-            <span>Explore Menu</span>
+            <span>Explore Menu & Add Food</span>
           </Button>
         </Link>
       </div>
@@ -135,11 +161,11 @@ export const CustomerBagPage: React.FC = () => {
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6 tabular-nums">
+    <div className="max-w-4xl mx-auto space-y-6">
       {/* Top Bag Title */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
             Review Your Dining Bag
           </h1>
           <p className="text-xs text-slate-500">
@@ -171,7 +197,7 @@ export const CustomerBagPage: React.FC = () => {
                   className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 border border-slate-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="flex items-start gap-3">
-                    <DishImage
+                    <img
                       src={item.menu_item.image_url}
                       alt={item.menu_item.name}
                       className="w-14 h-14 rounded-xl object-cover flex-shrink-0"
@@ -282,14 +308,14 @@ export const CustomerBagPage: React.FC = () => {
                   type="text"
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="Enter your full name"
+                  placeholder="e.g. Rohit Sharma"
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:border-brand-orange"
                 />
               </div>
             </div>
 
-            <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl flex items-center gap-2.5 text-xs text-amber-900">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-xl flex items-center gap-2.5 text-xs text-amber-900">
+              <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
               <span>
                 Orders are linked to <strong>Table {table?.table_number || 'Session'}</strong> ({table?.floor_area || 'Main Dining'}).
               </span>
@@ -299,17 +325,38 @@ export const CustomerBagPage: React.FC = () => {
 
         {/* Right Column: Order Summary & Placement */}
         <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6 space-y-4">
-            <h3 className="text-sm font-bold text-slate-900 pb-3 border-b border-slate-100 flex items-center gap-2">
+          <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-5 sm:p-6 space-y-4">
+            <h3 className="text-sm font-extrabold text-slate-900 pb-3 border-b border-slate-100 flex items-center gap-2">
               <Receipt className="w-4 h-4 text-brand-orange" />
               <span>Bill Summary</span>
             </h3>
 
+            {/* Promo Code Input */}
+            <form onSubmit={handleApplyCoupon} className="space-y-1.5">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={couponCode}
+                  onChange={(e) => setCouponCode(e.target.value)}
+                  placeholder="Promo Code (e.g. WELCOME50)"
+                  className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 uppercase focus:outline-none focus:border-brand-orange"
+                />
+                <Button type="submit" variant="outline" size="sm">
+                  Apply
+                </Button>
+              </div>
+              {couponMessage && (
+                <p className={`text-[10px] font-semibold ${appliedDiscount > 0 ? 'text-green-600' : 'text-red-500'}`}>
+                  {couponMessage}
+                </p>
+              )}
+            </form>
+
             {/* Financial Breakdown */}
-            <div className="space-y-2 text-xs">
+            <div className="space-y-2 pt-2 border-t border-slate-100 text-xs">
               <div className="flex justify-between text-slate-600">
                 <span>Items Subtotal</span>
-                <span className="font-semibold text-slate-900">{formatCurrency(subtotal)}</span>
+                <span className="font-bold text-slate-900">{formatCurrency(subtotal)}</span>
               </div>
               <div className="flex justify-between text-slate-500 text-[11px]">
                 <span>CGST ({cgstRate}%)</span>
@@ -320,14 +367,21 @@ export const CustomerBagPage: React.FC = () => {
                 <span>{formatCurrency(sgst)}</span>
               </div>
 
-              <div className="flex justify-between text-slate-900 font-bold text-base pt-3 border-t border-slate-200">
+              {appliedDiscount > 0 && (
+                <div className="flex justify-between text-green-600 font-bold">
+                  <span>Special Offer Discount</span>
+                  <span>-{formatCurrency(appliedDiscount)}</span>
+                </div>
+              )}
+
+              <div className="flex justify-between text-slate-900 font-black text-base pt-3 border-t border-slate-200">
                 <span>Total Amount</span>
                 <span className="text-brand-orange">{formatCurrency(finalTotal)}</span>
               </div>
             </div>
 
             {orderError && (
-              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-start gap-2">
+              <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
                 <span>{orderError}</span>
               </div>
@@ -336,22 +390,20 @@ export const CustomerBagPage: React.FC = () => {
             {/* Place Order CTA */}
             <Button
               variant="orange"
-              className="w-full py-3.5 font-bold text-sm shadow-sm"
+              className="w-full py-3.5 font-black text-sm shadow-md"
               onClick={handlePlaceOrder}
               disabled={isSubmitting || cartItems.length === 0}
             >
-              {isSubmitting ? 'Submitting to Kitchen...' : `Place Dining Order · ${formatCurrency(finalTotal)}`}
+              {isSubmitting ? 'Submitting to Kitchen...' : `Place Dining Order • ${formatCurrency(finalTotal)}`}
             </Button>
 
-            {settings.enable_loyalty && (
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
-                <p className="flex items-center gap-1.5 font-semibold text-slate-800">
-                  <Award className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Earn Loyalty Stamps</span>
-                </p>
-                <p>Orders over {formatCurrency(settings.loyalty_min_order_amount)} earn a loyalty stamp upon payment.</p>
-              </div>
-            )}
+            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-[11px] text-slate-500 space-y-1">
+              <p className="flex items-center gap-1.5 font-bold text-slate-700">
+                <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                <span>Earn 1 Loyalty Stamp on this order</span>
+              </p>
+              <p>Stamps unlock complimentary chef starters & artisan desserts!</p>
+            </div>
           </div>
         </div>
       </div>

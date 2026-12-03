@@ -56,7 +56,7 @@ export const TableStatusBadge: React.FC<{ status: TableStatus }> = ({ status }) 
     case 'OCCUPIED':
       return <Badge variant="purple" dot>Occupied</Badge>;
     case 'PAYMENT_PENDING':
-      return <Badge variant="warning" dot>Bill Pending</Badge>;
+      return <Badge variant="warning" dot className="animate-pulse">Bill Pending</Badge>;
     case 'RESERVED':
       return <Badge variant="default" dot>Reserved</Badge>;
     case 'CLEANING':
@@ -77,10 +77,10 @@ export const OrderStatusBadge: React.FC<{ status: OrderStatus | KitchenTicketSta
     case 'ACCEPTED':
       return <Badge variant="purple" dot>Accepted</Badge>;
     case 'PREPARING':
-      return <Badge variant="orange" dot>Preparing</Badge>;
+      return <Badge variant="orange" dot className="animate-pulse">Preparing</Badge>;
     case 'READY':
     case 'READY_FOR_HANDOVER':
-      return <Badge variant="success" dot>Ready to Serve</Badge>;
+      return <Badge variant="success" dot className="animate-pulse">Ready to Serve</Badge>;
     case 'PICKED_UP':
       return <Badge variant="purple" dot>Picked Up</Badge>;
     case 'SERVED':
@@ -104,7 +104,7 @@ export const PaymentStatusBadge: React.FC<{ status: PaymentStatus }> = ({ status
     case 'PENDING':
       return <Badge variant="warning" dot>Payment Pending</Badge>;
     case 'PROCESSING':
-      return <Badge variant="purple" dot>Processing</Badge>;
+      return <Badge variant="purple" dot className="animate-pulse">Processing</Badge>;
     case 'FAILED':
       return <Badge variant="danger" dot>Failed</Badge>;
     case 'REFUNDED':

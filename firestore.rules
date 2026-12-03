@@ -125,8 +125,26 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    function isActiveUser() {
+      return hasUserDoc() &&
+             getUserData().isActive == true &&
+             (!('status' in getUserData()) || !(getUserData().status in ['inactive', 'deactivated']));
+    }
+
+    function isMasterAdmin() {
+      return isAuthenticated() && (
+        (isActiveUser() && getUserData().role == 'master_admin') ||
+        ('role' in request.auth.token && request.auth.token.role == 'master_admin' && (!hasUserDoc() || isActiveUser())) ||
+        (request.auth.token.email_verified == true &&
+         request.auth.token.email in ['nbgamer126@gmail.com', 'hackifypro@gmail.com'] &&
+         (!hasUserDoc() || isActiveUser()))
+      );
+    }
+
     function getUserRole() {
-      return hasUserDoc() && ('role' in getUserData()) ? getUserData().role : '';
+      return isMasterAdmin()
+        ? 'master_admin'
+        : (isActiveUser() && ('role' in getUserData()) ? getUserData().role : '');
     }
 
     function hasRole(role) {
@@ -155,23 +173,23 @@ service cloud.firestore {
 
     // Multi-tenant Restaurant Scoped Isolation Helpers
     function isStaffOf(restaurantId) {
-      return isStaff() && (getUserRole() == 'master_admin' || (hasUserDoc() && getUserData().restaurantId == restaurantId));
+      return isStaff() && (isMasterAdmin() || (isActiveUser() && getUserData().restaurantId == restaurantId));
     }
 
     function isOwnerOrAdminOf(restaurantId) {
-      return isOwnerOrAdmin() && (getUserRole() == 'master_admin' || (hasUserDoc() && getUserData().restaurantId == restaurantId));
+      return isOwnerOrAdmin() && (isMasterAdmin() || (isActiveUser() && getUserData().restaurantId == restaurantId));
     }
 
     function isCounterOf(restaurantId) {
-      return isCounter() && (getUserRole() == 'master_admin' || (hasUserDoc() && getUserData().restaurantId == restaurantId));
+      return isCounter() && (isMasterAdmin() || (isActiveUser() && getUserData().restaurantId == restaurantId));
     }
 
     function isWaiterOf(restaurantId) {
-      return isWaiter() && (getUserRole() == 'master_admin' || (hasUserDoc() && getUserData().restaurantId == restaurantId));
+      return isWaiter() && (isMasterAdmin() || (isActiveUser() && getUserData().restaurantId == restaurantId));
     }
 
     function isKitchenOf(restaurantId) {
-      return isKitchen() && (getUserRole() == 'master_admin' || (hasUserDoc() && getUserData().restaurantId == restaurantId));
+      return isKitchen() && (isMasterAdmin() || (isActiveUser() && getUserData().restaurantId == restaurantId));
     }
 
     // General Field & Type Validators
@@ -251,8 +269,12 @@ service cloud.firestore {
              data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 100 &&
              data.role in ['master_admin', 'owner', 'admin', 'counter', 'waiter', 'kitchen', 'customer'] &&
              data.isActive is bool &&
+             isValidOptionalString('uid', 1, 128) &&
+             isValidOptionalString('displayName', 1, 100) &&
+             (!('status' in data) || data.status in ['active', 'inactive', 'deactivated']) &&
+             (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 50)) &&
              isValidOptionalString('username', 1, 50) &&
-             isValidOptionalString('phone', 1, 25) &&
+             isValidOptionalString('phone', 0, 25) &&
              isValidOptionalString('employeeId', 1, 50);
     }
 
@@ -602,39 +624,44 @@ service cloud.firestore {
       allow read: if true;
       allow create: if isAuthenticated() &&
                        isValidRestaurant(request.resource.data) &&
-                       (hasRole('master_admin') || (hasRole('owner') && (getUserData().restaurantId == restaurantId || getUserData().restaurantId == '')));
+                       (isMasterAdmin() || (hasRole('owner') && (getUserData().restaurantId == restaurantId || getUserData().restaurantId == '')));
       allow update: if isAuthenticated() &&
                        isValidRestaurant(request.resource.data) &&
                        areImmutableFieldsUnchanged(['restaurantId', 'createdAt']) &&
                        isOwnerOrAdminOf(restaurantId);
-      allow delete: if hasRole('master_admin');
+      allow delete: if isMasterAdmin();
     }
 
     // 2. User Profiles & RBAC
     match /users/{userId} {
-      // PII Protection: Users can only read their own profile; owner/admin can read staff profiles
+      // PII Protection: Users can only read their own profile; owner/admin can read staff profiles; master_admin can audit all
       allow read: if isAuthenticated() &&
-                     (request.auth.uid == userId || isOwnerOrAdminOf(resource.data.restaurantId));
-      
-      // Self registration permitted only as customer; staff account creation strictly owner/admin
+                     (request.auth.uid == userId || isMasterAdmin() || isOwnerOrAdminOf(resource.data.restaurantId));
+
+      // Self registration permitted only as customer (or verified master admin bootstrap); staff account creation strictly owner/admin
       allow create: if isAuthenticated() &&
                        isValidUser(request.resource.data) &&
+                       request.resource.data.userId == userId &&
                        (
                          (request.auth.uid == userId && request.resource.data.role == 'customer') ||
-                         isOwnerOrAdminOf(request.resource.data.restaurantId) ||
-                         hasRole('master_admin')
+                         (request.auth.uid == userId && isMasterAdmin() && request.resource.data.role == 'master_admin') ||
+                         (isOwnerOrAdminOf(request.resource.data.restaurantId) && request.resource.data.role != 'master_admin') ||
+                         isMasterAdmin()
                        );
 
-      // Self-update cannot modify role or restaurantId (Prevents privilege escalation)
+      // Self-update cannot modify role, permissions, active status, or restaurantId (Prevents privilege escalation)
       allow update: if isAuthenticated() &&
                        isValidUser(request.resource.data) &&
                        (
-                         (request.auth.uid == userId && areImmutableFieldsUnchanged(['role', 'userId', 'restaurantId', 'createdAt'])) ||
-                         (isOwnerOrAdminOf(resource.data.restaurantId) && areImmutableFieldsUnchanged(['userId', 'createdAt']) && (getUserRole() == 'master_admin' || request.resource.data.role != 'master_admin')) ||
-                         hasRole('master_admin')
+                         (request.auth.uid == userId &&
+                          areImmutableFieldsUnchanged(['role', 'userId', 'uid', 'restaurantId', 'isActive', 'status', 'permissions', 'createdAt'])) ||
+                         (isOwnerOrAdminOf(resource.data.restaurantId) &&
+                          areImmutableFieldsUnchanged(['userId', 'createdAt']) &&
+                          (isMasterAdmin() || (resource.data.role != 'master_admin' && request.resource.data.role != 'master_admin'))) ||
+                         isMasterAdmin()
                        );
 
-      allow delete: if hasRole('master_admin') || (isOwnerOrAdminOf(resource.data.restaurantId) && request.auth.uid != userId);
+      allow delete: if isMasterAdmin() || (isOwnerOrAdminOf(resource.data.restaurantId) && resource.data.role != 'master_admin' && request.auth.uid != userId);
     }
 
     // 3. Staff Profiles
@@ -1059,12 +1086,12 @@ service cloud.firestore {
 
     // 22. Security Audit Logs
     match /auditLogs/{logId} {
-      // Strictly restricted to owner or master_admin
-      allow read: if hasRole('master_admin') ||
+      // Strictly restricted to active owner (own restaurant) or master_admin
+      allow read: if isMasterAdmin() ||
                      (hasRole('owner') && (getUserData().restaurantId == resource.data.restaurantId || getUserData().restaurantId == ''));
 
-      // Append-only creation
-      allow create: if isValidAuditLog(request.resource.data);
+      // Append-only creation restricted to authenticated actors
+      allow create: if isAuthenticated() && isValidAuditLog(request.resource.data);
 
       allow update: if false; // Immutable audit log
       allow delete: if false; // Deletion strictly forbidden

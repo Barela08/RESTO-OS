@@ -12,6 +12,7 @@ import {
   Clock,
   ShoppingBag,
   User,
+  Sparkles,
   PhoneCall,
   Receipt,
   Award,
@@ -26,6 +27,7 @@ import { Button } from '../ui/Button';
 
 export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
+  const navigate = useNavigate();
 
   const { table, currentSession, isVerified, verifyAndSetTokenAsync } = useSessionStore();
   const { getItemCount, getTotal } = useCartStore();
@@ -135,20 +137,25 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   return (
     <div className="min-h-screen bg-[#FAF7F2] text-slate-800 flex flex-col font-sans pb-24 lg:pb-8">
       {/* ============================================================== */}
-      {/* 1. DESKTOP NAVIGATION HEADER (lg:block)                        */}
+      {/* 1. DESKTOP PROFESSIONAL NAVIGATION HEADER (lg:flex)            */}
       {/* ============================================================== */}
-      <header className="hidden lg:block bg-white border-b border-slate-200 sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-6 h-18 py-3 flex items-center justify-between gap-6">
+      <header className="hidden lg:block bg-white border-b border-orange-100/90 sticky top-0 z-40 shadow-sm backdrop-blur-md bg-white/95">
+        <div className="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between gap-6">
           {/* Brand Logo & Name */}
-          <Link to="/home" className="flex items-center gap-3 group shrink-0">
-            <div className="w-10 h-10 rounded-xl bg-brand-orange flex items-center justify-center text-white">
-              <UtensilsCrossed className="w-5 h-5" />
+          <Link to="/home" className="flex items-center gap-3.5 group">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
+              <Sparkles className="w-6 h-6" />
             </div>
             <div>
-              <span className="font-bold text-slate-900 text-base tracking-tight block leading-tight">
-                {restaurant.name}
-              </span>
-              <p className="text-xs text-slate-500">{restaurant.tagline || 'Dine-In Ordering'}</p>
+              <div className="flex items-center gap-2">
+                <span className="font-extrabold text-slate-900 text-lg tracking-tight">
+                  {restaurant.name}
+                </span>
+                <span className="text-[10px] font-bold uppercase tracking-wider bg-orange-100 text-brand-orange px-2 py-0.5 rounded-full">
+                  Dining OS
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 font-medium">{restaurant.tagline || 'Artisanal Flavors & Smart Dining'}</p>
             </div>
           </Link>
 
@@ -220,29 +227,30 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
             </Link>
           </nav>
 
-          {/* Right Header Actions: Table Status, Call Waiter, Profile */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Right Header Actions: Table Badge, Call Waiter, Profile */}
+          <div className="flex items-center gap-3">
+            {/* Table Verified Status Badge */}
             {isVerified && table ? (
               <button
                 onClick={() => setIsTableModalOpen(true)}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition-colors text-left"
+                className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200/80 hover:bg-orange-100 transition-colors text-left"
                 title="View verified table session"
               >
-                <div className="w-2 h-2 rounded-full bg-emerald-600" />
+                <div className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" />
                 <div>
-                  <p className="text-xs font-bold text-slate-900 leading-tight tabular-nums">
+                  <p className="text-xs font-extrabold text-slate-900 leading-tight">
                     Table {table.table_number}
                   </p>
-                  <p className="text-[10px] text-emerald-700 font-medium">{table.floor_area}</p>
+                  <p className="text-[10px] text-amber-800 font-medium">{table.floor_area}</p>
                 </div>
               </button>
             ) : (
               <button
                 onClick={() => setIsTableModalOpen(true)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors whitespace-nowrap"
+                className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold hover:bg-amber-100 transition-colors"
                 title="Table QR Required"
               >
-                <QrCode className="w-3.5 h-3.5 text-amber-600" />
+                <span className="w-2 h-2 rounded-full bg-amber-500" />
                 <span>Scan Table QR</span>
               </button>
             )}
@@ -277,7 +285,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                 onClick={() => setIsProfileDropdownOpen(!isProfileDropdownOpen)}
                 className="flex items-center gap-2.5 p-1.5 pr-3 rounded-2xl border border-slate-200 hover:border-slate-300 bg-white transition-all shadow-sm"
               >
-                <div className="w-8 h-8 rounded-lg bg-brand-orange text-white font-bold flex items-center justify-center text-xs">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white font-extrabold flex items-center justify-center text-xs shadow-inner">
                   {customer?.full_name ? customer.full_name.charAt(0).toUpperCase() : 'G'}
                 </div>
                 <div className="text-left hidden xl:block">
@@ -354,30 +362,30 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       </header>
 
       {/* ============================================================== */}
-      {/* 2. MOBILE HEADER (< lg:hidden)                                 */}
+      {/* 2. MOBILE APP-LIKE COMPACT HEADER (< lg:hidden)                */}
       {/* ============================================================== */}
-      <header className="lg:hidden bg-white border-b border-slate-200 sticky top-0 z-30">
-        <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-          <Link to="/home" className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-brand-orange flex items-center justify-center text-white shrink-0">
-              <UtensilsCrossed className="w-4 h-4" />
+      <header className="lg:hidden bg-white border-b border-orange-100/90 sticky top-0 z-30 shadow-sm">
+        <div className="px-4 py-3 flex items-center justify-between">
+          <Link to="/home" className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white font-extrabold shadow-sm">
+              <Sparkles className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
-              <h1 className="font-bold text-slate-900 text-sm tracking-tight leading-tight truncate">
+            <div>
+              <h1 className="font-extrabold text-slate-900 text-sm tracking-tight leading-tight">
                 {restaurant.name}
               </h1>
-              <p className="text-[11px] text-slate-500 truncate">{restaurant.tagline || 'Dine-In Ordering'}</p>
+              <p className="text-[10px] text-amber-800 font-medium">Smart Dining Experience</p>
             </div>
           </Link>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2">
             {/* Call Waiter Quick Trigger */}
             <button
               onClick={() => {
                 setAssistanceType('CALL_WAITER');
                 setIsAssistanceModalOpen(true);
               }}
-              className="min-h-[40px] min-w-[40px] p-2 rounded-lg bg-orange-50 border border-orange-200 text-brand-orange hover:bg-orange-100 transition-colors flex items-center justify-center"
+              className="p-2 rounded-xl bg-orange-50 border border-orange-200 text-brand-orange hover:bg-orange-100 transition-colors"
               title="Call Waiter"
             >
               <PhoneCall className="w-4 h-4" />
@@ -408,23 +416,19 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           </div>
         </div>
 
-        {/* Mobile Table Status Bar */}
+        {/* Mobile Verified Table Status Bar */}
         <div
           onClick={() => setIsTableModalOpen(true)}
-          className={`px-4 py-1.5 text-xs cursor-pointer flex items-center justify-between border-t ${
-            isVerified && table
-              ? 'bg-slate-900 text-white border-slate-800'
-              : 'bg-slate-100 text-slate-700 border-slate-200'
-          }`}
+          className="bg-gradient-to-r from-orange-600 to-amber-600 text-white px-4 py-1.5 text-xs cursor-pointer flex items-center justify-between"
         >
           <div className="flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${isVerified && table ? 'bg-emerald-400' : 'bg-amber-500'}`} />
-            <span className="font-semibold tracking-wide tabular-nums">
-              {isVerified && table ? `Table ${table.table_number}` : 'Menu Browsing'}
+            <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
+            <span className="font-bold tracking-wide">
+              {isVerified && table ? `Table ${table.table_number}` : 'Guest Preview Mode'}
             </span>
-            {table && <span className="opacity-75">· {table.floor_area}</span>}
+            {table && <span className="opacity-80">({table.floor_area})</span>}
           </div>
-          <span className="text-[11px] font-semibold opacity-90">
+          <span className="text-[10px] font-bold bg-black/25 px-2 py-0.5 rounded-full">
             {isVerified ? 'Session Active' : 'Scan Table QR'}
           </span>
         </div>
@@ -436,20 +440,19 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8">
         {/* Realtime Waiter Call Live Status Banner */}
         {activeCall && (
-          <div className="mb-6 bg-white border border-orange-200 rounded-2xl p-4 sm:p-5 shadow-sm">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div className="mb-6 bg-white border-2 border-orange-200 rounded-3xl p-4 sm:p-5 shadow-card transition-all">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-orange-100">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-orange-100 text-brand-orange flex items-center justify-center shrink-0">
-                  <PhoneCall className="w-5 h-5" />
+                <div className="w-10 h-10 rounded-2xl bg-orange-100 text-brand-orange flex items-center justify-center font-bold shrink-0">
+                  <PhoneCall className="w-5 h-5 animate-pulse" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="font-bold text-brand-orange uppercase tracking-wider">
-                      Waiter Assistance
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider bg-orange-100 text-brand-orange px-2 py-0.5 rounded-full">
+                      Live Waiter Assistance
                     </span>
-                    <span className="text-slate-300">·</span>
-                    <span className="font-mono text-slate-500 tabular-nums">
-                      #{activeCall.id.slice(0, 10)}
+                    <span className="text-xs font-mono text-slate-400">
+                      ID: {activeCall.id.slice(0, 14)}
                     </span>
                   </div>
                   <h3 className="text-sm sm:text-base font-extrabold text-slate-900 mt-0.5">
@@ -571,8 +574,8 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* ============================================================== */}
       {/* 5. MOBILE BOTTOM NAVIGATION BAR (FIXED, 5 ITEMS)               */}
       {/* ============================================================== */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 safe-bottom">
-        <div className="max-w-md mx-auto px-2 py-1 flex items-center justify-around">
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/80 shadow-lg safe-bottom">
+        <div className="max-w-md mx-auto px-2 py-1.5 flex items-center justify-around">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = isCurrentActive(item.path, item.aliases);
@@ -580,21 +583,24 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
               <Link
                 key={item.label}
                 to={item.path}
-                className={`flex-1 min-h-[44px] py-1 flex flex-col items-center justify-center relative transition-colors ${
+                className={`flex-1 py-1 flex flex-col items-center justify-center relative transition-all ${
                   active ? 'text-brand-orange' : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <div className="relative">
-                  <Icon className={`w-5 h-5 ${active ? 'stroke-[2.25px]' : 'stroke-[1.75px]'}`} />
+                  <Icon className={`w-5 h-5 ${active ? 'stroke-[2.5px]' : 'stroke-[1.8px]'}`} />
                   {item.badge !== undefined && item.badge > 0 && (
-                    <span className="absolute -top-1.5 -right-2 bg-brand-orange text-white text-[9px] font-bold px-1.5 rounded-full min-w-4 text-center tabular-nums">
+                    <span className="absolute -top-1.5 -right-2 bg-brand-orange text-white text-[9px] font-extrabold px-1.5 py-0.2 rounded-full min-w-4 text-center shadow-sm">
                       {item.badge}
                     </span>
                   )}
                 </div>
-                <span className={`text-[10px] mt-0.5 tracking-tight ${active ? 'font-bold' : 'font-medium'}`}>
+                <span className={`text-[10px] mt-0.5 tracking-tight ${active ? 'font-extrabold' : 'font-medium'}`}>
                   {item.label}
                 </span>
+                {active && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-brand-orange mt-0.5" />
+                )}
               </Link>
             );
           })}
@@ -612,16 +618,16 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       >
         {assistanceSent ? (
           <div className="text-center py-6">
-            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2" />
-            <h4 className="font-bold text-slate-900 text-base">Request Dispatched</h4>
+            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2 animate-bounce" />
+            <h4 className="font-bold text-slate-900 text-base">Request Dispatched!</h4>
             <p className="text-xs text-slate-500 mt-1">
-              Your server and front desk have been notified for Table {table?.table_number}.
+              Your server and front desk have been alerted for Table {table?.table_number}.
             </p>
           </div>
         ) : (
           <div className="space-y-4">
             <p className="text-xs text-slate-600">
-              Select the service you require. Floor staff will be notified immediately:
+              Select the service you require. Our team and smart voice announcements will alert the floor staff immediately:
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -767,25 +773,25 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           </div>
         ) : (
           <div className="space-y-4 text-center py-2">
-            <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
-              <QrCode className="w-7 h-7" />
+            <div className="w-16 h-16 rounded-3xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto shadow-inner">
+              <QrCode className="w-8 h-8" />
             </div>
             <div>
-              <h4 className="font-bold text-slate-900 text-base">No Table Connected</h4>
+              <h4 className="font-extrabold text-slate-900 text-base">You are in Guest Preview Mode</h4>
               <p className="text-xs text-slate-600 mt-1 max-w-sm mx-auto leading-relaxed">
-                You can browse the menu freely. To place an order, call a waiter, or request your bill, scan the QR standee at your dining table.
+                You can browse the complete restaurant menu and explore dishes. To place an order, call a waiter, or request the bill, please scan the permanent QR standee located at your dining table.
               </p>
             </div>
 
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-left text-xs text-slate-800 space-y-1.5">
+            <div className="p-3.5 bg-orange-50 rounded-2xl border border-orange-200 text-left text-xs text-orange-950 space-y-1.5">
               <p className="font-bold flex items-center gap-1.5">
-                <QrCode className="w-4 h-4 text-brand-orange" />
+                <Sparkles className="w-4 h-4 text-brand-orange" />
                 <span>How to connect your table:</span>
               </p>
-              <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-600 pl-1">
+              <ol className="list-decimal list-inside space-y-1 text-[11px] text-orange-900 pl-1">
                 <li>Locate the QR standee on your dining table.</li>
-                <li>Open your smartphone camera or QR scanner.</li>
-                <li>Scan the code to unlock ordering for your table.</li>
+                <li>Open your smartphone camera or QR reader.</li>
+                <li>Scan the QR code to instantly unlock ordering for your table.</li>
               </ol>
             </div>
 

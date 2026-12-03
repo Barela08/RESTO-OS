@@ -60,8 +60,8 @@ import { voiceAnnouncementService } from './voiceAnnouncementService';
 import { getTodayDateString } from '../utils/date';
 import { supabase, isLiveSupabaseConfigured } from './supabase';
 import { EdgeFunctionsClient } from './edgeFunctionsClient';
-import { db, isFirebaseConfigured } from '../lib/firebase';
-import { collection, query, where, onSnapshot, Unsubscribe } from 'firebase/firestore';
+import { db, handleFirestoreError, isFirebaseConfigured, OperationType } from '../lib/firebase';
+import { collection, query, where, orderBy, limit, onSnapshot, Unsubscribe } from 'firebase/firestore';
 import {
   WaiterCallRepository,
   OrderRepository,
@@ -1081,7 +1081,7 @@ class DatabaseAdapter {
         );
       }
 
-      if (ctx.role === 'counter' || ctx.role === 'admin' || ctx.role === 'owner') {
+      if (ctx.role === 'counter' || ctx.role === 'admin' || ctx.role === 'owner' || ctx.role === 'master_admin') {
         pushUnsub(
           'payments',
           BillingRepository.subscribeToPayments(
@@ -1208,7 +1208,7 @@ class DatabaseAdapter {
         );
       }
 
-      if (ctx.role === 'admin' || ctx.role === 'owner') {
+      if (ctx.role === 'admin' || ctx.role === 'owner' || ctx.role === 'master_admin') {
         pushUnsub(
           'qrTokens',
           TableRepository.subscribeToQRTokens(
@@ -1273,15 +1273,108 @@ class DatabaseAdapter {
                 });
               });
               this.staff = staffList;
-              // Merge Firestore staff into profiles without dropping non-staff profiles
+              // Merge Firestore staff into profiles without overwriting authoritative users/{uid} fields
               const map = new Map(this.profiles.map((p) => [p.id, p]));
-              profileList.forEach((p) => map.set(p.id, { ...(map.get(p.id) || {}), ...p }));
+              profileList.forEach((p) => {
+                const existing = map.get(p.id);
+                map.set(p.id, existing ? { ...p, ...existing, staff_id: p.staff_id } : p);
+              });
               this.profiles = Array.from(map.values());
               this.notify(false);
             },
-            (err) => notificationEventService.reportSyncError('subscribeToStaff', err)
+            (err) => {
+              handleFirestoreError(err, OperationType.LIST, 'staff');
+              notificationEventService.reportSyncError('subscribeToStaff', err);
+            }
           )
         );
+
+        const usersQuery =
+          ctx.role === 'master_admin'
+            ? query(collection(db, 'users'), limit(200))
+            : query(collection(db, 'users'), where('restaurantId', '==', restId), limit(200));
+
+        pushUnsub(
+          'users',
+          onSnapshot(
+            usersQuery,
+            (snap) => {
+              if (snap.empty) return;
+              const mappedUsers: Profile[] = snap.docs.map((d) => {
+                const ud = d.data() as any;
+                const isDeactivated =
+                  ud.isActive === false ||
+                  ud.status === 'inactive' ||
+                  ud.status === 'deactivated';
+                return {
+                  id: d.id,
+                  staff_id: ud.employeeId || d.id,
+                  restaurant_id: ud.restaurantId || restId,
+                  email: ud.email || '',
+                  username: ud.username || (ud.email ? String(ud.email).split('@')[0] : d.id),
+                  full_name: ud.fullName || ud.displayName || 'User',
+                  phone: ud.phone || '',
+                  role_id: (ud.role || 'waiter') as StaffRoleType,
+                  employee_id: ud.employeeId || undefined,
+                  is_active: !isDeactivated,
+                  last_login_at: ud.lastLoginAt ? this.parseFirestoreTimestamp(ud.lastLoginAt) : undefined,
+                  created_at: this.parseFirestoreTimestamp(ud.createdAt),
+                };
+              });
+              const staffByUserId = new Map(this.staff.map((s) => [s.profile_id, s]));
+              this.profiles = mappedUsers.map((u) => {
+                const linkedStaff = staffByUserId.get(u.id);
+                return linkedStaff ? { ...u, staff_id: linkedStaff.id } : u;
+              });
+              this.notify(false);
+            },
+            (err) => {
+              handleFirestoreError(err, OperationType.LIST, 'users');
+              notificationEventService.reportSyncError('subscribeToUsers', err);
+            }
+          )
+        );
+
+        if (ctx.role === 'owner' || ctx.role === 'master_admin') {
+          const auditQuery =
+            ctx.role === 'master_admin'
+              ? query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(100))
+              : query(
+                  collection(db, 'auditLogs'),
+                  where('restaurantId', '==', restId),
+                  orderBy('createdAt', 'desc'),
+                  limit(100)
+                );
+
+          pushUnsub(
+            'auditLogs',
+            onSnapshot(
+              auditQuery,
+              (snap) => {
+                this.securityAuditEvents = snap.docs.map((d) => {
+                  const ad = d.data() as any;
+                  return {
+                    id: ad.logId || d.id,
+                    restaurant_id: ad.restaurantId || restId,
+                    event_type: ad.eventType || 'SECURITY_EVENT',
+                    user_id: ad.userId || undefined,
+                    username: ad.username || undefined,
+                    role: ad.role || undefined,
+                    ip_address: ad.ipAddress || 'client',
+                    result: ad.result || 'SUCCESS',
+                    metadata: ad.details || {},
+                    timestamp: this.parseFirestoreTimestamp(ad.createdAt),
+                  };
+                });
+                this.notify(false);
+              },
+              (err) => {
+                handleFirestoreError(err, OperationType.LIST, 'auditLogs');
+                notificationEventService.reportSyncError('subscribeToAuditLogs', err);
+              }
+            )
+          );
+        }
       }
 
       this.isRealtimeConnected = true;
@@ -3635,8 +3728,8 @@ class DatabaseAdapter {
   }): Invoice[] {
     const { role, customerId, customerPhone, tableSessionId } = auth;
 
-    // Admin, Owner, and Counter cashier have full access to all restaurant invoices
-    if (role === 'admin' || role === 'owner' || role === 'counter') {
+    // Master Admin, Admin, Owner, and Counter cashier have full access to all restaurant invoices
+    if (role === 'master_admin' || role === 'admin' || role === 'owner' || role === 'counter') {
       return [...this.invoices];
     }
 
@@ -3924,7 +4017,7 @@ class DatabaseAdapter {
       try {
         const activeRole = (localStorage.getItem('resto_active_role') || localStorage.getItem('resto_staff_role')) as StaffRoleType;
         const activeStaffId = localStorage.getItem('resto_staff_id') || undefined;
-        if (activeRole && ['waiter', 'counter', 'kitchen', 'admin', 'owner'].includes(activeRole)) {
+        if (activeRole && ['waiter', 'counter', 'kitchen', 'admin', 'owner', 'master_admin'].includes(activeRole)) {
           voiceAnnouncementService.processNotificationEvent(event, this.voiceSettings, activeRole, activeStaffId);
         }
       } catch {
@@ -5298,7 +5391,7 @@ class DatabaseAdapter {
     clientIp: string = '127.0.0.1'
   ): { success: boolean; message: string } {
     const admin = this.profiles.find(p => p.id === adminProfileId);
-    if (!admin || (admin.role_id !== 'admin' && admin.role_id !== 'owner')) {
+    if (!admin || (admin.role_id !== 'admin' && admin.role_id !== 'owner' && admin.role_id !== 'master_admin')) {
       throw new Error('Unauthorized: Only Admin or Owner can reset staff passwords.');
     }
     const target = this.profiles.find(p => p.id === targetProfileId);
@@ -5327,7 +5420,7 @@ class DatabaseAdapter {
     params: StaffAccountCreateParams,
     clientIp: string = '127.0.0.1'
   ): { success: boolean; profile: Profile; staff: Staff } {
-    if (creatorRole !== 'owner' && creatorRole !== 'admin') {
+    if (creatorRole !== 'owner' && creatorRole !== 'admin' && creatorRole !== 'master_admin') {
       this.recordSecurityEvent({
         event_type: 'UNAUTHORIZED_ACCESS',
         result: 'BLOCKED',
@@ -5337,8 +5430,11 @@ class DatabaseAdapter {
       });
       throw new Error('Unauthorized: Only Owner or Admin can create staff accounts.');
     }
-    if (creatorRole === 'admin' && params.role === 'owner') {
-      throw new Error('Forbidden: Admins cannot create Owner accounts.');
+    if (creatorRole === 'admin' && (params.role === 'owner' || params.role === 'master_admin')) {
+      throw new Error('Forbidden: Admins cannot create Owner or Master Admin accounts.');
+    }
+    if (creatorRole === 'owner' && params.role === 'master_admin') {
+      throw new Error('Forbidden: Only Master Admin can create Master Admin accounts.');
     }
 
     const cleanUsername = params.loginId.trim().toLowerCase();
@@ -5401,13 +5497,16 @@ class DatabaseAdapter {
     reason?: string,
     clientIp: string = '127.0.0.1'
   ): Profile {
-    if (updaterRole !== 'owner' && updaterRole !== 'admin') {
+    if (updaterRole !== 'owner' && updaterRole !== 'admin' && updaterRole !== 'master_admin') {
       throw new Error('Unauthorized: Only Owner or Admin can update staff status.');
     }
     const profile = this.profiles.find(p => p.id === targetProfileId);
     if (!profile) throw new Error('Staff profile not found.');
 
-    if (profile.role_id === 'owner' && updaterRole !== 'owner') {
+    if (profile.role_id === 'master_admin' && updaterRole !== 'master_admin') {
+      throw new Error('Forbidden: Cannot deactivate a Master Admin account.');
+    }
+    if (profile.role_id === 'owner' && updaterRole !== 'owner' && updaterRole !== 'master_admin') {
       throw new Error('Forbidden: Cannot deactivate an Owner account.');
     }
 
@@ -5432,11 +5531,14 @@ class DatabaseAdapter {
     newRole: StaffRoleType,
     clientIp: string = '127.0.0.1'
   ): Profile {
-    if (updaterRole !== 'owner' && updaterRole !== 'admin') {
+    if (updaterRole !== 'owner' && updaterRole !== 'admin' && updaterRole !== 'master_admin') {
       throw new Error('Unauthorized: Only Owner or Admin can change staff roles.');
     }
-    if (updaterRole === 'admin' && newRole === 'owner') {
-      throw new Error('Forbidden: Admins cannot promote users to Owner.');
+    if (updaterRole === 'admin' && (newRole === 'owner' || newRole === 'master_admin')) {
+      throw new Error('Forbidden: Admins cannot promote users to Owner or Master Admin.');
+    }
+    if (updaterRole === 'owner' && newRole === 'master_admin') {
+      throw new Error('Forbidden: Only Master Admin can promote users to Master Admin.');
     }
     const profile = this.profiles.find(p => p.id === targetProfileId);
     if (!profile) throw new Error('Staff profile not found.');
@@ -5472,7 +5574,7 @@ class DatabaseAdapter {
   }
 
   public getSecurityAuditEvents(callerRole?: StaffRoleType): SecurityAuditEvent[] {
-    if (callerRole && callerRole !== 'owner' && callerRole !== 'admin') {
+    if (callerRole && callerRole !== 'owner' && callerRole !== 'admin' && callerRole !== 'master_admin') {
       return [];
     }
     return this.securityAuditEvents;

@@ -9,17 +9,20 @@ import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
-import { DishImage } from '../../components/ui/DishImage';
 import {
   Search,
   Plus,
   Minus,
+  Sparkles,
   Flame,
   Clock,
   ShoppingBag,
   Trash2,
+  CheckCircle2,
   AlertCircle,
+  X,
   Check,
+  Receipt,
   UtensilsCrossed,
   PhoneCall,
 } from 'lucide-react';
@@ -48,6 +51,7 @@ export const MenuPage: React.FC = () => {
 
   const [categories, setCategories] = useState<MenuCategory[]>(() => dbAdapter.getCategories());
   const [allMenuItems, setAllMenuItems] = useState<MenuItem[]>(() => dbAdapter.getMenuItems());
+  const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
   const [settings, setSettings] = useState(() => dbAdapter.getSettings());
   const [pageError, setPageError] = useState<string | null>(null);
 
@@ -65,8 +69,8 @@ export const MenuPage: React.FC = () => {
 
   // Cart Drawer modal state (for mobile)
   const isCartOpen = searchParams.get('cart') === 'open';
-  const [customerName] = useState(customer?.full_name || currentSession?.customer_name || '');
-  const [customerPhone] = useState(customer?.phone || currentSession?.customer_phone || '');
+  const [customerName, setCustomerName] = useState(customer?.full_name || currentSession?.customer_name || '');
+  const [customerPhone, setCustomerPhone] = useState(customer?.phone || currentSession?.customer_phone || '');
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [isCallingWaiter, setIsCallingWaiter] = useState(false);
 
@@ -79,6 +83,7 @@ export const MenuPage: React.FC = () => {
     const update = () => {
       setCategories([...dbAdapter.getCategories()]);
       setAllMenuItems([...dbAdapter.getMenuItems()]);
+      setRestaurant({ ...dbAdapter.getRestaurant() });
       setSettings({ ...dbAdapter.getSettings() });
       if (currentSession) {
         setActiveWaiterCall(dbAdapter.getActiveWaiterCallForSession(currentSession.id));
@@ -215,9 +220,9 @@ export const MenuPage: React.FC = () => {
   const itemCount = getItemCount();
 
   return (
-    <div className="space-y-6 tabular-nums">
+    <div className="space-y-6">
       {pageError && (
-        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center justify-between gap-2">
+        <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
             <span>{pageError}</span>
@@ -229,27 +234,27 @@ export const MenuPage: React.FC = () => {
       )}
       {/* Table Service & Call Waiter Status Bar */}
       {table && (
-        <div className="bg-orange-50 border border-orange-200 rounded-2xl p-3.5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+        <div className="bg-gradient-to-r from-orange-50 via-amber-50 to-orange-50 border border-orange-200/80 rounded-2xl p-3.5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-brand-orange text-white flex items-center justify-center font-bold text-sm shadow-sm flex-shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-orange-500 text-white flex items-center justify-center font-extrabold text-sm shadow-md flex-shrink-0">
               {table.table_number}
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h4 className="font-bold text-slate-900 text-sm">Table {table.table_number}</h4>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-orange-100 text-brand-orange border border-orange-200">
+                <h4 className="font-extrabold text-slate-900 text-sm">Table {table.table_number}</h4>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-100 text-brand-orange border border-orange-200">
                   Active Dining Session
                 </span>
               </div>
-              <p className="text-xs text-slate-600 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5">
                 {activeWaiterCall
                   ? ['REQUESTED', 'SENT', 'PENDING'].includes(activeWaiterCall.status)
-                    ? 'Floor staff notified · Waiter alerted'
+                    ? 'Floor staff notified • Waiter alerted'
                     : ['ACCEPTED', 'ACKNOWLEDGED'].includes(activeWaiterCall.status)
-                    ? `Request accepted by ${activeWaiterCall.assigned_waiter_name || 'Waiter'} · Attending soon`
+                    ? `Request accepted by ${activeWaiterCall.assigned_waiter_name || 'Waiter'} • Attending soon`
                     : activeWaiterCall.status === 'ARRIVED'
-                    ? 'Waiter has arrived at your table'
-                    : 'Waiter is on the way to your table'
+                    ? 'Waiter has arrived at your table!'
+                    : 'Waiter is on the way to your table!'
                   : 'Need napkins, water, or order help?'}
               </p>
             </div>
@@ -257,14 +262,14 @@ export const MenuPage: React.FC = () => {
 
           <div className="w-full sm:w-auto flex items-center gap-2">
             {activeWaiterCall ? (
-              <div className={`w-full sm:w-auto flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border ${
+              <div className={`w-full sm:w-auto flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-extrabold border ${
                 ['ARRIVED'].includes(activeWaiterCall.status)
                   ? 'bg-emerald-600 text-white border-emerald-700'
                   : ['ON_THE_WAY', 'IN_PROGRESS'].includes(activeWaiterCall.status)
-                  ? 'bg-purple-600 text-white border-purple-700'
+                  ? 'bg-purple-600 text-white border-purple-700 animate-pulse'
                   : ['ACCEPTED', 'ACKNOWLEDGED'].includes(activeWaiterCall.status)
                   ? 'bg-blue-600 text-white border-blue-700'
-                  : 'bg-amber-500 text-white border-amber-600'
+                  : 'bg-amber-500 text-white border-amber-600 animate-pulse'
               }`}>
                 <PhoneCall className="w-3.5 h-3.5 flex-shrink-0" />
                 <span>
@@ -281,7 +286,7 @@ export const MenuPage: React.FC = () => {
               <button
                 onClick={handleCallWaiter}
                 disabled={isCallingWaiter}
-                className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 min-h-[40px] rounded-xl bg-brand-orange hover:bg-orange-600 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-all"
+                className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-brand-orange hover:bg-orange-600 active:scale-95 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm transition-all"
               >
                 <PhoneCall className="w-3.5 h-3.5" />
                 <span>{isCallingWaiter ? 'Calling Floor Staff...' : 'Call Waiter'}</span>
@@ -384,28 +389,29 @@ export const MenuPage: React.FC = () => {
                 return (
                   <div
                     key={item.id}
-                    className="bg-white rounded-2xl border border-slate-200 shadow-sm hover:border-slate-300 transition-all overflow-hidden flex flex-col justify-between group"
+                    className="bg-white rounded-3xl border border-slate-100 shadow-card hover:shadow-card-hover transition-all overflow-hidden flex flex-col justify-between group"
                   >
                     {/* Food Photo Header */}
                     <div
                       className="relative h-44 w-full overflow-hidden cursor-pointer bg-slate-100"
                       onClick={() => handleOpenCustomize(item)}
                     >
-                      <DishImage
+                      <img
                         src={item.image_url}
                         alt={item.name}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         loading="lazy"
+                        decoding="async"
                       />
                       <div className="absolute top-3 left-3 flex items-center gap-1.5">
                         <VegNonVegBadge isVeg={item.is_veg} />
                         {item.is_popular && (
-                          <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-bold uppercase tracking-wider shadow-sm">
-                            Popular
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-0.5 shadow-sm">
+                            <Sparkles className="w-2.5 h-2.5" /> Popular
                           </span>
                         )}
                       </div>
-                      <div className="absolute bottom-2 right-2 bg-slate-900/80 text-white px-2 py-0.5 rounded-md text-[10px] font-semibold flex items-center gap-1">
+                      <div className="absolute bottom-2 right-2 bg-black/60 backdrop-blur-sm text-white px-2 py-0.5 rounded-lg text-[10px] font-semibold flex items-center gap-1">
                         <Clock className="w-3 h-3 text-amber-400" />
                         <span>{item.prep_time_minutes} min</span>
                       </div>
@@ -713,8 +719,8 @@ export const MenuPage: React.FC = () => {
           description="Portions, add-ons and special cooking instructions"
         >
           <div className="space-y-4">
-            <div className="relative h-44 rounded-xl overflow-hidden bg-slate-100">
-              <DishImage
+            <div className="relative h-44 rounded-2xl overflow-hidden bg-slate-100">
+              <img
                 src={customizingItem.image_url}
                 alt={customizingItem.name}
                 className="w-full h-full object-cover"

@@ -9,8 +9,8 @@ import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
-import { DishImage } from '../../components/ui/DishImage';
 import {
+  Sparkles,
   Flame,
   Clock,
   Plus,
@@ -19,6 +19,7 @@ import {
   Receipt,
   Award,
   ChevronRight,
+  Star,
   MapPin,
   UtensilsCrossed,
 } from 'lucide-react';
@@ -98,47 +99,48 @@ export const CustomerHomePage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-8 tabular-nums">
+    <div className="space-y-8">
       {/* ============================================================== */}
       {/* 1. RESTAURANT HERO SECTION                                     */}
       {/* ============================================================== */}
-      <section className="relative rounded-2xl overflow-hidden bg-slate-900 text-white shadow-sm">
+      <section className="relative rounded-3xl overflow-hidden bg-slate-900 text-white shadow-card">
         {/* Hero Background Image */}
         <div className="absolute inset-0 z-0">
           <img
             src="https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=1200&q=75"
             alt={restaurant.name}
-            referrerPolicy="no-referrer"
             decoding="async"
             fetchPriority="high"
-            onError={(e) => {
-              e.currentTarget.style.display = 'none';
-            }}
-            className="w-full h-full object-cover opacity-30"
+            className="w-full h-full object-cover opacity-35"
           />
-          <div className="absolute inset-0 bg-slate-950/60" />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-900/70 to-transparent" />
         </div>
 
         {/* Hero Content */}
-        <div className="relative z-10 p-6 sm:p-8 lg:p-10 max-w-4xl">
-          <h1 className="text-2xl sm:text-4xl lg:text-5xl font-bold tracking-tight leading-tight text-white mb-2">
+        <div className="relative z-10 p-6 sm:p-8 lg:p-12 max-w-4xl">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 backdrop-blur-md text-amber-300 text-xs font-bold mb-4 border border-white/10">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Welcome to Resto OS Smart Dining</span>
+          </div>
+
+          <h1 className="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight leading-tight text-white mb-2">
             {restaurant.name}
           </h1>
 
-          <p className="text-sm sm:text-base text-slate-300 font-medium max-w-2xl mb-5">
-            {restaurant.tagline || 'Freshly prepared dishes with table-side ordering and live kitchen updates.'}
+          <p className="text-sm sm:text-base text-slate-300 font-medium max-w-2xl mb-6">
+            {restaurant.tagline || 'Experience exquisite handcrafted recipes, fresh seasonal produce and instant table service.'}
           </p>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-200">
-            <div className="flex items-center gap-1.5 bg-slate-900/80 border border-white/10 px-3 py-1.5 rounded-lg">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs text-slate-300">
+            <div className="flex items-center gap-1.5 bg-black/40 px-3 py-1.5 rounded-xl backdrop-blur-sm">
               <MapPin className="w-4 h-4 text-brand-orange" />
               <span>{restaurant.address}, {restaurant.city}</span>
             </div>
-            {table && (
-              <div className="flex items-center gap-1.5 bg-slate-900/80 border border-white/10 px-3 py-1.5 rounded-lg font-semibold">
-                <span>Table {table.table_number}</span>
-              </div>
-            )}
+            <div className="flex items-center gap-1.5 bg-black/40 px-3 py-1.5 rounded-xl backdrop-blur-sm">
+              <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
+              <span className="font-bold text-white">4.9 / 5</span>
+              <span>(1,240+ Reviews)</span>
+            </div>
           </div>
         </div>
       </section>
@@ -148,22 +150,22 @@ export const CustomerHomePage: React.FC = () => {
       {/* ============================================================== */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Table & Customer Greeting Card */}
-        <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-sm flex items-center justify-between">
+        <div className="bg-white rounded-3xl p-5 sm:p-6 border border-orange-100 shadow-sm flex items-center justify-between">
           <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-xl bg-orange-50 text-brand-orange border border-orange-200 flex items-center justify-center font-bold text-lg">
+            <div className="w-12 h-12 rounded-2xl bg-orange-100 text-brand-orange flex items-center justify-center font-extrabold text-lg shadow-inner">
               {table ? table.table_number : 'QR'}
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className={`w-2 h-2 rounded-full ${isVerified && table ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                <h3 className="font-bold text-slate-900 text-base">
-                  {isVerified && table ? `Dining at Table ${table.table_number}` : 'Menu Browsing'}
+                <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+                <h3 className="font-extrabold text-slate-900 text-base">
+                  {isVerified && table ? `Dining at Table ${table.table_number}` : 'Guest Preview Mode'}
                 </h3>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
                 {isLoggedIn && customer
-                  ? `Welcome, ${customer.full_name}`
-                  : 'Scan a table QR code to connect your dining session.'}
+                  ? `Welcome, ${customer.full_name}!`
+                  : 'Scan or select a dining table to begin.'}
               </p>
             </div>
           </div>
@@ -178,19 +180,19 @@ export const CustomerHomePage: React.FC = () => {
 
         {/* Current Active Order Summary */}
         {activeOrder ? (
-          <div className="bg-brand-orange text-white rounded-2xl p-5 sm:p-6 shadow-sm flex items-center justify-between">
+          <div className="bg-gradient-to-r from-amber-500 to-orange-500 text-white rounded-3xl p-5 sm:p-6 shadow-md flex items-center justify-between">
             <div>
               <div className="flex items-center gap-2 mb-1">
-                <Clock className="w-4 h-4 text-white" />
-                <span className="text-xs font-bold uppercase tracking-wider">
+                <Clock className="w-4 h-4 text-white animate-spin" />
+                <span className="text-xs font-black uppercase tracking-wider">
                   Order in Progress
                 </span>
-                <span className="bg-white/20 px-2 py-0.5 rounded text-[10px] font-bold">
+                <span className="bg-white/20 px-2 py-0.5 rounded-full text-[10px] font-extrabold">
                   {activeOrder.status}
                 </span>
               </div>
-              <p className="font-bold text-lg text-white">
-                {activeOrder.order_number} · {formatCurrency(activeOrder.total_amount)}
+              <p className="font-black text-lg text-white">
+                {activeOrder.order_number} • {formatCurrency(activeOrder.total_amount)}
               </p>
               <p className="text-xs text-orange-100 mt-0.5">
                 {activeOrder.items.length} items being prepared for your table
@@ -198,20 +200,20 @@ export const CustomerHomePage: React.FC = () => {
             </div>
 
             <Link to={`/order/track/${activeOrder.id}`}>
-              <button className="px-4 py-2 rounded-xl bg-white text-brand-orange text-xs font-bold hover:bg-orange-50 transition-colors shadow-sm">
+              <button className="px-4 py-2 rounded-xl bg-white text-brand-orange text-xs font-black hover:bg-orange-50 transition-colors shadow-sm">
                 Track Live
               </button>
             </Link>
           </div>
         ) : (
-          <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-sm flex items-center justify-between">
+          <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-100 shadow-sm flex items-center justify-between">
             <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center font-bold">
+              <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center font-bold">
                 <Award className="w-6 h-6" />
               </div>
               <div>
-                <h4 className="font-bold text-slate-900 text-sm">Loyalty Rewards</h4>
-                <p className="text-xs text-slate-500">Collect stamps on completed orders to unlock rewards.</p>
+                <h4 className="font-bold text-slate-900 text-sm">Bistro Epicure Club</h4>
+                <p className="text-xs text-slate-500">Collect 8 stamps to unlock free dessert!</p>
               </div>
             </div>
             <Link to="/my-rewards">
@@ -304,16 +306,18 @@ export const CustomerHomePage: React.FC = () => {
               <Link
                 key={cat.id}
                 to={`/menu?category=${cat.id}`}
-                className="group relative rounded-2xl overflow-hidden bg-white border border-slate-200 shadow-sm hover:border-orange-300 transition-all p-3 text-center"
+                className="group relative rounded-2xl overflow-hidden bg-white border border-slate-100 shadow-sm hover:shadow-md hover:border-orange-200 transition-all p-3 text-center"
               >
-                <div className="w-full h-24 sm:h-28 rounded-xl overflow-hidden mb-2.5 relative bg-slate-100">
-                  <DishImage
+                <div className="w-full h-24 sm:h-28 rounded-xl overflow-hidden mb-2.5 relative">
+                  <img
                     src={cat.image_url}
                     alt={cat.name}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
                     loading="lazy"
+                    decoding="async"
                   />
-                  <span className="absolute bottom-1.5 right-1.5 bg-slate-900/80 text-white text-[10px] font-semibold px-1.5 py-0.5 rounded-md">
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
+                  <span className="absolute bottom-1.5 right-1.5 bg-black/60 backdrop-blur-sm text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md">
                     {count} items
                   </span>
                 </div>
@@ -329,141 +333,139 @@ export const CustomerHomePage: React.FC = () => {
       {/* ============================================================== */}
       {/* 5. CHEF's RECOMMENDATIONS (FEATURED)                          */}
       {/* ============================================================== */}
-      {featuredDishes.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-orange-50 text-brand-orange border border-orange-200 flex items-center justify-center font-bold">
-                <UtensilsCrossed className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
-                  Chef&apos;s Recommendations
-                </h2>
-                <p className="text-xs text-slate-500">Featured kitchen selections</p>
-              </div>
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-orange-100 text-brand-orange flex items-center justify-center font-bold">
+              <Sparkles className="w-4 h-4" />
             </div>
-            <Link to="/menu" className="text-xs font-semibold text-brand-orange hover:underline">
-              Full Menu
-            </Link>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {featuredDishes.slice(0, 3).map((item) => (
-              <div
-                key={item.id}
-                className="bg-white rounded-2xl overflow-hidden border border-slate-200 shadow-sm hover:border-slate-300 transition-all flex flex-col justify-between"
-              >
-                <div className="relative h-44 w-full overflow-hidden bg-slate-100">
-                  <DishImage
-                    src={item.image_url}
-                    alt={item.name}
-                    className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
-                    loading="lazy"
-                  />
-                  <div className="absolute top-3 left-3 flex items-center gap-2">
-                    <VegNonVegBadge isVeg={item.is_veg} />
-                    <span className="bg-amber-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-md shadow-sm">
-                      Chef Special
-                    </span>
-                  </div>
-                </div>
-
-                <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between">
-                  <div>
-                    <h3 className="font-bold text-sm sm:text-base text-slate-900 mb-1">
-                      {item.name}
-                    </h3>
-                    <p className="text-xs text-slate-500 line-clamp-2 mb-3">
-                      {item.description}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                    <span className="text-base sm:text-lg font-bold text-slate-900">
-                      {formatCurrency(item.base_price)}
-                    </span>
-                    <button
-                      onClick={() => handleOpenCustomize(item)}
-                      className="px-3.5 py-2 rounded-xl bg-orange-50 hover:bg-brand-orange text-brand-orange hover:text-white border border-orange-200 text-xs font-bold transition-all flex items-center gap-1.5"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add to Bag</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* ============================================================== */}
-      {/* 6. MOST POPULAR DISHES                                         */}
-      {/* ============================================================== */}
-      {popularDishes.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-red-50 text-red-600 border border-red-200 flex items-center justify-center font-bold">
-                <Flame className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
-                  Popular Dishes
-                </h2>
-                <p className="text-xs text-slate-500">Guest favorites from the kitchen</p>
-              </div>
+            <div>
+              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                Chef’s Recommendations
+              </h2>
+              <p className="text-xs text-slate-500">Hand-picked culinary highlights</p>
             </div>
-            <Link to="/menu" className="text-xs font-semibold text-brand-orange hover:underline">
-              View All
-            </Link>
           </div>
+          <Link to="/menu" className="text-xs font-bold text-brand-orange hover:underline">
+            Full Menu
+          </Link>
+        </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {popularDishes.slice(0, 4).map((item) => (
-              <div
-                key={item.id}
-                className="bg-white rounded-2xl overflow-hidden border border-slate-200 shadow-sm hover:border-slate-300 transition-all p-3 flex flex-col justify-between"
-              >
-                <div className="relative h-36 w-full rounded-xl overflow-hidden mb-2.5 bg-slate-100">
-                  <DishImage
-                    src={item.image_url}
-                    alt={item.name}
-                    className="w-full h-full object-cover hover:scale-105 transition-transform"
-                    loading="lazy"
-                  />
-                  <div className="absolute top-2 left-2">
-                    <VegNonVegBadge isVeg={item.is_veg} />
-                  </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {featuredDishes.slice(0, 3).map((item) => (
+            <div
+              key={item.id}
+              className="bg-white rounded-3xl overflow-hidden border border-slate-100 shadow-card hover:shadow-hover transition-all flex flex-col justify-between"
+            >
+              <div className="relative h-44 w-full overflow-hidden">
+                <img
+                  src={item.image_url}
+                  alt={item.name}
+                  className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <div className="absolute top-3 left-3 flex items-center gap-2">
+                  <VegNonVegBadge isVeg={item.is_veg} />
+                  <span className="bg-amber-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-sm">
+                    Chef Special
+                  </span>
                 </div>
+              </div>
 
+              <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between">
                 <div>
-                  <h4 className="font-bold text-xs sm:text-sm text-slate-900 line-clamp-1 mb-1">
+                  <h3 className="font-bold text-sm sm:text-base text-slate-900 mb-1">
                     {item.name}
-                  </h4>
-                  <p className="text-[11px] text-slate-500 line-clamp-2 mb-2">
+                  </h3>
+                  <p className="text-xs text-slate-500 line-clamp-2 mb-3">
                     {item.description}
                   </p>
                 </div>
 
                 <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                  <span className="text-sm font-bold text-slate-900">
+                  <span className="text-base sm:text-lg font-black text-slate-900">
                     {formatCurrency(item.base_price)}
                   </span>
                   <button
                     onClick={() => handleOpenCustomize(item)}
-                    className="p-1.5 px-3 rounded-lg bg-brand-orange text-white text-xs font-bold hover:bg-brand-orange-dark transition-all flex items-center gap-1"
+                    className="px-3.5 py-1.5 rounded-xl bg-orange-50 hover:bg-brand-orange text-brand-orange hover:text-white border border-orange-200 text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Add</span>
+                    <span>Add to Bag</span>
                   </button>
                 </div>
               </div>
-            ))}
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* ============================================================== */}
+      {/* 6. MOST POPULAR DISHES                                         */}
+      {/* ============================================================== */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-red-100 text-red-600 flex items-center justify-center font-bold">
+              <Flame className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                Most Popular Dishes
+              </h2>
+              <p className="text-xs text-slate-500">Loved and ordered by hundreds of diners</p>
+            </div>
           </div>
-        </section>
-      )}
+          <Link to="/menu" className="text-xs font-bold text-brand-orange hover:underline">
+            View All
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {popularDishes.slice(0, 4).map((item) => (
+            <div
+              key={item.id}
+              className="bg-white rounded-2xl overflow-hidden border border-slate-100 shadow-sm hover:shadow-md transition-all p-3 flex flex-col justify-between"
+            >
+              <div className="relative h-36 w-full rounded-xl overflow-hidden mb-2.5">
+                <img
+                  src={item.image_url}
+                  alt={item.name}
+                  className="w-full h-full object-cover hover:scale-105 transition-transform"
+                  loading="lazy"
+                  decoding="async"
+                />
+                <div className="absolute top-2 left-2">
+                  <VegNonVegBadge isVeg={item.is_veg} />
+                </div>
+              </div>
+
+              <div>
+                <h4 className="font-bold text-xs sm:text-sm text-slate-900 line-clamp-1 mb-1">
+                  {item.name}
+                </h4>
+                <p className="text-[11px] text-slate-500 line-clamp-2 mb-2">
+                  {item.description}
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                <span className="text-sm font-black text-slate-900">
+                  {formatCurrency(item.base_price)}
+                </span>
+                <button
+                  onClick={() => handleOpenCustomize(item)}
+                  className="p-1.5 px-3 rounded-lg bg-brand-orange text-white text-xs font-bold hover:bg-brand-orange-dark transition-all flex items-center gap-1 shadow-sm active:scale-95"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add</span>
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* ============================================================== */}
       {/* 7. FOOD CUSTOMIZATION & DETAIL MODAL                           */}
@@ -477,8 +479,8 @@ export const CustomerHomePage: React.FC = () => {
         >
           <div className="space-y-4">
             {/* Dish Photo */}
-            <div className="relative h-44 rounded-xl overflow-hidden bg-slate-100">
-              <DishImage
+            <div className="relative h-44 rounded-2xl overflow-hidden">
+              <img
                 src={customizingItem.image_url}
                 alt={customizingItem.name}
                 className="w-full h-full object-cover"

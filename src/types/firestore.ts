@@ -79,14 +79,18 @@ export interface FirestoreRestaurant {
 
 export interface FirestoreUser {
   userId: string; // Auth UID
+  uid?: string;
   restaurantId: string;
   email: string;
   username: string;
   fullName: string;
+  displayName?: string;
   phone?: string;
-  role: StaffRoleType | 'master_admin' | 'customer';
+  role: StaffRoleType | 'customer';
   employeeId?: string;
   isActive: boolean;
+  status?: 'active' | 'inactive' | 'deactivated';
+  permissions?: string[];
   lastLoginAt?: Timestamp | FieldValue | string;
   createdAt: Timestamp | FieldValue | string;
   updatedAt?: Timestamp | FieldValue | string;
@@ -599,7 +603,7 @@ export interface FirestoreDeviceRegistration {
   userId: string;
   staffId?: string | null;
   restaurantId: string;
-  role: 'counter' | 'waiter' | 'kitchen' | 'customer' | 'admin' | 'owner';
+  role: 'master_admin' | 'counter' | 'waiter' | 'kitchen' | 'customer' | 'admin' | 'owner';
   deviceType: 'desktop' | 'mobile' | 'tablet';
   fcmToken?: string | null;
   notificationPermission: 'default' | 'granted' | 'denied';

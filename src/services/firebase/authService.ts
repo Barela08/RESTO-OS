@@ -1,7 +1,7 @@
 // ====================================================================
-// RESTO OS - Firebase Authentication Service (Spark ₹0 Compatible)
-// Email/Password Staff Auth, Firestore users/{uid} & staff/{staffId}
-// resolution, and secondary-app staff provisioning
+// RESTO OS - Firebase Authentication Service
+// Supports Email/Password Auth, Firestore users/{uid} & staff/{staffId}
+// resolution, live revocation monitoring, and secondary-app staff provisioning.
 // ====================================================================
 
 import { initializeApp, deleteApp, FirebaseApp } from 'firebase/app';
@@ -18,13 +18,23 @@ import {
   doc,
   getDoc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
+  setDoc,
+  Unsubscribe,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, firebaseConfig, isFirebaseConfigured } from '../../lib/firebase';
+import {
+  auth,
+  db,
+  firebaseConfig,
+  handleFirestoreError,
+  isFirebaseConfigured,
+  OperationType,
+} from '../../lib/firebase';
 import { FirestoreStaff, FirestoreUser } from '../../types/firestore';
 import { StaffRoleType } from '../../types';
 import { rtdbPresenceService } from './rtdbPresenceService';
@@ -35,10 +45,30 @@ export interface StaffAuthResolution {
   staffDoc?: FirestoreStaff;
 }
 
+const BOOTSTRAP_MASTER_ADMIN_EMAILS = new Set([
+  'hackifypro@gmail.com',
+  'nbgamer126@gmail.com',
+]);
+
+const DEFAULT_ROLE_PERMISSIONS: Record<StaffRoleType | 'customer', string[]> = {
+  master_admin: ['*'],
+  owner: ['restaurant:*', 'staff:*', 'menu:*', 'tables:*', 'orders:*', 'billing:*', 'audit:read'],
+  admin: ['restaurant:read', 'restaurant:update', 'staff:*', 'menu:*', 'tables:*', 'orders:*', 'billing:*'],
+  counter: ['orders:read', 'orders:update', 'billing:*', 'tables:read', 'tables:update'],
+  waiter: ['orders:read', 'orders:update', 'waiter_calls:*', 'tables:read', 'tables:update'],
+  kitchen: ['orders:read', 'kitchen_tickets:*'],
+  customer: ['menu:read', 'orders:create', 'orders:read_own', 'waiter_calls:create'],
+};
+
+export function getDefaultPermissionsForRole(role: StaffRoleType | 'customer'): string[] {
+  return DEFAULT_ROLE_PERMISSIONS[role] || [];
+}
+
 export class FirebaseAuthService {
   /**
    * Resolve authoritative Firestore users/{uid} and linked staff/{staffId} doc.
-   * Never fabricates in-memory profiles when users/{uid} is missing.
+   * Bootstraps users/{uid} ONLY for verified master admin emails; never fabricates
+   * profiles for unauthorized accounts.
    */
   public static async resolveFirebaseUserProfile(
     fbUser: FirebaseUser
@@ -48,7 +78,53 @@ export class FirebaseAuthService {
     }
 
     const userDocRef = doc(db, 'users', fbUser.uid);
-    const userDocSnap = await getDoc(userDocRef);
+    let userDocSnap;
+    try {
+      userDocSnap = await getDoc(userDocRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
+      return {
+        success: false,
+        error: 'Unable to verify user permissions in Firestore.',
+      };
+    }
+
+    if (!userDocSnap.exists()) {
+      const normalizedEmail = (fbUser.email || '').trim().toLowerCase();
+      if (fbUser.emailVerified && BOOTSTRAP_MASTER_ADMIN_EMAILS.has(normalizedEmail)) {
+        const displayName = fbUser.displayName || 'Master Administrator';
+        const username = normalizedEmail.split('@')[0] || 'master_admin';
+        const defaultRestId =
+          ((import.meta.env.VITE_DEFAULT_RESTAURANT_ID as string) || '').trim() || 'rest-001-main';
+
+        try {
+          await setDoc(userDocRef, {
+            uid: fbUser.uid,
+            userId: fbUser.uid,
+            restaurantId: defaultRestId,
+            email: normalizedEmail,
+            username,
+            fullName: displayName,
+            displayName,
+            role: 'master_admin',
+            employeeId: 'EMP-MADMIN-01',
+            isActive: true,
+            status: 'active',
+            permissions: getDefaultPermissionsForRole('master_admin'),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            lastLoginAt: serverTimestamp(),
+          });
+          userDocSnap = await getDoc(userDocRef);
+        } catch (bootstrapErr) {
+          handleFirestoreError(bootstrapErr, OperationType.CREATE, `users/${fbUser.uid}`);
+          return {
+            success: false,
+            error: 'Failed to initialize master admin profile in Firestore.',
+          };
+        }
+      }
+    }
 
     if (!userDocSnap.exists()) {
       return {
@@ -58,18 +134,30 @@ export class FirebaseAuthService {
     }
 
     const rawUser = userDocSnap.data() as FirestoreUser;
+    const isDeactivated =
+      rawUser.isActive === false ||
+      rawUser.status === 'inactive' ||
+      rawUser.status === 'deactivated';
+
     const profile: FirestoreUser = {
       ...rawUser,
+      uid: rawUser.uid || userDocSnap.id,
       userId: userDocSnap.id,
       restaurantId: rawUser.restaurantId || '',
       email: rawUser.email || fbUser.email || '',
       username: rawUser.username || (fbUser.email ? fbUser.email.split('@')[0] : fbUser.uid),
-      fullName: rawUser.fullName || fbUser.displayName || 'Staff Member',
+      fullName: rawUser.fullName || rawUser.displayName || fbUser.displayName || 'Staff Member',
+      displayName: rawUser.displayName || rawUser.fullName || fbUser.displayName || 'Staff Member',
       role: rawUser.role,
-      isActive: rawUser.isActive !== false,
+      isActive: !isDeactivated,
+      status: isDeactivated ? 'deactivated' : 'active',
+      permissions:
+        Array.isArray(rawUser.permissions) && rawUser.permissions.length > 0
+          ? rawUser.permissions
+          : getDefaultPermissionsForRole(rawUser.role),
     };
 
-    if (!profile.restaurantId) {
+    if (!profile.restaurantId && profile.role !== 'master_admin') {
       return {
         success: false,
         error: 'Staff profile is missing restaurantId binding in Firestore.',
@@ -83,37 +171,41 @@ export class FirebaseAuthService {
       };
     }
 
-    // Verify parent restaurant is active if document exists
-    try {
-      const restSnap = await getDoc(doc(db, 'restaurants', profile.restaurantId));
-      if (restSnap.exists() && restSnap.data()?.isActive === false) {
-        return {
-          success: false,
-          error: 'This restaurant account is currently inactive.',
-        };
+    // Verify parent restaurant is active if document exists (master_admin can always inspect)
+    if (profile.restaurantId && profile.role !== 'master_admin') {
+      try {
+        const restSnap = await getDoc(doc(db, 'restaurants', profile.restaurantId));
+        if (restSnap.exists() && restSnap.data()?.isActive === false) {
+          return {
+            success: false,
+            error: 'This restaurant account is currently inactive.',
+          };
+        }
+      } catch {
+        // Non-fatal if restaurants doc is absent during bootstrap
       }
-    } catch {
-      // Non-fatal if restaurants doc is absent during bootstrap
     }
 
     // Resolve staff/{staffId} binding via userId
     let staffId = '';
     let staffDoc: FirestoreStaff | undefined;
-    try {
-      const staffSnap = await getDocs(
-        query(
-          collection(db, 'staff'),
-          where('restaurantId', '==', profile.restaurantId),
-          where('userId', '==', fbUser.uid)
-        )
-      );
-      if (!staffSnap.empty) {
-        const d = staffSnap.docs[0];
-        staffDoc = { ...(d.data() as FirestoreStaff), staffId: d.id };
-        staffId = d.id;
+    if (profile.restaurantId) {
+      try {
+        const staffSnap = await getDocs(
+          query(
+            collection(db, 'staff'),
+            where('restaurantId', '==', profile.restaurantId),
+            where('userId', '==', fbUser.uid)
+          )
+        );
+        if (!staffSnap.empty) {
+          const d = staffSnap.docs[0];
+          staffDoc = { ...(d.data() as FirestoreStaff), staffId: d.id };
+          staffId = d.id;
+        }
+      } catch (err) {
+        console.warn('[Firebase Auth] Staff membership lookup warning:', err);
       }
-    } catch (err) {
-      console.warn('[Firebase Auth] Staff membership lookup warning:', err);
     }
 
     if (!staffId) {
@@ -134,6 +226,32 @@ export class FirebaseAuthService {
         staffDoc,
       },
     };
+  }
+
+  /**
+   * Watch the signed-in user's Firestore users/{uid} document in real time so
+   * account deactivation or role updates immediately propagate across devices.
+   */
+  public static subscribeToCurrentUserDoc(
+    uid: string,
+    onUpdate: (user: FirestoreUser | null) => void,
+    onError?: (err: Error) => void
+  ): Unsubscribe {
+    if (!db || !uid) return () => {};
+    return onSnapshot(
+      doc(db, 'users', uid),
+      (snap) => {
+        if (!snap.exists()) {
+          onUpdate(null);
+          return;
+        }
+        onUpdate({ ...(snap.data() as FirestoreUser), userId: snap.id, uid: snap.id });
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+        if (onError) onError(err);
+      }
+    );
   }
 
   /**
@@ -195,13 +313,14 @@ export class FirebaseAuthService {
 
       const { profile, staffId } = resolution.data;
 
-      // Register presence on Realtime Database (optional non-blocking layer)
-      rtdbPresenceService.registerPresence(
-        profile.restaurantId,
-        staffId,
-        profile.role as StaffRoleType,
-        profile.fullName
-      );
+      if (profile.restaurantId) {
+        rtdbPresenceService.registerPresence(
+          profile.restaurantId,
+          staffId,
+          profile.role as StaffRoleType,
+          profile.fullName
+        );
+      }
 
       return {
         success: true,
@@ -218,6 +337,9 @@ export class FirebaseAuthService {
         err?.code === 'auth/invalid-credential'
       ) {
         errorMsg = 'Invalid username or password.';
+      } else if (err?.code === 'auth/operation-not-allowed') {
+        errorMsg =
+          'Email/Password sign-in is not enabled in Firebase Console yet. Enable it under Authentication > Sign-in method.';
       } else if (err?.code === 'auth/too-many-requests') {
         errorMsg = 'Too many failed attempts. Account temporarily locked for 15 minutes.';
       } else if (err?.message) {
@@ -231,9 +353,8 @@ export class FirebaseAuthService {
   }
 
   /**
-   * Spark-compatible staff provisioning using a temporary secondary Firebase App
-   * so the signed-in Administrator stays authenticated while creating another staff account
-   * and atomically writing users/{uid} + staff/{staffId}.
+   * Provision a staff account using a temporary secondary Firebase App
+   * so the signed-in Administrator stays authenticated while writing users/{uid} + staff/{staffId}.
    */
   public static async provisionStaffAccount(params: {
     restaurantId: string;
@@ -270,35 +391,44 @@ export class FirebaseAuthService {
 
       const batch = writeBatch(db);
       batch.set(doc(db, 'users', uid), {
+        uid,
         userId: uid,
         restaurantId: params.restaurantId,
         email: cleanEmail,
         username: cleanUsername,
         fullName: params.fullName.trim(),
+        displayName: params.fullName.trim(),
         phone: params.phone?.trim() || '',
         role: params.role,
         employeeId: employeeCode,
         isActive: true,
+        status: 'active',
+        permissions: getDefaultPermissionsForRole(params.role),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
-      batch.set(doc(db, 'staff', staffId), {
-        staffId,
-        restaurantId: params.restaurantId,
-        userId: uid,
-        name: params.fullName.trim(),
-        role: params.role,
-        employeeCode,
-        designation: params.designation || params.role.toUpperCase(),
-        shiftPreference: params.shiftPreference || 'morning',
-        isOnDuty: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (params.role !== 'master_admin') {
+        batch.set(doc(db, 'staff', staffId), {
+          staffId,
+          restaurantId: params.restaurantId,
+          userId: uid,
+          name: params.fullName.trim(),
+          role: params.role,
+          employeeCode,
+          designation: params.designation || params.role.toUpperCase(),
+          shiftPreference: params.shiftPreference || 'morning',
+          isOnDuty: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       await batch.commit();
       return { userId: uid, staffId };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'users');
+      throw err;
     } finally {
       if (secondaryApp) {
         await deleteApp(secondaryApp).catch(() => {});
@@ -316,27 +446,35 @@ export class FirebaseAuthService {
   }): Promise<void> {
     if (!db) return;
 
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', params.userId), {
-      role: params.newRole,
-      updatedAt: serverTimestamp(),
-    });
-
-    const staffSnap = await getDocs(
-      query(
-        collection(db, 'staff'),
-        where('restaurantId', '==', params.restaurantId),
-        where('userId', '==', params.userId)
-      )
-    );
-    staffSnap.docs.forEach((d) => {
-      batch.update(d.ref, {
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', params.userId), {
         role: params.newRole,
+        permissions: getDefaultPermissionsForRole(params.newRole),
         updatedAt: serverTimestamp(),
       });
-    });
 
-    await batch.commit();
+      const staffSnap = await getDocs(
+        query(
+          collection(db, 'staff'),
+          where('restaurantId', '==', params.restaurantId),
+          where('userId', '==', params.userId)
+        )
+      );
+      staffSnap.docs.forEach((d) => {
+        if (params.newRole !== 'master_admin') {
+          batch.update(d.ref, {
+            role: params.newRole,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${params.userId}`);
+      throw err;
+    }
   }
 
   /**
@@ -349,27 +487,33 @@ export class FirebaseAuthService {
   }): Promise<void> {
     if (!db) return;
 
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', params.userId), {
-      isActive: params.isActive,
-      updatedAt: serverTimestamp(),
-    });
-
-    const staffSnap = await getDocs(
-      query(
-        collection(db, 'staff'),
-        where('restaurantId', '==', params.restaurantId),
-        where('userId', '==', params.userId)
-      )
-    );
-    staffSnap.docs.forEach((d) => {
-      batch.update(d.ref, {
-        isOnDuty: params.isActive,
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', params.userId), {
+        isActive: params.isActive,
+        status: params.isActive ? 'active' : 'deactivated',
         updatedAt: serverTimestamp(),
       });
-    });
 
-    await batch.commit();
+      const staffSnap = await getDocs(
+        query(
+          collection(db, 'staff'),
+          where('restaurantId', '==', params.restaurantId),
+          where('userId', '==', params.userId)
+        )
+      );
+      staffSnap.docs.forEach((d) => {
+        batch.update(d.ref, {
+          isOnDuty: params.isActive,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${params.userId}`);
+      throw err;
+    }
   }
 
   /**

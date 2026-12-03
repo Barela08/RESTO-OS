@@ -10,10 +10,15 @@ import { WaiterCall } from '../../types';
 import { Link } from 'react-router-dom';
 import {
   TrendingUp,
+  ShoppingBag,
   UtensilsCrossed,
   ChefHat,
+  Banknote,
   QrCode,
+  AlertTriangle,
   ArrowRight,
+  Clock,
+  Sparkles,
   Bell,
   Users,
   CheckCircle2,
@@ -95,59 +100,59 @@ export const AdminDashboard: React.FC = () => {
         </div>
 
         {/* Top 4 KPI Metrics */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
             <div className="flex items-center justify-between text-slate-400 mb-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Revenue Collected</span>
-              <div className="w-8 h-8 rounded-lg bg-purple-50 text-brand-purple flex items-center justify-center">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Today's Revenue</span>
+              <div className="w-8 h-8 rounded-xl bg-purple-50 text-brand-purple flex items-center justify-center">
                 <TrendingUp className="w-4 h-4" />
               </div>
             </div>
             <p className="text-2xl font-extrabold text-slate-900">{formatCurrency(totalRevenue)}</p>
             <p className="text-[11px] text-slate-500 mt-1">
-              <span className="text-green-700 font-semibold">Cash: {formatCurrency(cashPayments)}</span> · Online: {formatCurrency(onlinePayments)}
+              <span className="text-green-600 font-bold">Cash: {formatCurrency(cashPayments)}</span> • Online: {formatCurrency(onlinePayments)}
             </p>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
             <div className="flex items-center justify-between text-slate-400 mb-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Active Tables</span>
-              <div className="w-8 h-8 rounded-lg bg-orange-50 text-brand-orange flex items-center justify-center">
+              <div className="w-8 h-8 rounded-xl bg-orange-50 text-brand-orange flex items-center justify-center">
                 <UtensilsCrossed className="w-4 h-4" />
               </div>
             </div>
             <p className="text-2xl font-extrabold text-slate-900">{occupiedTables} <span className="text-sm font-normal text-slate-400">/ {tables.length}</span></p>
             <p className="text-[11px] text-slate-500 mt-1">
-              <span className="text-green-700 font-semibold">{availableTables} Available</span> · {paymentPendingTables} Bill Pending
+              <span className="text-green-600 font-bold">{availableTables} Available</span> • {paymentPendingTables} Bill Pending
             </p>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
             <div className="flex items-center justify-between text-slate-400 mb-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Kitchen Tickets</span>
-              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
                 <ChefHat className="w-4 h-4" />
               </div>
             </div>
             <p className="text-2xl font-extrabold text-slate-900">{kitchenPendingTickets} <span className="text-sm font-normal text-slate-400">active</span></p>
             <p className="text-[11px] text-slate-500 mt-1">
-              <span className="text-green-700 font-semibold">{readyTickets} Ready at pass</span>
+              <span className="text-green-600 font-bold">{readyTickets} Ready at pass</span>
             </p>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
             <div className="flex items-center justify-between text-slate-400 mb-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Daily QR Status</span>
-              <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
                 <QrCode className="w-4 h-4" />
               </div>
             </div>
             <p className="text-2xl font-extrabold text-slate-900">{tables.length} <span className="text-sm font-normal text-slate-400">active</span></p>
             <p className="text-[11px] text-slate-500 mt-1">
               {pendingRepeatScans > 0 ? (
-                <span className="text-amber-700 font-semibold">{pendingRepeatScans} Repeat Scans Pending</span>
+                <span className="text-amber-600 font-bold">{pendingRepeatScans} Repeat Scans Pending</span>
               ) : (
-                <span className="text-slate-500">Tokens valid till 11:59 PM</span>
+                <span className="text-slate-400">Tokens valid till 11:59 PM</span>
               )}
             </p>
           </div>
@@ -221,25 +226,17 @@ export const AdminDashboard: React.FC = () => {
                   <th className="py-2.5 px-3">Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
-                {orders.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-8 text-center text-slate-400">
-                      No dining orders recorded yet.
-                    </td>
+              <tbody className="divide-y divide-slate-100">
+                {orders.slice(0, 5).map((order) => (
+                  <tr key={order.id} className="hover:bg-slate-50/50">
+                    <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{order.order_number}</td>
+                    <td className="py-2.5 px-3 font-semibold text-slate-800">Table {order.table?.table_number}</td>
+                    <td className="py-2.5 px-3 text-slate-600">{order.customer_name || 'Guest'}</td>
+                    <td className="py-2.5 px-3 text-slate-600">{order.items.length} items</td>
+                    <td className="py-2.5 px-3 font-extrabold text-slate-900">{formatCurrency(order.total_amount)}</td>
+                    <td className="py-2.5 px-3"><OrderStatusBadge status={order.status} /></td>
                   </tr>
-                ) : (
-                  orders.slice(0, 5).map((order) => (
-                    <tr key={order.id} className="hover:bg-slate-50/50">
-                      <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{order.order_number}</td>
-                      <td className="py-2.5 px-3 font-semibold text-slate-800">Table {order.table?.table_number}</td>
-                      <td className="py-2.5 px-3 text-slate-600">{order.customer_name || 'Guest'}</td>
-                      <td className="py-2.5 px-3 text-slate-600">{order.items.length} items</td>
-                      <td className="py-2.5 px-3 font-bold text-slate-900">{formatCurrency(order.total_amount)}</td>
-                      <td className="py-2.5 px-3"><OrderStatusBadge status={order.status} /></td>
-                    </tr>
-                  ))
-                )}
+                ))}
               </tbody>
             </table>
           </div>
@@ -259,7 +256,7 @@ export const AdminDashboard: React.FC = () => {
                   Waiter Calling & Floor Service Monitor
                 </h3>
                 {activeCalls.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 tabular-nums">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 animate-pulse">
                     {activeCalls.length} Active
                   </span>
                 )}
@@ -378,7 +375,7 @@ export const AdminDashboard: React.FC = () => {
                                     ? 'bg-purple-100 text-purple-800'
                                     : call.status === 'ACCEPTED' || call.status === 'ACKNOWLEDGED'
                                     ? 'bg-blue-100 text-blue-800'
-                                    : 'bg-amber-100 text-amber-800'
+                                    : 'bg-amber-100 text-amber-800 animate-pulse'
                                 }`}
                               >
                                 {call.status.replace('_', ' ')}

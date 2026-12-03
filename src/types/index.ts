@@ -2,7 +2,7 @@
 // RESTO OS - Core TypeScript Domain Models & Interfaces
 // ====================================================================
 
-export type StaffRoleType = 'admin' | 'owner' | 'waiter' | 'kitchen' | 'counter';
+export type StaffRoleType = 'master_admin' | 'admin' | 'owner' | 'waiter' | 'kitchen' | 'counter';
 
 export type TableStatus = 'AVAILABLE' | 'OCCUPIED' | 'RESERVED' | 'PAYMENT_PENDING' | 'CLEANING' | 'OUT_OF_SERVICE' | 'DISABLED';
 

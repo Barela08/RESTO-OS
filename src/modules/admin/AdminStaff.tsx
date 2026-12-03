@@ -1,15 +1,24 @@
 import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { Profile, StaffRoleType, SecurityAuditEvent } from '../../types';
+import { Profile, Staff, StaffRoleType, SecurityAuditEvent } from '../../types';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import {
   Users,
+  UserCheck,
+  Shield,
+  Clock,
   Plus,
+  KeyRound,
   ShieldAlert,
+  ShieldCheck,
+  UserX,
   History,
   CheckCircle2,
+  Lock,
+  Search,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { formatDateTime } from '../../utils/date';
@@ -21,6 +30,7 @@ import { AuditLogRepository } from '../../services/firebase/auditLogRepository';
 export const AdminStaff: React.FC = () => {
   const { role: currentRole, currentProfile } = useAuthStore();
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [staffList, setStaffList] = useState<Staff[]>([]);
   const [auditLogs, setAuditLogs] = useState<SecurityAuditEvent[]>([]);
   const [activeTab, setActiveTab] = useState<'staff' | 'audit'>('staff');
 
@@ -50,11 +60,12 @@ export const AdminStaff: React.FC = () => {
   useEffect(() => {
     const update = () => {
       setProfiles([...dbAdapter.getProfiles()]);
-      setAuditLogs([...dbAdapter.getSecurityAuditEvents()]);
+      setStaffList([...dbAdapter.getStaff()]);
+      setAuditLogs([...dbAdapter.getSecurityAuditEvents(currentRole || undefined)]);
     };
     update();
     return dbAdapter.subscribe(update);
-  }, []);
+  }, [currentRole]);
 
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -311,7 +322,9 @@ export const AdminStaff: React.FC = () => {
 
                       <td className="py-3.5 px-3">
                         <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border ${
-                          prof.role_id === 'owner'
+                          prof.role_id === 'master_admin'
+                            ? 'bg-slate-900 text-amber-300 border-slate-800'
+                            : prof.role_id === 'owner'
                             ? 'bg-amber-50 text-amber-800 border-amber-300'
                             : prof.role_id === 'admin'
                             ? 'bg-purple-50 text-brand-purple border-purple-200'
@@ -321,7 +334,7 @@ export const AdminStaff: React.FC = () => {
                             ? 'bg-orange-50 text-brand-orange border-orange-200'
                             : 'bg-blue-50 text-blue-700 border-blue-200'
                         }`}>
-                          {prof.role_id}
+                          {prof.role_id.replace('_', ' ')}
                         </span>
                       </td>
 
@@ -370,7 +383,9 @@ export const AdminStaff: React.FC = () => {
                             Reset Password
                           </button>
 
-                          {prof.role_id !== 'owner' && (
+                          {prof.role_id !== 'owner' &&
+                            prof.role_id !== 'master_admin' &&
+                            prof.id !== currentProfile?.id && (
                             <button
                               onClick={() => handleToggleActive(prof)}
                               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
@@ -435,7 +450,7 @@ export const AdminStaff: React.FC = () => {
                       </td>
 
                       <td className="py-2.5 px-3 text-slate-400 text-[11px]">
-                        {log.ip_address || '—'}
+                        {log.ip_address || '127.0.0.1'}
                       </td>
 
                       <td className="py-2.5 px-3">
@@ -501,7 +516,12 @@ export const AdminStaff: React.FC = () => {
                   <option value="kitchen">Kitchen Staff (KDS)</option>
                   <option value="counter">Cash Counter (POS)</option>
                   <option value="admin">Administrator (Operations)</option>
-                  {currentRole === 'owner' && <option value="owner">Owner (Executive)</option>}
+                  {(currentRole === 'owner' || currentRole === 'master_admin') && (
+                    <option value="owner">Owner (Executive)</option>
+                  )}
+                  {currentRole === 'master_admin' && (
+                    <option value="master_admin">Master Admin (Platform)</option>
+                  )}
                 </select>
               </div>
             </div>
@@ -581,7 +601,12 @@ export const AdminStaff: React.FC = () => {
                 <option value="kitchen">Kitchen Staff (KDS)</option>
                 <option value="counter">Cash Counter (POS)</option>
                 <option value="admin">Administrator (Operations)</option>
-                {currentRole === 'owner' && <option value="owner">Owner (Executive)</option>}
+                {(currentRole === 'owner' || currentRole === 'master_admin') && (
+                  <option value="owner">Owner (Executive)</option>
+                )}
+                {currentRole === 'master_admin' && (
+                  <option value="master_admin">Master Admin (Platform)</option>
+                )}
               </select>
             </div>
 

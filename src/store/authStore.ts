@@ -73,19 +73,37 @@ const safeStorage = {
 };
 
 function mapFirestoreUserToProfile(fsUser: FirestoreUser, staffId?: string): Profile {
+  const isDeactivated =
+    fsUser.isActive === false ||
+    fsUser.status === 'inactive' ||
+    fsUser.status === 'deactivated';
+
   return {
-    id: fsUser.userId,
+    id: fsUser.userId || fsUser.uid || '',
     staff_id: staffId || fsUser.employeeId || fsUser.userId,
     restaurant_id: fsUser.restaurantId,
     email: fsUser.email,
     username: fsUser.username,
-    full_name: fsUser.fullName,
+    full_name: fsUser.fullName || fsUser.displayName || 'Staff Member',
     phone: fsUser.phone || '',
     role_id: fsUser.role as StaffRoleType,
     employee_id: fsUser.employeeId,
-    is_active: fsUser.isActive !== false,
+    is_active: !isDeactivated,
     created_at: new Date().toISOString(),
   };
+}
+
+let activeUserDocUnsub: (() => void) | null = null;
+
+function stopUserDocWatcher() {
+  if (activeUserDocUnsub) {
+    try {
+      activeUserDocUnsub();
+    } catch {
+      // ignore cleanup errors
+    }
+    activeUserDocUnsub = null;
+  }
 }
 
 function activateStaffRuntime(prof: Profile) {
@@ -130,6 +148,7 @@ function activateStaffRuntime(prof: Profile) {
 }
 
 function teardownStaffRuntime() {
+  stopUserDocWatcher();
   dbAdapter.cleanupFirestoreSync();
   if (typeof (dbAdapter as any).resetOperationalState === 'function') {
     (dbAdapter as any).resetOperationalState();
@@ -142,6 +161,48 @@ function teardownStaffRuntime() {
 export const useAuthStore = create<AuthState>((set, get) => {
   let isSigningIn = false;
   const isLiveFirebaseAuth = isFirebaseConfigured() && Boolean(auth);
+
+  const watchUserProfileDoc = (uid: string, initialStaffId?: string) => {
+    stopUserDocWatcher();
+    if (!isLiveFirebaseAuth || !uid) return;
+    activeUserDocUnsub = FirebaseAuthService.subscribeToCurrentUserDoc(uid, (fsUser) => {
+      const deactivated =
+        !fsUser ||
+        fsUser.isActive === false ||
+        fsUser.status === 'inactive' ||
+        fsUser.status === 'deactivated';
+
+      if (deactivated) {
+        teardownStaffRuntime();
+        FirebaseAuthService.signOutStaff().catch(() => {});
+        safeStorage.remove('resto_staff_session');
+        safeStorage.remove('resto_auth_profile');
+        safeStorage.remove('resto_active_role');
+        safeStorage.remove('resto_staff_id');
+        set({
+          currentProfile: null,
+          role: null,
+          token: null,
+          isAuthenticated: false,
+          isAuthReady: true,
+          authError: 'Your account has been deactivated or access was revoked.',
+        });
+        return;
+      }
+
+      const prevRole = get().role;
+      const updatedProfile = mapFirestoreUserToProfile(fsUser, initialStaffId || get().currentProfile?.staff_id);
+      if (prevRole && prevRole !== updatedProfile.role_id) {
+        safeStorage.set('resto_auth_profile', JSON.stringify(updatedProfile));
+        safeStorage.set('resto_active_role', updatedProfile.role_id);
+        set({
+          currentProfile: updatedProfile,
+          role: updatedProfile.role_id,
+        });
+        activateStaffRuntime(updatedProfile);
+      }
+    });
+  };
 
   // Restore cached session ONLY in offline/local mode (never trust localStorage over live Firebase Auth)
   let initialProfile: Profile | null = null;
@@ -236,6 +297,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         });
 
         activateStaffRuntime(prof);
+        watchUserProfileDoc(prof.id, prof.staff_id);
       } catch (err: any) {
         console.warn('[AuthStore] Firebase auth state recovery warning:', err);
         set({
@@ -295,6 +357,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
             });
 
             activateStaffRuntime(prof);
+            watchUserProfileDoc(prof.id, prof.staff_id);
 
             return {
               success: true,

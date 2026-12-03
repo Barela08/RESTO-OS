@@ -127,13 +127,13 @@ export const KitchenDashboard: React.FC = () => {
       }
     >
       {/* Three Main KDS Columns (NEW, PREPARING, READY) */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 tabular-nums">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {/* COLUMN 1: NEW ORDERS */}
         <div className="flex flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
           <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-              <h3 className="font-bold text-sm uppercase tracking-wider text-amber-400">
+              <span className="w-3 h-3 rounded-full bg-amber-400 animate-ping" />
+              <h3 className="font-extrabold text-sm uppercase tracking-wider text-amber-400">
                 New Tickets ({newTickets.length})
               </h3>
             </div>
@@ -214,8 +214,8 @@ export const KitchenDashboard: React.FC = () => {
         <div className="flex flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
           <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
             <div className="flex items-center gap-2">
-              <Flame className="w-4 h-4 text-orange-400" />
-              <h3 className="font-bold text-sm uppercase tracking-wider text-orange-400">
+              <Flame className="w-4 h-4 text-orange-400 animate-pulse" />
+              <h3 className="font-extrabold text-sm uppercase tracking-wider text-orange-400">
                 In Preparation ({preparingTickets.length})
               </h3>
             </div>
@@ -311,7 +311,7 @@ export const KitchenDashboard: React.FC = () => {
               readyTickets.map((ticket) => (
                 <div
                   key={ticket.id}
-                  className="bg-[#161F30] border border-green-500/50 rounded-xl p-3.5 shadow-md space-y-2.5"
+                  className="bg-[#161F30] border border-green-500/50 rounded-xl p-3.5 shadow-md space-y-2.5 animate-pulse-subtle"
                 >
                   <div className="flex items-center justify-between">
                     <span className="px-2.5 py-1 rounded bg-green-500/20 text-green-300 font-extrabold text-xs">

@@ -24,7 +24,7 @@ export interface RegisterDeviceParams {
   userId: string;
   staffId?: string | null;
   restaurantId: string;
-  role: 'counter' | 'waiter' | 'kitchen' | 'customer' | 'admin' | 'owner';
+  role: 'master_admin' | 'counter' | 'waiter' | 'kitchen' | 'customer' | 'admin' | 'owner';
   deviceType?: 'desktop' | 'mobile' | 'tablet';
   fcmToken?: string | null;
 }

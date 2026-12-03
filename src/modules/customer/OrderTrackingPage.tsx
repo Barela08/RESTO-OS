@@ -11,8 +11,8 @@ import { OrderStatusBadge } from '../../components/ui/Badge';
 import {
   CheckCircle2,
   ChefHat,
-  Clock,
   CreditCard,
+  Sparkles,
 } from 'lucide-react';
 
 export const OrderTrackingPage: React.FC = () => {
@@ -97,7 +97,7 @@ export const OrderTrackingPage: React.FC = () => {
 
   if (!order) {
     return (
-      <div className="text-center py-12 bg-white rounded-2xl p-8 border border-slate-200">
+      <div className="text-center py-12 bg-white rounded-3xl p-8 border border-slate-100">
         <h3 className="font-bold text-slate-900 text-base">Order Not Found</h3>
         <p className="text-xs text-slate-500 mt-1 mb-4">The requested order ticket could not be located.</p>
         <Link to="/order">
@@ -135,17 +135,17 @@ export const OrderTrackingPage: React.FC = () => {
   return (
     <div className="space-y-4">
       {/* Top Status Card */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-card p-6 text-center relative overflow-hidden">
+      <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6 text-center relative overflow-hidden">
         <div className="w-14 h-14 rounded-2xl bg-orange-50 text-brand-orange flex items-center justify-center mx-auto mb-3 shadow-inner">
           <ChefHat className="w-7 h-7" />
         </div>
         <div className="flex justify-center mb-1">
           <OrderStatusBadge status={order.status} />
         </div>
-        <h2 className="text-xl font-bold text-slate-900 tracking-tight">
+        <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">
           Table {order.table?.table_number || 'T-01'}
         </h2>
-        <p className="text-xs text-slate-500 font-mono mt-0.5 tabular-nums">
+        <p className="text-xs text-slate-500 font-mono mt-0.5">
           Order #{order.order_number} • {formatDateTime(order.created_at)}
         </p>
 
@@ -166,9 +166,9 @@ export const OrderTrackingPage: React.FC = () => {
       </div>
 
       {/* Progress Timeline */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-card p-6">
+      <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6">
         <h3 className="font-bold text-slate-900 text-sm mb-4 flex items-center gap-2">
-          <Clock className="w-4 h-4 text-brand-orange" />
+          <Sparkles className="w-4 h-4 text-brand-orange" />
           <span>Live Kitchen Progress</span>
         </h3>
 
@@ -210,7 +210,7 @@ export const OrderTrackingPage: React.FC = () => {
       </div>
 
       {/* Items Summary Card */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-card p-6 tabular-nums">
+      <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6">
         <h3 className="font-bold text-slate-900 text-sm mb-3">Order Summary</h3>
         <div className="divide-y divide-slate-100 text-xs">
           {order.items.map((item) => (
@@ -219,7 +219,7 @@ export const OrderTrackingPage: React.FC = () => {
                 <p className="font-bold text-slate-800">{item.item_name}</p>
                 <p className="text-[11px] text-slate-500">Qty: {item.quantity}</p>
               </div>
-              <span className="font-bold text-slate-900">
+              <span className="font-extrabold text-slate-900">
                 {formatCurrency(item.total_price)}
               </span>
             </div>
@@ -237,7 +237,7 @@ export const OrderTrackingPage: React.FC = () => {
             </span>
             <span>{formatCurrency(order.cgst_amount + order.sgst_amount)}</span>
           </div>
-          <div className="flex justify-between font-bold text-slate-900 text-sm pt-2 border-t border-slate-100">
+          <div className="flex justify-between font-extrabold text-slate-900 text-sm pt-2 border-t border-slate-100">
             <span>Total:</span>
             <span className="text-brand-orange">{formatCurrency(order.total_amount)}</span>
           </div>

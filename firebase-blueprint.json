@@ -30,17 +30,21 @@
       "schema": {
         "type": "object",
         "properties": {
+          "uid": { "type": "string" },
           "userId": { "type": "string" },
           "restaurantId": { "type": "string" },
           "email": { "type": "string" },
           "username": { "type": "string" },
           "fullName": { "type": "string" },
+          "displayName": { "type": "string" },
           "role": { "type": "string", "enum": ["master_admin", "owner", "admin", "counter", "waiter", "kitchen", "customer"] },
-          "isActive": { "type": "boolean" }
+          "isActive": { "type": "boolean" },
+          "status": { "type": "string", "enum": ["active", "inactive", "deactivated"] },
+          "permissions": { "type": "array" }
         },
         "required": ["userId", "restaurantId", "email", "fullName", "role", "isActive"]
       },
-      "description": "Authoritative Firebase Auth UID to role and restaurantId membership mapping"
+      "description": "Authoritative Firebase Auth UID to role, permissions, active status, and restaurantId membership mapping"
     },
     "staff": {
       "schema": {
@@ -329,5 +333,27 @@
       },
       "description": "Immutable administrative and authentication audit trail"
     }
+  },
+  "firestore": {
+    "/restaurants/{restaurantId}": { "schema": "restaurants", "description": "Restaurant profile and settings" },
+    "/users/{userId}": { "schema": "users", "description": "Authenticated user role, status, and restaurant binding" },
+    "/staff/{staffId}": { "schema": "staff", "description": "Staff roster profiles scoped by restaurantId" },
+    "/restaurantTables/{tableId}": { "schema": "restaurantTables", "description": "Physical dining tables" },
+    "/qrTokens/{tokenId}": { "schema": "qrTokens", "description": "Table QR tokens" },
+    "/tableSessions/{sessionId}": { "schema": "tableSessions", "description": "Active and historical dining sessions" },
+    "/menuCategories/{categoryId}": { "schema": "menuCategories", "description": "Menu categories" },
+    "/menuItems/{itemId}": { "schema": "menuItems", "description": "Menu items and live availability" },
+    "/menuAddons/{addonId}": { "schema": "menuAddons", "description": "Menu add-ons" },
+    "/orders/{orderId}": { "schema": "orders", "description": "Dining orders" },
+    "/orderItems/{orderItemId}": { "schema": "orderItems", "description": "Order line items" },
+    "/kitchenTickets/{ticketId}": { "schema": "kitchenTickets", "description": "Kitchen display tickets" },
+    "/waiterCalls/{callId}": { "schema": "waiterCalls", "description": "Customer waiter assistance calls" },
+    "/payments/{paymentId}": { "schema": "payments", "description": "Payment records" },
+    "/paymentVerificationRequests/{requestId}": { "schema": "paymentVerificationRequests", "description": "UPI UTR verification queue" },
+    "/repeatScanRequests/{requestId}": { "schema": "repeatScanRequests", "description": "Repeat QR scan arbitration queue" },
+    "/invoices/{invoiceId}": { "schema": "invoices", "description": "GST invoices" },
+    "/notificationEvents/{eventId}": { "schema": "notificationEvents", "description": "Cross-device notification & voice events" },
+    "/orderStatusHistory/{historyId}": { "schema": "orderStatusHistory", "description": "Order status audit history" },
+    "/auditLogs/{logId}": { "schema": "auditLogs", "description": "Immutable security and admin audit trail" }
   }
 }
