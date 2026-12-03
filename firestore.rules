@@ -270,6 +270,7 @@ service cloud.firestore {
              data.role in ['master_admin', 'owner', 'admin', 'counter', 'waiter', 'kitchen', 'customer'] &&
              data.isActive is bool &&
              isValidOptionalString('uid', 1, 128) &&
+             isValidOptionalString('name', 1, 100) &&
              isValidOptionalString('displayName', 1, 100) &&
              (!('status' in data) || data.status in ['active', 'inactive', 'deactivated']) &&
              (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 50)) &&
@@ -649,12 +650,16 @@ service cloud.firestore {
                          isMasterAdmin()
                        );
 
-      // Self-update cannot modify role, permissions, active status, or restaurantId (Prevents privilege escalation)
+      // Self-update cannot modify role, permissions, active status, or an already-set restaurantId (Prevents privilege escalation)
       allow update: if isAuthenticated() &&
                        isValidUser(request.resource.data) &&
                        (
                          (request.auth.uid == userId &&
-                          areImmutableFieldsUnchanged(['role', 'userId', 'uid', 'restaurantId', 'isActive', 'status', 'permissions', 'createdAt'])) ||
+                          request.resource.data.userId == userId &&
+                          areImmutableFieldsUnchanged(['role', 'isActive', 'status', 'permissions', 'createdAt']) &&
+                          (!('userId' in resource.data) || request.resource.data.userId == resource.data.userId) &&
+                          (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid) &&
+                          (!('restaurantId' in resource.data) || resource.data.restaurantId == '' || request.resource.data.restaurantId == resource.data.restaurantId)) ||
                          (isOwnerOrAdminOf(resource.data.restaurantId) &&
                           areImmutableFieldsUnchanged(['userId', 'createdAt']) &&
                           (isMasterAdmin() || (resource.data.role != 'master_admin' && request.resource.data.role != 'master_admin'))) ||

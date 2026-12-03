@@ -1312,7 +1312,7 @@ class DatabaseAdapter {
                   restaurant_id: ud.restaurantId || restId,
                   email: ud.email || '',
                   username: ud.username || (ud.email ? String(ud.email).split('@')[0] : d.id),
-                  full_name: ud.fullName || ud.displayName || 'User',
+                  full_name: ud.fullName || ud.displayName || ud.name || 'User',
                   phone: ud.phone || '',
                   role_id: (ud.role || 'waiter') as StaffRoleType,
                   employee_id: ud.employeeId || undefined,

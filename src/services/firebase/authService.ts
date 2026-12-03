@@ -133,21 +133,30 @@ export class FirebaseAuthService {
       };
     }
 
-    const rawUser = userDocSnap.data() as FirestoreUser;
+    const rawUser = userDocSnap.data() as FirestoreUser & { name?: string };
     const isDeactivated =
       rawUser.isActive === false ||
       rawUser.status === 'inactive' ||
       rawUser.status === 'deactivated';
 
+    const defaultRestId =
+      ((import.meta.env.VITE_DEFAULT_RESTAURANT_ID as string) || '').trim() || 'rest-001-main';
+    const isPrivilegedAdminRole =
+      rawUser.role === 'master_admin' || rawUser.role === 'owner' || rawUser.role === 'admin';
+    const resolvedRestaurantId =
+      (rawUser.restaurantId || '').trim() || (isPrivilegedAdminRole ? defaultRestId : '');
+    const resolvedName =
+      rawUser.fullName || rawUser.displayName || rawUser.name || fbUser.displayName || 'Staff Member';
+
     const profile: FirestoreUser = {
       ...rawUser,
       uid: rawUser.uid || userDocSnap.id,
       userId: userDocSnap.id,
-      restaurantId: rawUser.restaurantId || '',
+      restaurantId: resolvedRestaurantId,
       email: rawUser.email || fbUser.email || '',
       username: rawUser.username || (fbUser.email ? fbUser.email.split('@')[0] : fbUser.uid),
-      fullName: rawUser.fullName || rawUser.displayName || fbUser.displayName || 'Staff Member',
-      displayName: rawUser.displayName || rawUser.fullName || fbUser.displayName || 'Staff Member',
+      fullName: resolvedName,
+      displayName: rawUser.displayName || resolvedName,
       role: rawUser.role,
       isActive: !isDeactivated,
       status: isDeactivated ? 'deactivated' : 'active',
@@ -169,6 +178,29 @@ export class FirebaseAuthService {
         success: false,
         error: 'Account is deactivated. Please contact your restaurant administrator.',
       };
+    }
+
+    // Self-heal missing required metadata on manually created admin/owner docs (never touches role/isActive)
+    if (
+      isPrivilegedAdminRole &&
+      (!rawUser.restaurantId || !rawUser.userId || !rawUser.fullName)
+    ) {
+      try {
+        await setDoc(
+          userDocRef,
+          {
+            userId: userDocSnap.id,
+            uid: userDocSnap.id,
+            restaurantId: profile.restaurantId,
+            fullName: profile.fullName,
+            displayName: profile.displayName,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } catch (healErr) {
+        console.warn('[Firebase Auth] Non-fatal profile normalization warning:', healErr);
+      }
     }
 
     // Verify parent restaurant is active if document exists (master_admin can always inspect)
