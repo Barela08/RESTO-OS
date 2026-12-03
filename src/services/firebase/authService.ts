@@ -394,7 +394,7 @@ export class FirebaseAuthService {
     username: string;
     email: string;
     password: string;
-    role: StaffRoleType;
+    role: StaffRoleType | 'customer';
     phone?: string;
     designation?: string;
     employeeCode?: string;
@@ -419,7 +419,8 @@ export class FirebaseAuthService {
       const employeeCode =
         params.employeeCode ||
         `EMP-${params.role.toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
-      const staffId = `st-${params.role.slice(0, 3)}-${uid.slice(0, 8)}`;
+      const staffId =
+        params.role === 'customer' ? uid : `st-${params.role.slice(0, 3)}-${uid.slice(0, 8)}`;
 
       const batch = writeBatch(db);
       batch.set(doc(db, 'users', uid), {
@@ -432,7 +433,7 @@ export class FirebaseAuthService {
         displayName: params.fullName.trim(),
         phone: params.phone?.trim() || '',
         role: params.role,
-        employeeId: employeeCode,
+        ...(params.role !== 'customer' ? { employeeId: employeeCode } : {}),
         isActive: true,
         status: 'active',
         permissions: getDefaultPermissionsForRole(params.role),
@@ -440,7 +441,19 @@ export class FirebaseAuthService {
         updatedAt: serverTimestamp(),
       });
 
-      if (params.role !== 'master_admin') {
+      if (params.role === 'customer') {
+        batch.set(doc(db, 'customers', uid), {
+          customerId: uid,
+          restaurantId: params.restaurantId,
+          phone: params.phone?.trim() || '+91 98000 00009',
+          fullName: params.fullName.trim(),
+          email: cleanEmail,
+          totalVisits: 0,
+          totalSpend: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else if (params.role !== 'master_admin') {
         batch.set(doc(db, 'staff', staffId), {
           staffId,
           restaurantId: params.restaurantId,

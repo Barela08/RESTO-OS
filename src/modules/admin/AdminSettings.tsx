@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { AdminLayout } from '../../components/layout/AdminLayout';
+import { FirestoreSetupCard } from '../../components/common/FirestoreSetupCard';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import {
@@ -265,6 +266,7 @@ export const AdminSettings: React.FC = () => {
         {/* TAB 1: GENERAL ESTABLISHMENT PROFILE & TAX                     */}
         {/* ============================================================== */}
         {activeTab === 'GENERAL' && (
+          <div className="space-y-6">
           <form onSubmit={handleSaveGeneral} className="space-y-6">
             <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-4">
               <h3 className="font-bold text-slate-900 text-sm pb-2 border-b border-slate-100 flex items-center gap-2">
@@ -349,6 +351,8 @@ export const AdminSettings: React.FC = () => {
               </Button>
             </div>
           </form>
+          <FirestoreSetupCard alwaysShow={true} />
+          </div>
         )}
 
         {/* ============================================================== */}

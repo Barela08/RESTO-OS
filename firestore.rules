@@ -625,7 +625,7 @@ service cloud.firestore {
       allow read: if true;
       allow create: if isAuthenticated() &&
                        isValidRestaurant(request.resource.data) &&
-                       (isMasterAdmin() || (hasRole('owner') && (getUserData().restaurantId == restaurantId || getUserData().restaurantId == '')));
+                       (isMasterAdmin() || isOwnerOrAdminOf(restaurantId));
       allow update: if isAuthenticated() &&
                        isValidRestaurant(request.resource.data) &&
                        areImmutableFieldsUnchanged(['restaurantId', 'createdAt']) &&

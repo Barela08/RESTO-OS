@@ -7,6 +7,7 @@ import { TableStatusBadge, OrderStatusBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { WaiterCall } from '../../types';
+import { FirestoreSetupCard } from '../../components/common/FirestoreSetupCard';
 import { Link } from 'react-router-dom';
 import {
   TrendingUp,
@@ -98,6 +99,9 @@ export const AdminDashboard: React.FC = () => {
             </Link>
           </div>
         </div>
+
+        {/* One-click Firestore Baseline Database Initializer (auto-hides once initialized) */}
+        <FirestoreSetupCard alwaysShow={false} />
 
         {/* Top 4 KPI Metrics */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
