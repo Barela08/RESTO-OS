@@ -14,8 +14,7 @@ import { deviceRegistrationService } from '../services/firebase/deviceRegistrati
 import { notificationEventService } from '../services/firebase/notificationEventService';
 import { fcmService } from '../services/firebase/fcmService';
 import { rtdbPresenceService } from '../services/firebase/rtdbPresenceService';
-import { db, isFirebaseConfigured } from '../lib/firebase';
-import { doc, getDoc } from 'firebase/firestore';
+import { auth, isFirebaseConfigured } from '../lib/firebase';
 import { FirestoreUser } from '../types/firestore';
 export { getDashboardForRole } from '../app/guards/RoleBasedGuard';
 
@@ -24,6 +23,8 @@ interface AuthState {
   role: StaffRoleType | null;
   token: string | null;
   isAuthenticated: boolean;
+  isAuthReady: boolean;
+  authError: string | null;
   login: (loginId: string, password: string) => {
     success: boolean;
     role?: StaffRoleType;
@@ -47,29 +48,54 @@ interface AuthState {
 const safeStorage = {
   get: (key: string): string | null => {
     if (typeof localStorage !== 'undefined') {
-      try { return localStorage.getItem(key); } catch { return null; }
+      try {
+        return localStorage.getItem(key);
+      } catch {
+        return null;
+      }
     }
     return null;
   },
   set: (key: string, value: string): void => {
     if (typeof localStorage !== 'undefined') {
-      try { localStorage.setItem(key, value); } catch {}
+      try {
+        localStorage.setItem(key, value);
+      } catch {}
     }
   },
   remove: (key: string): void => {
     if (typeof localStorage !== 'undefined') {
-      try { localStorage.removeItem(key); } catch {}
+      try {
+        localStorage.removeItem(key);
+      } catch {}
     }
   },
 };
 
+function mapFirestoreUserToProfile(fsUser: FirestoreUser, staffId?: string): Profile {
+  return {
+    id: fsUser.userId,
+    staff_id: staffId || fsUser.employeeId || fsUser.userId,
+    restaurant_id: fsUser.restaurantId,
+    email: fsUser.email,
+    username: fsUser.username,
+    full_name: fsUser.fullName,
+    phone: fsUser.phone || '',
+    role_id: fsUser.role as StaffRoleType,
+    employee_id: fsUser.employeeId,
+    is_active: fsUser.isActive !== false,
+    created_at: new Date().toISOString(),
+  };
+}
+
 function activateStaffRuntime(prof: Profile) {
   const restaurantId = prof.restaurant_id || 'rest-001-main';
+  const resolvedStaffId = prof.staff_id || prof.id;
 
   deviceRegistrationService
     .registerDevice({
       userId: prof.id,
-      staffId: prof.id,
+      staffId: resolvedStaffId,
       restaurantId,
       role: prof.role_id,
     })
@@ -77,17 +103,26 @@ function activateStaffRuntime(prof: Profile) {
 
   rtdbPresenceService.registerPresence(
     restaurantId,
-    prof.id,
+    resolvedStaffId,
     prof.role_id,
     prof.full_name
   );
 
-  dbAdapter.reinitializeFirestoreSync(restaurantId);
+  if (typeof (dbAdapter as any).startFirestoreSyncForContext === 'function') {
+    (dbAdapter as any).startFirestoreSyncForContext({
+      role: prof.role_id,
+      restaurantId,
+      staffId: resolvedStaffId,
+      force: true,
+    });
+  } else {
+    dbAdapter.reinitializeFirestoreSync(restaurantId, true);
+  }
 
   notificationEventService.startListening({
     restaurantId,
     role: prof.role_id,
-    userId: prof.id,
+    userId: resolvedStaffId,
     getVoiceSettings: () => dbAdapter.getVoiceSettings(),
   });
 
@@ -96,6 +131,9 @@ function activateStaffRuntime(prof: Profile) {
 
 function teardownStaffRuntime() {
   dbAdapter.cleanupFirestoreSync();
+  if (typeof (dbAdapter as any).resetOperationalState === 'function') {
+    (dbAdapter as any).resetOperationalState();
+  }
   notificationEventService.cleanup();
   fcmService.stopForegroundListener();
   rtdbPresenceService.cleanup();
@@ -103,100 +141,107 @@ function teardownStaffRuntime() {
 
 export const useAuthStore = create<AuthState>((set, get) => {
   let isSigningIn = false;
+  const isLiveFirebaseAuth = isFirebaseConfigured() && Boolean(auth);
 
-  // Restore authenticated session from persistent storage
+  // Restore cached session ONLY in offline/local mode (never trust localStorage over live Firebase Auth)
   let initialProfile: Profile | null = null;
   let initialRole: StaffRoleType | null = null;
   let initialToken: string | null = null;
 
-  const storedSessionJson = safeStorage.get('resto_staff_session') || safeStorage.get('resto_auth_profile');
+  if (!isLiveFirebaseAuth) {
+    const storedSessionJson = safeStorage.get('resto_staff_session') || safeStorage.get('resto_auth_profile');
 
-  if (storedSessionJson) {
-    try {
-      const parsed = JSON.parse(storedSessionJson);
-      const profileId = parsed.profileId || parsed.id;
-      const liveProfile = dbAdapter.getProfiles().find(p => p.id === profileId);
+    if (storedSessionJson) {
+      try {
+        const parsed = JSON.parse(storedSessionJson);
+        const profileId = parsed.profileId || parsed.id;
+        const liveProfile = dbAdapter.getProfiles().find((p) => p.id === profileId);
 
-      if (liveProfile && liveProfile.is_active) {
-        initialProfile = liveProfile;
-        initialRole = liveProfile.role_id;
-        initialToken = parsed.token || `sess_${liveProfile.id}`;
-      } else if (parsed.role && parsed.email) {
-        initialProfile = parsed as unknown as Profile;
-        initialRole = parsed.role;
-        initialToken = parsed.token || `sess_${parsed.id}`;
-      } else {
+        if (liveProfile && liveProfile.is_active) {
+          initialProfile = liveProfile;
+          initialRole = liveProfile.role_id;
+          initialToken = parsed.token || `sess_${liveProfile.id}`;
+        } else if (parsed.role && parsed.email) {
+          initialProfile = parsed as unknown as Profile;
+          initialRole = parsed.role;
+          initialToken = parsed.token || `sess_${parsed.id}`;
+        } else {
+          safeStorage.remove('resto_staff_session');
+          safeStorage.remove('resto_auth_profile');
+        }
+      } catch {
         safeStorage.remove('resto_staff_session');
         safeStorage.remove('resto_auth_profile');
       }
-    } catch {
-      safeStorage.remove('resto_staff_session');
-      safeStorage.remove('resto_auth_profile');
     }
   }
 
   // Re-register listeners automatically after page reload when Firebase Auth session is active
-  if (isFirebaseConfigured() && typeof window !== 'undefined') {
+  if (isLiveFirebaseAuth && typeof window !== 'undefined') {
     FirebaseAuthService.onAuthStateChanged(async (fbUser) => {
       if (isSigningIn) return;
 
       if (!fbUser) {
-        // If Firebase session expired/signed out while browser still holds staff profile, revoke it
         if (get().isAuthenticated) {
+          teardownStaffRuntime();
+        }
+        safeStorage.remove('resto_staff_session');
+        safeStorage.remove('resto_auth_profile');
+        safeStorage.remove('resto_active_role');
+        safeStorage.remove('resto_staff_id');
+        set({
+          currentProfile: null,
+          role: null,
+          token: null,
+          isAuthenticated: false,
+          isAuthReady: true,
+        });
+        return;
+      }
+
+      try {
+        const resolution = await FirebaseAuthService.resolveFirebaseUserProfile(fbUser);
+        if (!resolution.success || !resolution.data) {
+          await FirebaseAuthService.signOutStaff();
           teardownStaffRuntime();
           safeStorage.remove('resto_staff_session');
           safeStorage.remove('resto_auth_profile');
           safeStorage.remove('resto_active_role');
+          safeStorage.remove('resto_staff_id');
           set({
             currentProfile: null,
             role: null,
             token: null,
             isAuthenticated: false,
+            isAuthReady: true,
+            authError: resolution.error || 'Staff membership not found.',
           });
-        }
-        return;
-      }
-
-      try {
-        let prof = get().currentProfile;
-        if (!prof || prof.id !== fbUser.uid) {
-          let fsUser: FirestoreUser | null = null;
-          if (db) {
-            const snap = await getDoc(doc(db, 'users', fbUser.uid)).catch(() => null);
-            if (snap && snap.exists()) {
-              fsUser = { ...snap.data(), userId: snap.id } as FirestoreUser;
-            }
-          }
-
-          if (fsUser) {
-            prof = {
-              id: fsUser.userId,
-              restaurant_id: fsUser.restaurantId,
-              email: fsUser.email,
-              username: fsUser.username,
-              full_name: fsUser.fullName,
-              phone: fsUser.phone || '',
-              role_id: fsUser.role as StaffRoleType,
-              is_active: fsUser.isActive !== false,
-              created_at: new Date().toISOString(),
-            };
-          }
+          return;
         }
 
-        if (prof && prof.is_active) {
-          const token = await fbUser.getIdToken().catch(() => get().token || `fb_sess_${prof!.id}`);
-          safeStorage.set('resto_auth_profile', JSON.stringify(prof));
-          safeStorage.set('resto_active_role', prof.role_id);
-          set({
-            currentProfile: prof,
-            role: prof.role_id,
-            token,
-            isAuthenticated: true,
-          });
-          activateStaffRuntime(prof);
-        }
-      } catch (err) {
+        const prof = mapFirestoreUserToProfile(resolution.data.profile, resolution.data.staffId);
+        const token = await fbUser.getIdToken().catch(() => get().token || `fb_sess_${prof.id}`);
+
+        safeStorage.set('resto_auth_profile', JSON.stringify(prof));
+        safeStorage.set('resto_active_role', prof.role_id);
+        safeStorage.set('resto_staff_id', prof.staff_id || prof.id);
+
+        set({
+          currentProfile: prof,
+          role: prof.role_id,
+          token,
+          isAuthenticated: true,
+          isAuthReady: true,
+          authError: null,
+        });
+
+        activateStaffRuntime(prof);
+      } catch (err: any) {
         console.warn('[AuthStore] Firebase auth state recovery warning:', err);
+        set({
+          isAuthReady: true,
+          authError: err?.message || 'Failed to restore staff session.',
+        });
       }
     });
   } else if (initialProfile && typeof window !== 'undefined') {
@@ -212,6 +257,8 @@ export const useAuthStore = create<AuthState>((set, get) => {
     role: initialRole,
     token: initialToken,
     isAuthenticated: !!initialProfile,
+    isAuthReady: !isLiveFirebaseAuth,
+    authError: null,
 
     // Production-ready backend-authoritative login
     loginAsync: async (loginId: string, password: string) => {
@@ -221,21 +268,12 @@ export const useAuthStore = create<AuthState>((set, get) => {
         try {
           const fbRes = await FirebaseAuthService.signInStaff(loginId, password);
           if (fbRes.success && fbRes.profile) {
-            const prof: Profile = {
-              id: fbRes.profile.userId,
-              restaurant_id: fbRes.profile.restaurantId,
-              email: fbRes.profile.email,
-              username: fbRes.profile.username,
-              full_name: fbRes.profile.fullName,
-              phone: fbRes.profile.phone || '',
-              role_id: fbRes.profile.role as StaffRoleType,
-              is_active: true,
-              created_at: new Date().toISOString(),
-            };
-
+            const prof = mapFirestoreUserToProfile(fbRes.profile, fbRes.staffId);
             const token = (await fbRes.user?.getIdToken()) || `fb_sess_${prof.id}`;
             const sessionData = {
               profileId: prof.id,
+              staffId: prof.staff_id,
+              restaurantId: prof.restaurant_id,
               token,
               role: prof.role_id,
               username: prof.username || prof.email,
@@ -245,12 +283,15 @@ export const useAuthStore = create<AuthState>((set, get) => {
             safeStorage.set('resto_staff_session', JSON.stringify(sessionData));
             safeStorage.set('resto_auth_profile', JSON.stringify(prof));
             safeStorage.set('resto_active_role', prof.role_id);
+            safeStorage.set('resto_staff_id', prof.staff_id || prof.id);
 
             set({
               currentProfile: prof,
               role: prof.role_id,
               token,
               isAuthenticated: true,
+              isAuthReady: true,
+              authError: null,
             });
 
             activateStaffRuntime(prof);
@@ -261,6 +302,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
             };
           }
 
+          set({ isAuthReady: true, authError: fbRes.error || 'Invalid username or password.' });
           return {
             success: false,
             error: fbRes.error || 'Invalid username or password.',
@@ -278,6 +320,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
           const authData = edgeRes.data;
           const prof: Profile = {
             id: authData.profile.id,
+            staff_id: authData.profile.id,
             restaurant_id: authData.profile.restaurant_id,
             email: authData.profile.email,
             full_name: authData.profile.full_name,
@@ -304,6 +347,8 @@ export const useAuthStore = create<AuthState>((set, get) => {
             role: prof.role_id,
             token: authData.token,
             isAuthenticated: true,
+            isAuthReady: true,
+            authError: null,
           });
 
           activateStaffRuntime(prof);
@@ -341,9 +386,14 @@ export const useAuthStore = create<AuthState>((set, get) => {
         };
       }
 
-      const prof = res.profile;
+      const matchedStaff = dbAdapter.getStaff().find((s) => s.profile_id === res.profile!.id);
+      const prof: Profile = {
+        ...res.profile,
+        staff_id: matchedStaff?.id || res.profile.staff_id || res.profile.id,
+      };
       const sessionData = {
         profileId: prof.id,
+        staffId: prof.staff_id,
         token: res.token,
         role: prof.role_id,
         username: prof.username || prof.email,
@@ -353,12 +403,17 @@ export const useAuthStore = create<AuthState>((set, get) => {
       safeStorage.set('resto_staff_session', JSON.stringify(sessionData));
       safeStorage.set('resto_auth_profile', JSON.stringify(prof));
       safeStorage.set('resto_active_role', prof.role_id);
+      if (prof.staff_id) {
+        safeStorage.set('resto_staff_id', prof.staff_id);
+      }
 
       set({
         currentProfile: prof,
         role: prof.role_id,
         token: res.token || null,
         isAuthenticated: true,
+        isAuthReady: true,
+        authError: null,
       });
 
       activateStaffRuntime(prof);
@@ -373,27 +428,33 @@ export const useAuthStore = create<AuthState>((set, get) => {
     loginWithCredentials: (loginId: string, passwordOrRole?: string) => {
       const clean = loginId.trim().toLowerCase();
       let targetProfile = dbAdapter.getProfiles().find(
-        p => p.email.toLowerCase() === clean || (p.username && p.username.toLowerCase() === clean)
+        (p) => p.email.toLowerCase() === clean || (p.username && p.username.toLowerCase() === clean)
       );
 
       if (!targetProfile && passwordOrRole) {
-        targetProfile = dbAdapter.getProfiles().find(p => p.role_id === passwordOrRole);
+        targetProfile = dbAdapter.getProfiles().find((p) => p.role_id === passwordOrRole);
       }
 
       if (targetProfile && targetProfile.is_active) {
         const passwordToUse = targetProfile.password_hash || `${targetProfile.role_id}@2026!`;
         const res = dbAdapter.authenticateStaff(targetProfile.username || targetProfile.email, passwordToUse);
         if (res.success && res.profile) {
-          safeStorage.set('resto_staff_session', JSON.stringify({ profileId: res.profile.id, token: res.token }));
-          safeStorage.set('resto_auth_profile', JSON.stringify(res.profile));
-          safeStorage.set('resto_active_role', res.profile.role_id);
+          const matchedStaff = dbAdapter.getStaff().find((s) => s.profile_id === res.profile!.id);
+          const prof: Profile = {
+            ...res.profile,
+            staff_id: matchedStaff?.id || res.profile.id,
+          };
+          safeStorage.set('resto_staff_session', JSON.stringify({ profileId: prof.id, token: res.token }));
+          safeStorage.set('resto_auth_profile', JSON.stringify(prof));
+          safeStorage.set('resto_active_role', prof.role_id);
           set({
-            currentProfile: res.profile,
-            role: res.profile.role_id,
+            currentProfile: prof,
+            role: prof.role_id,
             token: res.token || null,
             isAuthenticated: true,
+            isAuthReady: true,
           });
-          activateStaffRuntime(res.profile);
+          activateStaffRuntime(prof);
           return true;
         }
       }
@@ -412,21 +473,27 @@ export const useAuthStore = create<AuthState>((set, get) => {
         return;
       }
 
-      const profile = dbAdapter.getProfiles().find(p => p.role_id === targetRole && p.is_active);
+      const profile = dbAdapter.getProfiles().find((p) => p.role_id === targetRole && p.is_active);
       if (profile) {
         const passwordToUse = profile.password_hash || `${profile.role_id}@2026!`;
         const res = dbAdapter.authenticateStaff(profile.username || profile.email, passwordToUse);
         if (res.success && res.profile) {
-          safeStorage.set('resto_staff_session', JSON.stringify({ profileId: res.profile.id, token: res.token }));
-          safeStorage.set('resto_auth_profile', JSON.stringify(res.profile));
-          safeStorage.set('resto_active_role', res.profile.role_id);
+          const matchedStaff = dbAdapter.getStaff().find((s) => s.profile_id === res.profile!.id);
+          const prof: Profile = {
+            ...res.profile,
+            staff_id: matchedStaff?.id || res.profile.id,
+          };
+          safeStorage.set('resto_staff_session', JSON.stringify({ profileId: prof.id, token: res.token }));
+          safeStorage.set('resto_auth_profile', JSON.stringify(prof));
+          safeStorage.set('resto_active_role', prof.role_id);
           set({
-            currentProfile: res.profile,
-            role: res.profile.role_id,
+            currentProfile: prof,
+            role: prof.role_id,
             token: res.token || null,
             isAuthenticated: true,
+            isAuthReady: true,
           });
-          activateStaffRuntime(res.profile);
+          activateStaffRuntime(prof);
         }
       }
     },
@@ -435,7 +502,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       const current = get().currentProfile;
       if (!current) throw new Error('Not authenticated.');
       const res = dbAdapter.changeStaffPassword(current.id, oldPass, newPass);
-      const updated = dbAdapter.getProfiles().find(p => p.id === current.id);
+      const updated = dbAdapter.getProfiles().find((p) => p.id === current.id);
       if (updated) {
         safeStorage.set('resto_auth_profile', JSON.stringify(updated));
         set({ currentProfile: updated });
@@ -462,12 +529,14 @@ export const useAuthStore = create<AuthState>((set, get) => {
       safeStorage.remove('resto_staff_session');
       safeStorage.remove('resto_auth_profile');
       safeStorage.remove('resto_active_role');
+      safeStorage.remove('resto_staff_id');
 
       set({
         currentProfile: null,
         role: null,
         token: null,
         isAuthenticated: false,
+        isAuthReady: true,
       });
     },
   };

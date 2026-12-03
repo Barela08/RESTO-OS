@@ -26,8 +26,9 @@ export const AdminDailyQR: React.FC = () => {
   const [revokeReason, setRevokeReason] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [qrMode, setQrMode] = useState<'permanent' | 'daily'>('permanent');
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
 
-  const restaurant = dbAdapter.getRestaurant();
   const timeRemaining = QRService.getTimeUntilMidnight();
 
   useEffect(() => {
@@ -35,6 +36,7 @@ export const AdminDailyQR: React.FC = () => {
       setTables([...dbAdapter.getTables()]);
       setQrTokens([...dbAdapter.getQRTokens()]);
       setRepeatScans([...dbAdapter.getRepeatScanRequests()]);
+      setRestaurant({ ...dbAdapter.getRestaurant() });
     };
     update();
     return dbAdapter.subscribe(update);
@@ -46,11 +48,12 @@ export const AdminDailyQR: React.FC = () => {
 
   const handleForceRegenerateDailyQRs = () => {
     setIsGenerating(true);
+    setStatusMessage(null);
     dbAdapter.ensureTodayQRs();
     setTimeout(() => {
       setIsGenerating(false);
-      alert('Today’s daily cryptographic QR tokens validated and generated for all active tables.');
-    }, 600);
+      setStatusMessage('Today’s daily cryptographic QR tokens validated and synced for all active tables.');
+    }, 350);
   };
 
   const handleConfirmRevoke = () => {
@@ -58,6 +61,7 @@ export const AdminDailyQR: React.FC = () => {
     dbAdapter.revokeQRToken(revokingToken.id, revokeReason);
     setRevokingToken(null);
     setRevokeReason('');
+    setStatusMessage('QR token revoked across all terminals.');
   };
 
   const activeTokens = qrTokens.filter(t => !t.is_revoked);
@@ -90,6 +94,18 @@ export const AdminDailyQR: React.FC = () => {
             </Button>
           </div>
         </div>
+
+        {statusMessage && (
+          <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-center justify-between no-print">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              <span>{statusMessage}</span>
+            </div>
+            <button onClick={() => setStatusMessage(null)} className="underline font-bold">
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Daily Schedule Banner */}
         <div className="bg-gradient-to-r from-slate-900 to-[#111827] text-white p-5 rounded-2xl border border-slate-800 shadow-md flex flex-col sm:flex-row items-center justify-between gap-4 no-print">

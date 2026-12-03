@@ -6,7 +6,6 @@ import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { formatCurrency } from '../../utils/currency';
 import { WaiterCall } from '../../types';
-import { WaiterCallRepository, mapFirestoreCallToWaiterCall } from '../../services/firebase/waiterCallRepository';
 import {
   Home,
   UtensilsCrossed,
@@ -35,12 +34,14 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   const { customer, isLoggedIn, logout } = useCustomerAuthStore();
   const restaurant = dbAdapter.getRestaurant();
 
-  // Detect and verify table QR token from URL on any customer page
+  // Detect and verify table QR token + restaurantId + tableId from URL on any customer page
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const token = params.get('token');
+    const restaurantId = params.get('restaurantId') || undefined;
+    const tableId = params.get('tableId') || undefined;
     if (token) {
-      verifyAndSetTokenAsync(token).catch(() => {});
+      verifyAndSetTokenAsync(token, { restaurantId, tableId }).catch(() => {});
     }
   }, [location.search, verifyAndSetTokenAsync]);
 
@@ -74,32 +75,10 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     checkActiveCall();
     const unsubLocal = dbAdapter.subscribe(checkActiveCall);
 
-    let unsubFirestore = () => {};
-    if (currentSession) {
-      const restaurantId = currentSession.restaurant_id || restaurant?.id || 'rest-001-main';
-      unsubFirestore = WaiterCallRepository.subscribeToCallForSession(
-        restaurantId,
-        currentSession.id,
-        (firestoreCall) => {
-          if (firestoreCall) {
-            const mapped = mapFirestoreCallToWaiterCall(firestoreCall);
-            dbAdapter.syncFirestoreWaiterCalls([mapped]);
-            setActiveCall(mapped);
-          } else {
-            setActiveCall(dbAdapter.getActiveWaiterCallForSession(currentSession.id));
-          }
-        },
-        (err) => {
-          console.warn('[CustomerLayout] Waiter call subscription notice:', err);
-        }
-      );
-    }
-
     return () => {
       unsubLocal();
-      unsubFirestore();
     };
-  }, [currentSession, restaurant?.id]);
+  }, [currentSession]);
 
   const itemCount = getItemCount();
   const cartTotal = getTotal();

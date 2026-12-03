@@ -41,8 +41,6 @@ import {
   Sliders,
   Shield,
 } from 'lucide-react';
-import { WaiterCallRepository, mapFirestoreCallToWaiterCall } from '../../services/firebase/waiterCallRepository';
-import { OrderRepository, mapFirestoreKitchenTicketToKitchenTicket } from '../../services/firebase/orderRepository';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
 import { isFirebaseConfigured } from '../../lib/firebase';
 
@@ -62,7 +60,7 @@ export const WaiterDashboard: React.FC = () => {
     (currentProfile?.id?.startsWith('adm') ?? false) ||
     (currentProfile?.id?.startsWith('p-adm') ?? false);
 
-  const currentWaiterId = currentProfile?.id || 'st-wtr-1';
+  const currentWaiterId = currentProfile?.staff_id || currentProfile?.id || 'st-wtr-1';
   const currentWaiterName = currentProfile?.full_name || (isAdminOrSupervisor ? 'Floor Supervisor' : 'Assigned Waiter');
 
   // Navigation & Filtering State - Supervisors default to ALL tables and ALL calls
@@ -104,67 +102,38 @@ export const WaiterDashboard: React.FC = () => {
   const isInitialTicketMountRef = useRef<boolean>(true);
 
   useEffect(() => {
-    // 1. Local adapter subscription
     const updateState = () => {
       setTables([...dbAdapter.getTables()]);
       setOrders([...dbAdapter.getOrders()]);
       setWaiterCalls([...dbAdapter.getWaiterCalls()]);
-      setReadyTickets(dbAdapter.getKitchenTickets().filter((t) => t.status === 'READY' || (t.status as any) === 'READY_FOR_HANDOVER'));
+      const readyList = dbAdapter
+        .getKitchenTickets()
+        .filter((t) => t.status === 'READY' || (t.status as any) === 'READY_FOR_HANDOVER');
+      setReadyTickets(readyList);
       setVoiceSettings(dbAdapter.getVoiceSettings());
+
+      if (isInitialTicketMountRef.current) {
+        readyList.forEach((t) => notifiedReadyTicketIdsRef.current.add(t.id));
+        isInitialTicketMountRef.current = false;
+      } else {
+        let hasNewReady = false;
+        readyList.forEach((t) => {
+          if (!notifiedReadyTicketIdsRef.current.has(t.id)) {
+            notifiedReadyTicketIdsRef.current.add(t.id);
+            hasNewReady = true;
+          }
+        });
+        if (hasNewReady && !isFirebaseConfigured()) {
+          audioService.playWaiterCallBell();
+          audioService.vibrate([250, 100, 250]);
+        }
+      }
     };
     updateState();
     const unsubLocal = dbAdapter.subscribe(updateState);
 
-    // 2. Real-time Firestore onSnapshot subscription across all connected devices
-    const restaurantId = currentProfile?.restaurant_id || dbAdapter.getRestaurant().id || 'rest-001-main';
-    const unsubFirestore = WaiterCallRepository.subscribeToWaiterCalls(
-      restaurantId,
-      isAdminOrSupervisor ? 'ALL' : currentWaiterId,
-      (firestoreCalls) => {
-        const mappedCalls = firestoreCalls.map(mapFirestoreCallToWaiterCall);
-        dbAdapter.syncFirestoreWaiterCalls(mappedCalls);
-        setWaiterCalls(dbAdapter.getWaiterCalls());
-      },
-      (err) => {
-        console.warn('[WaiterDashboard] Firestore realtime sync notice:', err);
-      }
-    );
-
-    // 3. Real-time Firestore kitchen tickets subscription for ready dishes
-    const unsubTickets = OrderRepository.subscribeToKitchenTickets(
-      restaurantId,
-      undefined,
-      (firestoreTickets) => {
-        if (!firestoreTickets) return;
-        const mapped = firestoreTickets.map(mapFirestoreKitchenTicketToKitchenTicket);
-        dbAdapter.syncFirestoreKitchenTickets(mapped);
-
-        const readyList = mapped.filter((t) => t.status === 'READY' || (t.status as any) === 'READY_FOR_HANDOVER');
-        setReadyTickets(readyList);
-
-        if (isInitialTicketMountRef.current) {
-          readyList.forEach((t) => notifiedReadyTicketIdsRef.current.add(t.id));
-          isInitialTicketMountRef.current = false;
-        } else {
-          let hasNewReady = false;
-          readyList.forEach((t) => {
-            if (!notifiedReadyTicketIdsRef.current.has(t.id)) {
-              notifiedReadyTicketIdsRef.current.add(t.id);
-              hasNewReady = true;
-            }
-          });
-          if (hasNewReady && !isFirebaseConfigured()) {
-            audioService.playWaiterCallBell();
-            audioService.vibrate([250, 100, 250]);
-          }
-        }
-      }
-    );
-
     return () => {
       unsubLocal();
-      unsubFirestore();
-      unsubTickets();
     };
   }, [currentProfile?.restaurant_id, isAdminOrSupervisor, currentWaiterId]);
 

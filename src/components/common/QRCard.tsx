@@ -24,10 +24,11 @@ export const QRCard: React.FC<QRCardProps> = ({
 
   useEffect(() => {
     if (token) {
-      const orderUrl = `${window.location.origin}/order?token=${token.token_hash}`;
+      const restId = table.restaurant_id || 'rest-001-main';
+      const orderUrl = `${window.location.origin}/order?restaurantId=${encodeURIComponent(restId)}&tableId=${encodeURIComponent(table.id)}&token=${encodeURIComponent(token.token_hash)}`;
       QRService.generateQRCodeDataUrl(orderUrl).then(setQrDataUrl);
     }
-  }, [token]);
+  }, [token, table.id, table.restaurant_id]);
 
   const handleDownload = () => {
     if (!qrDataUrl) return;

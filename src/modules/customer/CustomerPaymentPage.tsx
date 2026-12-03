@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { QRService } from '../../services/qrService';
+import { isFirebaseConfigured } from '../../lib/firebase';
+import { OrderRepository } from '../../services/firebase/orderRepository';
+import { BillingRepository } from '../../services/firebase/billingRepository';
 import { Order, Payment, Invoice, PaymentSettings, PaymentVerificationRequest } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { Button } from '../../components/ui/Button';
@@ -40,16 +43,16 @@ export const CustomerPaymentPage: React.FC = () => {
   const [dynamicQrUrl, setDynamicQrUrl] = useState<string>('');
   const [stampWon, setStampWon] = useState(false);
 
-  const restaurant = dbAdapter.getRestaurant();
+  const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
 
   useEffect(() => {
     const updateData = () => {
+      setRestaurant(dbAdapter.getRestaurant());
+      setPaymentSettings(dbAdapter.getPaymentSettings());
       const ord = dbAdapter.getOrders().find(o => o.id === id);
       if (ord) {
         setOrder({ ...ord });
-        setPaymentSettings(dbAdapter.getPaymentSettings());
 
-        // Check for existing payment
         const existingPay = dbAdapter.getPayments().find(
           p => p.table_session_id === ord.table_session_id || p.order_id === ord.id
         );
@@ -58,14 +61,12 @@ export const CustomerPaymentPage: React.FC = () => {
           const inv = dbAdapter.getInvoices().find(i => i.payment_id === existingPay.id || i.table_session_id === ord.table_session_id);
           if (inv) {
             setInvoice({ ...inv });
-            // Check if loyalty stamp was earned
             if (ord.total_amount >= dbAdapter.getSettings().loyalty_min_order_amount) {
               setStampWon(true);
             }
           }
         }
 
-        // Check for existing verification request
         const req = dbAdapter.getPaymentVerificationRequests().find(
           r => r.order_id === ord.id || (existingPay && r.payment_id === existingPay.id)
         );
@@ -76,7 +77,66 @@ export const CustomerPaymentPage: React.FC = () => {
     };
 
     updateData();
-    return dbAdapter.subscribe(updateData);
+    const unsubLocal = dbAdapter.subscribe(updateData);
+
+    let unsubOrder = () => {};
+    let unsubSessionSync = false;
+    if (isFirebaseConfigured() && id) {
+      unsubOrder = OrderRepository.subscribeToOrderById(id, (fo) => {
+        if (!fo) return;
+        const tableRef = dbAdapter.getTables().find((t) => t.id === fo.tableId || t.table_number === fo.tableNumber);
+        const mappedOrder: Order = {
+          id: fo.orderId,
+          restaurant_id: fo.restaurantId,
+          order_number: fo.orderNumber || fo.orderId,
+          table_id: fo.tableId,
+          table: tableRef || ({ table_number: fo.tableNumber } as any),
+          table_session_id: fo.tableSessionId,
+          customer_name: fo.customerName || undefined,
+          customer_phone: fo.customerPhone || undefined,
+          subtotal_amount: fo.subtotalAmount ?? 0,
+          cgst_amount: fo.cgstAmount ?? 0,
+          sgst_amount: fo.sgstAmount ?? 0,
+          service_charge_amount: 0,
+          discount_amount: fo.discountAmount ?? 0,
+          total_amount: fo.totalAmount ?? 0,
+          status: ((fo.status as string) === 'READY_FOR_HANDOVER' ? 'READY' : fo.status) as any,
+          payment_status: fo.paymentStatus || 'UNPAID',
+          special_notes: fo.specialNotes || undefined,
+          items: (fo.items || []).map((it) => ({
+            id: it.orderItemId,
+            order_id: fo.orderId,
+            menu_item_id: it.menuItemId,
+            variant_id: it.variantId || undefined,
+            item_name: it.itemName,
+            unit_price: it.unitPrice,
+            quantity: it.quantity,
+            total_price: it.totalPrice,
+            special_instructions: it.specialInstructions,
+            status: 'NEW' as const,
+            kitchen_station_id: it.kitchenStationId || 'stn-1',
+            addons: (it.addons || []).map((a) => ({ addon_name: a.name, unit_price: a.price })),
+          })),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        setOrder(mappedOrder);
+
+        if (!unsubSessionSync && fo.restaurantId && fo.tableSessionId) {
+          unsubSessionSync = true;
+          dbAdapter.startFirestoreSyncForContext({
+            role: 'customer',
+            restaurantId: fo.restaurantId,
+            tableSessionId: fo.tableSessionId,
+          });
+        }
+      });
+    }
+
+    return () => {
+      unsubLocal();
+      unsubOrder();
+    };
   }, [id]);
 
   // Generate dynamic UPI URI and QR code
@@ -119,7 +179,7 @@ export const CustomerPaymentPage: React.FC = () => {
   };
 
   // Submit UPI Payment for Counter Verification (Manual QR Workflow)
-  const handleSubmitUpiVerification = (e: React.FormEvent) => {
+  const handleSubmitUpiVerification = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
@@ -131,7 +191,6 @@ export const CustomerPaymentPage: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      // Find logged in customer ID if present
       let customerId: string | undefined;
       if (typeof window !== 'undefined') {
         const storedCustomer = localStorage.getItem('resto_customer_auth');
@@ -145,7 +204,7 @@ export const CustomerPaymentPage: React.FC = () => {
         }
       }
 
-      const result = dbAdapter.submitUpiPaymentVerification({
+      const result = await dbAdapter.submitUpiPaymentVerificationAsync({
         tableSessionId: order.table_session_id,
         transactionReference: cleanRef,
         submittedAmount: order.total_amount,
@@ -154,19 +213,19 @@ export const CustomerPaymentPage: React.FC = () => {
 
       setVerificationReq(result.request);
       setPayment(result.payment);
-      setIsSubmitting(false);
     } catch (err: unknown) {
       setErrorMessage((err as Error).message || 'Failed to submit payment verification request.');
+    } finally {
       setIsSubmitting(false);
     }
   };
 
   // Handle Pay at Cash Counter
-  const handlePayAtCounter = () => {
+  const handlePayAtCounter = async () => {
     setIsSubmitting(true);
     setErrorMessage(null);
     try {
-      const pay = dbAdapter.initiateCustomerPayment({
+      const pay = await dbAdapter.initiateCustomerPaymentAsync({
         tableSessionId: order.table_session_id,
         method: 'CASH',
         customerName: order.customer_name,
@@ -174,7 +233,7 @@ export const CustomerPaymentPage: React.FC = () => {
       });
       setPayment(pay);
     } catch (err: unknown) {
-      setErrorMessage((err as Error).message);
+      setErrorMessage((err as Error).message || 'Unable to initiate cash settlement.');
     } finally {
       setIsSubmitting(false);
     }
@@ -393,11 +452,11 @@ export const CustomerPaymentPage: React.FC = () => {
                 <span>{formatCurrency(order.subtotal_amount)}</span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>CGST (2.5%):</span>
+                <span>CGST ({dbAdapter.getSettings().cgst_rate}%):</span>
                 <span>{formatCurrency(order.cgst_amount)}</span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>SGST (2.5%):</span>
+                <span>SGST ({dbAdapter.getSettings().sgst_rate}%):</span>
                 <span>{formatCurrency(order.sgst_amount)}</span>
               </div>
               <div className="flex justify-between text-lg font-extrabold text-slate-900 pt-2 border-t border-slate-200">

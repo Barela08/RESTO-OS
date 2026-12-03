@@ -24,7 +24,7 @@ import {
 
 export const CustomerBagPage: React.FC = () => {
   const navigate = useNavigate();
-  const { table, currentSession, isVerified } = useSessionStore();
+  const { table, currentSession } = useSessionStore();
   const {
     items: cartItems,
     updateQuantity,
@@ -35,13 +35,19 @@ export const CustomerBagPage: React.FC = () => {
     getSGST,
     getTotal,
     getItemCount,
+    getOrCreateCheckoutIdempotencyKey,
     specialInstructions,
     setSpecialInstructions,
   } = useCartStore();
-  const { customer, isLoggedIn, lookupAndRecognize } = useCustomerAuthStore();
+  const { customer, lookupAndRecognize } = useCustomerAuthStore();
 
-  const restaurant = dbAdapter.getRestaurant();
-  const settings = dbAdapter.getSettings();
+  const [settings, setSettings] = useState(() => dbAdapter.getSettings());
+
+  React.useEffect(() => {
+    const syncSettings = () => setSettings(dbAdapter.getSettings());
+    syncSettings();
+    return dbAdapter.subscribe(syncSettings);
+  }, []);
 
   const [customerName, setCustomerName] = useState(customer?.full_name || currentSession?.customer_name || '');
   const [customerPhone, setCustomerPhone] = useState(customer?.phone || currentSession?.customer_phone || '');
@@ -69,9 +75,11 @@ export const CustomerBagPage: React.FC = () => {
   };
 
   const subtotal = getSubtotal();
-  const cgst = getCGST();
-  const sgst = getSGST();
-  const rawTotal = getTotal();
+  const cgstRate = settings.cgst_rate ?? 2.5;
+  const sgstRate = settings.sgst_rate ?? 2.5;
+  const cgst = getCGST(cgstRate);
+  const sgst = getSGST(sgstRate);
+  const rawTotal = getTotal(cgstRate, sgstRate);
   const finalTotal = Math.max(0, rawTotal - appliedDiscount);
   const itemCount = getItemCount();
 
@@ -104,7 +112,7 @@ export const CustomerBagPage: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      const idempotencyKey = `idem-${currentSession.id}-${Date.now()}`;
+      const idempotencyKey = getOrCreateCheckoutIdempotencyKey(currentSession.id);
       const order = await dbAdapter.placeOrderAsync({
         tableSessionId: currentSession.id,
         items: cartItems.map((i) => ({
@@ -118,6 +126,7 @@ export const CustomerBagPage: React.FC = () => {
         customerPhone: customerPhone.trim() || customer?.phone || undefined,
         specialNotes: specialInstructions.trim() || undefined,
         idempotencyKey,
+        discountAmount: appliedDiscount,
       });
 
       clearCart();
@@ -350,11 +359,11 @@ export const CustomerBagPage: React.FC = () => {
                 <span className="font-bold text-slate-900">{formatCurrency(subtotal)}</span>
               </div>
               <div className="flex justify-between text-slate-500 text-[11px]">
-                <span>CGST (2.5%)</span>
+                <span>CGST ({cgstRate}%)</span>
                 <span>{formatCurrency(cgst)}</span>
               </div>
               <div className="flex justify-between text-slate-500 text-[11px]">
-                <span>SGST (2.5%)</span>
+                <span>SGST ({sgstRate}%)</span>
                 <span>{formatCurrency(sgst)}</span>
               </div>
 

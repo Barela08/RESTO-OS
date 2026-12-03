@@ -8,28 +8,28 @@ import { getDashboardForRole } from '../../app/guards/RoleBasedGuard';
 export const AdminLoginPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login } = useAuthStore();
+  const { loginAsync } = useAuthStore();
 
-  const [loginId, setLoginId] = useState('admin@resto.os');
-  const [password, setPassword] = useState('Admin@2026!');
+  const [loginId, setLoginId] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
   const from = (location.state as { from?: { pathname: string } })?.from?.pathname;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    if (!loginId || !password) {
+    if (!loginId.trim() || !password) {
       setError('Please enter your login identifier and password.');
       return;
     }
 
     setIsLoading(true);
     try {
-      const res = login(loginId.trim(), password);
+      const res = await loginAsync(loginId.trim(), password);
       if (!res.success || !res.role) {
         setError(res.error || 'Invalid username or password.');
         setIsLoading(false);

@@ -13,6 +13,7 @@ import {
   runTransaction,
   query,
   where,
+  limit,
   onSnapshot,
   serverTimestamp,
   Unsubscribe,
@@ -116,7 +117,7 @@ export class WaiterCallRepository {
         recipientRoles:
           eventType === 'REQUEST_BILL'
             ? ['counter', 'waiter', 'admin', 'owner', 'customer']
-            : ['waiter', 'counter', 'admin', 'owner', 'customer'],
+            : ['waiter', 'admin', 'owner', 'customer'],
         tableSessionId: input.tableSessionId,
         callId,
         tableId: input.tableId,
@@ -322,7 +323,8 @@ export class WaiterCallRepository {
     const q = query(
       collection(db, 'waiterCalls'),
       where('restaurantId', '==', restaurantId),
-      where('tableSessionId', '==', tableSessionId)
+      where('tableSessionId', '==', tableSessionId),
+      limit(10)
     );
 
     return onSnapshot(

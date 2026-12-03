@@ -1,0 +1,333 @@
+{
+  "projectId": "resto-os-99a43",
+  "plan": "spark",
+  "architecture": "multi-tenant-restaurantId-scoped",
+  "entities": {
+    "restaurants": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "restaurantId": { "type": "string" },
+          "name": { "type": "string" },
+          "tagline": { "type": "string" },
+          "address": { "type": "string" },
+          "city": { "type": "string" },
+          "phone": { "type": "string" },
+          "email": { "type": "string" },
+          "gstin": { "type": "string" },
+          "fssaiLicense": { "type": "string" },
+          "currency": { "type": "string" },
+          "isActive": { "type": "boolean" },
+          "settings": { "type": "object" },
+          "paymentSettings": { "type": "object" },
+          "voiceSettings": { "type": "object" }
+        },
+        "required": ["name", "address", "city", "phone", "currency", "isActive"]
+      },
+      "description": "Restaurant profile, taxation, UPI merchant config, and voice escalation policy"
+    },
+    "users": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "userId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "email": { "type": "string" },
+          "username": { "type": "string" },
+          "fullName": { "type": "string" },
+          "role": { "type": "string", "enum": ["master_admin", "owner", "admin", "counter", "waiter", "kitchen", "customer"] },
+          "isActive": { "type": "boolean" }
+        },
+        "required": ["userId", "restaurantId", "email", "fullName", "role", "isActive"]
+      },
+      "description": "Authoritative Firebase Auth UID to role and restaurantId membership mapping"
+    },
+    "staff": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "staffId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "userId": { "type": "string" },
+          "name": { "type": "string" },
+          "role": { "type": "string" },
+          "employeeCode": { "type": "string" },
+          "isOnDuty": { "type": "boolean" }
+        },
+        "required": ["staffId", "restaurantId", "userId", "name", "role", "employeeCode", "isOnDuty"]
+      },
+      "description": "Staff roster documents linked by userId and restaurantId"
+    },
+    "restaurantTables": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tableId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "tableNumber": { "type": "string" },
+          "seatingCapacity": { "type": "number" },
+          "floorArea": { "type": "string" },
+          "status": { "type": "string" },
+          "currentSessionId": { "type": "string" },
+          "isActive": { "type": "boolean" }
+        },
+        "required": ["tableId", "restaurantId", "tableNumber", "seatingCapacity", "status", "isActive"]
+      },
+      "description": "Physical dining floor tables and active table status"
+    },
+    "qrTokens": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tokenId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "tableId": { "type": "string" },
+          "tableNumber": { "type": "string" },
+          "tokenHash": { "type": "string" },
+          "validDate": { "type": "string" },
+          "isPermanent": { "type": "boolean" },
+          "isRevoked": { "type": "boolean" }
+        },
+        "required": ["tokenId", "restaurantId", "tableId", "tableNumber", "tokenHash", "isRevoked"]
+      },
+      "description": "Permanent and daily cryptographic QR tokens validated on customer devices"
+    },
+    "tableSessions": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "sessionId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "tableId": { "type": "string" },
+          "tableNumber": { "type": "string" },
+          "status": { "type": "string", "enum": ["ACTIVE", "PAYMENT_PENDING", "COMPLETED", "CLOSED"] },
+          "totalAmount": { "type": "number" }
+        },
+        "required": ["sessionId", "restaurantId", "tableId", "tableNumber", "status", "totalAmount"]
+      },
+      "description": "Shared dining table sessions linking customer QR devices to orders, calls, and billing"
+    },
+    "menuCategories": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "categoryId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "name": { "type": "string" },
+          "slug": { "type": "string" },
+          "displayOrder": { "type": "number" },
+          "isActive": { "type": "boolean" }
+        },
+        "required": ["categoryId", "restaurantId", "name", "slug", "displayOrder", "isActive"]
+      },
+      "description": "Restaurant menu categories"
+    },
+    "menuItems": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "itemId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "categoryId": { "type": "string" },
+          "kitchenStationId": { "type": "string" },
+          "name": { "type": "string" },
+          "basePrice": { "type": "number" },
+          "isAvailable": { "type": "boolean" }
+        },
+        "required": ["itemId", "restaurantId", "categoryId", "name", "basePrice", "isAvailable"]
+      },
+      "description": "Restaurant dishes with variants, addons, and live stock availability"
+    },
+    "menuAddons": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "addonId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "name": { "type": "string" },
+          "price": { "type": "number" },
+          "isAvailable": { "type": "boolean" }
+        },
+        "required": ["addonId", "restaurantId", "name", "price", "isAvailable"]
+      },
+      "description": "Server-authoritative pricing for dish add-ons"
+    },
+    "orders": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "orderId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "tableSessionId": { "type": "string" },
+          "tableId": { "type": "string" },
+          "tableNumber": { "type": "string" },
+          "status": { "type": "string" },
+          "paymentStatus": { "type": "string" },
+          "totalAmount": { "type": "number" },
+          "idempotencyKey": { "type": "string" }
+        },
+        "required": ["orderId", "restaurantId", "tableSessionId", "tableId", "tableNumber", "status", "paymentStatus", "totalAmount"]
+      },
+      "description": "Customer and counter dining orders scoped by restaurantId and tableSessionId"
+    },
+    "orderItems": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "orderItemId": { "type": "string" },
+          "orderId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "tableSessionId": { "type": "string" },
+          "menuItemId": { "type": "string" },
+          "itemName": { "type": "string" },
+          "unitPrice": { "type": "number" },
+          "quantity": { "type": "number" },
+          "totalPrice": { "type": "number" }
+        },
+        "required": ["orderItemId", "orderId", "restaurantId", "menuItemId", "itemName", "unitPrice", "quantity", "totalPrice"]
+      },
+      "description": "Immutable order line items"
+    },
+    "kitchenTickets": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "ticketId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "orderId": { "type": "string" },
+          "stationId": { "type": "string" },
+          "tableNumber": { "type": "string" },
+          "status": { "type": "string" }
+        },
+        "required": ["ticketId", "restaurantId", "orderId", "stationId", "tableNumber", "status"]
+      },
+      "description": "Kitchen Display System tickets routed by stationId and transitioned across kitchen and waiter terminals"
+    },
+    "waiterCalls": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "callId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "tableId": { "type": "string" },
+          "tableNumber": { "type": "string" },
+          "tableSessionId": { "type": "string" },
+          "requestType": { "type": "string" },
+          "status": { "type": "string" }
+        },
+        "required": ["callId", "restaurantId", "tableId", "tableNumber", "tableSessionId", "requestType", "status"]
+      },
+      "description": "Table assistance and bill requests claimed atomically via Firestore transactions"
+    },
+    "payments": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "paymentId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "invoiceId": { "type": "string" },
+          "tableSessionId": { "type": "string" },
+          "amount": { "type": "number" },
+          "paymentMethod": { "type": "string" },
+          "status": { "type": "string" }
+        },
+        "required": ["paymentId", "restaurantId", "tableSessionId", "amount", "paymentMethod", "status"]
+      },
+      "description": "Customer payment initiations and Counter-settled immutable payment records"
+    },
+    "paymentVerificationRequests": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "paymentId": { "type": "string" },
+          "tableSessionId": { "type": "string" },
+          "tableId": { "type": "string" },
+          "tableNumber": { "type": "string" },
+          "transactionReference": { "type": "string" },
+          "submittedAmount": { "type": "number" },
+          "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] }
+        },
+        "required": ["requestId", "restaurantId", "paymentId", "tableSessionId", "tableId", "tableNumber", "transactionReference", "submittedAmount", "status"]
+      },
+      "description": "Customer UPI UTR submissions verified at Cash Counter"
+    },
+    "repeatScanRequests": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "tableId": { "type": "string" },
+          "tableNumber": { "type": "string" },
+          "existingSessionId": { "type": "string" },
+          "status": { "type": "string", "enum": ["PENDING", "APPROVED_CONTINUE", "APPROVED_NEW", "REJECTED"] }
+        },
+        "required": ["requestId", "restaurantId", "tableId", "tableNumber", "existingSessionId", "status"]
+      },
+      "description": "Repeat QR scan session arbitration queue handled by Cash Counter"
+    },
+    "invoices": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "invoiceId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "tableSessionId": { "type": "string" },
+          "tableId": { "type": "string" },
+          "tableNumber": { "type": "string" },
+          "subtotalAmount": { "type": "number" },
+          "netAmount": { "type": "number" },
+          "status": { "type": "string" }
+        },
+        "required": ["invoiceId", "restaurantId", "tableSessionId", "tableId", "tableNumber", "subtotalAmount", "netAmount", "status"]
+      },
+      "description": "GST tax invoices generated per dining session"
+    },
+    "notificationEvents": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "eventId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "eventType": { "type": "string" },
+          "recipientRole": { "type": "string" },
+          "recipientRoles": { "type": "array" },
+          "tableSessionId": { "type": "string" },
+          "deliveryStatus": { "type": "string" }
+        },
+        "required": ["eventId", "restaurantId", "eventType"]
+      },
+      "description": "Persistent cross-device alert and voice announcement events"
+    },
+    "orderStatusHistory": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "historyId": { "type": "string" },
+          "orderId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "previousStatus": { "type": "string" },
+          "newStatus": { "type": "string" }
+        },
+        "required": ["historyId", "orderId", "restaurantId", "previousStatus", "newStatus"]
+      },
+      "description": "Append-only order status transition log"
+    },
+    "auditLogs": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "logId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "eventType": { "type": "string" },
+          "userId": { "type": "string" },
+          "role": { "type": "string" }
+        },
+        "required": ["logId", "restaurantId", "eventType"]
+      },
+      "description": "Immutable administrative and authentication audit trail"
+    }
+  }
+}

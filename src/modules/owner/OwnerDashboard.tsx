@@ -22,28 +22,33 @@ export const OwnerDashboard: React.FC = () => {
   const [payments, setPayments] = useState(dbAdapter.getPayments());
   const [orders, setOrders] = useState(dbAdapter.getOrders());
   const [items, setItems] = useState(dbAdapter.getMenuItems());
+  const [settings, setSettings] = useState(dbAdapter.getSettings());
 
   useEffect(() => {
     const updateMetrics = () => {
       setPayments([...dbAdapter.getPayments()]);
       setOrders([...dbAdapter.getOrders()]);
       setItems([...dbAdapter.getMenuItems()]);
+      setSettings(dbAdapter.getSettings());
     };
     updateMetrics();
     return dbAdapter.subscribe(updateMetrics);
   }, []);
 
+  const totalTaxPct = Number(settings.cgst_rate || 0) + Number(settings.sgst_rate || 0);
+
   const { grossSales, totalTax, netProfit, aov } = useMemo(() => {
     const paidPayments = payments.filter((p) => p.payment_status === 'PAID');
     const gross = paidPayments.reduce((sum, p) => sum + p.amount, 0);
-    const tax = gross - gross / 1.05;
+    const taxMultiplier = 1 + totalTaxPct / 100;
+    const tax = taxMultiplier > 1 ? gross - gross / taxMultiplier : 0;
     const net = gross - tax;
     const expenses = net * 0.42; // standard F&B COGS + labor ratio
     const profit = net - expenses;
     const completed = orders.filter((o) => o.status === 'COMPLETED' || o.status === 'SERVED').length;
     const avg = completed > 0 ? gross / completed : gross > 0 && orders.length > 0 ? gross / orders.length : 0;
     return { grossSales: gross, totalTax: tax, netProfit: profit, aov: avg };
-  }, [payments, orders]);
+  }, [payments, orders, totalTaxPct]);
 
   // Authoritative hourly ordering data derived from live orders (single-pass O(N))
   const hourlyData = useMemo(() => {
@@ -114,7 +119,7 @@ export const OwnerDashboard: React.FC = () => {
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">GST Collected (5%)</span>
+            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">GST Collected ({totalTaxPct}%)</span>
             <p className="text-2xl font-extrabold text-slate-900 mt-1">{formatCurrency(totalTax)}</p>
             <span className="text-[11px] text-slate-500 mt-1 block">CGST + SGST breakdown</span>
           </div>
@@ -213,7 +218,7 @@ export const OwnerDashboard: React.FC = () => {
             <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-100 text-xs text-slate-600 space-y-1">
               <p className="font-bold text-slate-900">Owner Audit Statement:</p>
               <p className="text-[11px] leading-relaxed text-slate-500">
-                All metrics are derived directly from verified transactional records in Supabase PostgreSQL without artificial inflation.
+                All metrics are derived directly from verified Cloud Firestore transactional records without artificial inflation.
               </p>
             </div>
           </div>

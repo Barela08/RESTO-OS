@@ -51,6 +51,7 @@ export const CustomerLoyaltyPage: React.FC = () => {
   const [claimedReward, setClaimedReward] = useState<{ reward: LoyaltyReward; redemption: RewardRedemption } | null>(null);
   const [claimQrUrl, setClaimQrUrl] = useState<string>('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [loyaltyFeedback, setLoyaltyFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const { currentSession, table, setCustomerInfo } = useSessionStore();
   const settings = dbAdapter.getSettings();
@@ -218,7 +219,10 @@ export const CustomerLoyaltyPage: React.FC = () => {
       );
       setClaimQrUrl(qrData);
     } catch (err: unknown) {
-      alert((err as Error).message || 'Failed to claim reward.');
+      setLoyaltyFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Failed to claim reward.',
+      });
     }
   };
 
@@ -235,7 +239,10 @@ export const CustomerLoyaltyPage: React.FC = () => {
     if (!currentSession || !customer) return;
     const ok = dbAdapter.linkSessionToCustomer(currentSession.id, customer.id);
     if (ok) {
-      alert(`Table ${table?.table_number || ''} order successfully linked to your loyalty account!`);
+      setLoyaltyFeedback({
+        type: 'success',
+        message: `Table ${table?.table_number || ''} order successfully linked to your loyalty account!`,
+      });
     }
   };
 
@@ -267,6 +274,21 @@ export const CustomerLoyaltyPage: React.FC = () => {
           Collect 1 stamp per completed order. Reach {targetStamps} stamps to unlock your complimentary chef special!
         </p>
       </div>
+
+      {loyaltyFeedback && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+            loyaltyFeedback.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-700'
+              : 'bg-green-50 border-green-200 text-green-800'
+          }`}
+        >
+          <span>{loyaltyFeedback.message}</span>
+          <button onClick={() => setLoyaltyFeedback(null)} className="underline text-[11px] shrink-0">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* ============================================================== */}
       {/* GUEST AUTHENTICATION / OTP LOGIN (MODULE 3)                    */}

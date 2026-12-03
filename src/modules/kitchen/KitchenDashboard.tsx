@@ -1,34 +1,29 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { KitchenTicket, KitchenTicketStatus } from '../../types';
+import { useAuthStore } from '../../store/authStore';
+import { KitchenStation, KitchenTicket } from '../../types';
 import { formatTime } from '../../utils/date';
 import { StaffLayout } from '../../components/layout/StaffLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { audioService } from '../../services/audioService';
 import { isFirebaseConfigured } from '../../lib/firebase';
-import {
-  OrderRepository,
-  mapFirestoreKitchenTicketToKitchenTicket,
-} from '../../services/firebase/orderRepository';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
 import {
   ChefHat,
   Clock,
   CheckCircle2,
-  XCircle,
-  AlertTriangle,
   Flame,
-  ArrowRight,
   Filter,
 } from 'lucide-react';
 
 export const KitchenDashboard: React.FC = () => {
+  const { currentProfile } = useAuthStore();
   const [tickets, setTickets] = useState<KitchenTicket[]>([]);
+  const [stations, setStations] = useState<KitchenStation[]>(() => dbAdapter.getKitchenStations());
   const [selectedStationId, setSelectedStationId] = useState<string>('all');
-  const stations = dbAdapter.getKitchenStations();
   const restaurant = dbAdapter.getRestaurant();
-  const restaurantId = restaurant?.id || 'rest-001-main';
+  const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
 
   // Rejection modal state
   const [rejectingTicketId, setRejectingTicketId] = useState<string | null>(null);
@@ -39,48 +34,34 @@ export const KitchenDashboard: React.FC = () => {
   const isInitialMountRef = useRef<boolean>(true);
 
   useEffect(() => {
-    // 1. Local adapter subscription
-    const updateTickets = () => {
-      setTickets([...dbAdapter.getKitchenTickets()]);
-    };
-    updateTickets();
-    const unsubLocal = dbAdapter.subscribe(updateTickets);
+    const syncTicketsFromAdapter = () => {
+      const currentTickets = [...dbAdapter.getKitchenTickets()];
+      setTickets(currentTickets);
+      setStations([...dbAdapter.getKitchenStations()]);
 
-    // 2. Real-time Firestore onSnapshot subscription across all connected devices
-    const unsubFirestore = OrderRepository.subscribeToKitchenTickets(
-      restaurantId,
-      selectedStationId === 'all' ? undefined : selectedStationId,
-      (firestoreTickets) => {
-        if (!firestoreTickets) return;
-
-        // Check for new tickets to chime on kitchen terminal
-        const incomingNew = firestoreTickets.filter((t) => t.status === 'NEW');
-        if (isInitialMountRef.current) {
-          // On first load, seed notified IDs so initial render doesn't chime
-          incomingNew.forEach((t) => notifiedTicketIdsRef.current.add(t.ticketId));
-          isInitialMountRef.current = false;
-        } else {
-          let hasFreshNew = false;
-          incomingNew.forEach((t) => {
-            if (!notifiedTicketIdsRef.current.has(t.ticketId)) {
-              notifiedTicketIdsRef.current.add(t.ticketId);
-              hasFreshNew = true;
-            }
-          });
-          if (hasFreshNew && !isFirebaseConfigured()) {
-            audioService.playNewOrderChime();
+      const incomingNew = currentTickets.filter((t) => t.status === 'NEW');
+      if (isInitialMountRef.current) {
+        incomingNew.forEach((t) => notifiedTicketIdsRef.current.add(t.id));
+        isInitialMountRef.current = false;
+      } else {
+        let hasFreshNew = false;
+        incomingNew.forEach((t) => {
+          if (!notifiedTicketIdsRef.current.has(t.id)) {
+            notifiedTicketIdsRef.current.add(t.id);
+            hasFreshNew = true;
           }
+        });
+        if (hasFreshNew && !isFirebaseConfigured()) {
+          audioService.playNewOrderChime();
         }
-
-        const mapped = firestoreTickets.map(mapFirestoreKitchenTicketToKitchenTicket);
-        dbAdapter.syncFirestoreKitchenTickets(mapped);
-        setTickets([...dbAdapter.getKitchenTickets()]);
       }
-    );
+    };
+
+    syncTicketsFromAdapter();
+    const unsubLocal = dbAdapter.subscribe(syncTicketsFromAdapter);
 
     return () => {
       unsubLocal();
-      unsubFirestore();
     };
   }, [restaurantId, selectedStationId]);
 

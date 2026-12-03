@@ -92,6 +92,7 @@ export const CustomerProfilePage: React.FC = () => {
   const [ambienceRating, setAmbienceRating] = useState(5);
   const [feedbackComments, setFeedbackComments] = useState('');
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Load customer orders and payments
   const allOrders = dbAdapter.getOrders();
@@ -229,7 +230,10 @@ export const CustomerProfilePage: React.FC = () => {
       }
       refreshLoyaltyData();
     } catch (err: unknown) {
-      alert((err as Error).message || 'Failed to claim reward');
+      setProfileFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Failed to claim reward.',
+      });
     }
   };
 
@@ -925,6 +929,21 @@ export const CustomerProfilePage: React.FC = () => {
                 Help & Table Support
               </h3>
 
+              {profileFeedback && (
+                <div
+                  className={`p-3 rounded-2xl border text-xs font-semibold flex items-center justify-between ${
+                    profileFeedback.type === 'error'
+                      ? 'bg-red-50 border-red-200 text-red-700'
+                      : 'bg-green-50 border-green-200 text-green-800'
+                  }`}
+                >
+                  <span>{profileFeedback.message}</span>
+                  <button onClick={() => setProfileFeedback(null)} className="underline text-[11px] ml-3">
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
                 <div className="p-4 rounded-2xl bg-orange-50/70 border border-orange-200">
                   <PhoneCall className="w-6 h-6 text-brand-orange mb-2" />
@@ -935,15 +954,22 @@ export const CustomerProfilePage: React.FC = () => {
                   <Button
                     variant="orange"
                     size="sm"
-                    onClick={() => {
-                      if (currentSession) {
-                        dbAdapter.createServiceRequest({
+                    onClick={async () => {
+                      if (!currentSession) {
+                        setProfileFeedback({ type: 'error', message: 'Please connect to a dining table first.' });
+                        return;
+                      }
+                      try {
+                        await dbAdapter.createServiceRequestAsync({
                           tableSessionId: currentSession.id,
                           requestType: 'CALL_WAITER',
                         });
-                        alert('Waiter has been alerted for your table!');
-                      } else {
-                        alert('Please connect to a dining table first.');
+                        setProfileFeedback({ type: 'success', message: 'Waiter has been alerted for your table!' });
+                      } catch (err: unknown) {
+                        setProfileFeedback({
+                          type: 'error',
+                          message: (err as Error).message || 'Unable to alert waiter right now.',
+                        });
                       }
                     }}
                   >
@@ -960,14 +986,22 @@ export const CustomerProfilePage: React.FC = () => {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      if (currentSession) {
-                        dbAdapter.createBillRequest({
+                    onClick={async () => {
+                      if (!currentSession) {
+                        setProfileFeedback({ type: 'error', message: 'Please connect to a dining table first.' });
+                        return;
+                      }
+                      try {
+                        await dbAdapter.createServiceRequestAsync({
                           tableSessionId: currentSession.id,
+                          requestType: 'REQUEST_BILL',
                         });
-                        alert('Bill request sent to front counter!');
-                      } else {
-                        alert('Please connect to a dining table first.');
+                        setProfileFeedback({ type: 'success', message: 'Bill request sent to front counter!' });
+                      } catch (err: unknown) {
+                        setProfileFeedback({
+                          type: 'error',
+                          message: (err as Error).message || 'Unable to request bill right now.',
+                        });
                       }
                     }}
                   >

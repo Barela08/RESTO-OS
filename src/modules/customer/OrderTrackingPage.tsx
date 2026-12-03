@@ -232,7 +232,9 @@ export const OrderTrackingPage: React.FC = () => {
             <span>{formatCurrency(order.subtotal_amount)}</span>
           </div>
           <div className="flex justify-between text-slate-600">
-            <span>GST (5%):</span>
+            <span>
+              GST ({order.subtotal_amount > 0 ? Math.round(((order.cgst_amount + order.sgst_amount) / order.subtotal_amount) * 1000) / 10 : dbAdapter.getSettings().cgst_rate + dbAdapter.getSettings().sgst_rate}%):
+            </span>
             <span>{formatCurrency(order.cgst_amount + order.sgst_amount)}</span>
           </div>
           <div className="flex justify-between font-extrabold text-slate-900 text-sm pt-2 border-t border-slate-100">

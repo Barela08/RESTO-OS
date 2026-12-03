@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { audioService } from '../../services/audioService';
-import { OrderRepository } from '../../services/firebase/orderRepository';
 import { useAuthStore } from '../../store/authStore';
 import { isFirebaseConfigured } from '../../lib/firebase';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
@@ -96,7 +95,7 @@ export const CashCounterDashboard: React.FC = () => {
   const [counterFeedback, setCounterFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const { currentProfile } = useAuthStore();
-  const activeCounterId = currentProfile?.id || 'st-ctr-1';
+  const activeCounterId = currentProfile?.staff_id || currentProfile?.id || 'st-ctr-1';
   const restaurant = dbAdapter.getRestaurant();
   const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
 
@@ -105,26 +104,22 @@ export const CashCounterDashboard: React.FC = () => {
 
   useEffect(() => {
     const updateData = () => {
+      const currentOrders = [...dbAdapter.getOrders()];
       setPayments([...dbAdapter.getPayments()]);
-      setOrders([...dbAdapter.getOrders()]);
+      setOrders(currentOrders);
       setInvoices([...dbAdapter.getInvoices()]);
       setTables([...dbAdapter.getTables()]);
       setRepeatScanRequests([...dbAdapter.getRepeatScanRequests()]);
       setVerificationRequests([...dbAdapter.getPaymentVerificationRequests()]);
-    };
-    updateData();
-    const unsubLocal = dbAdapter.subscribe(updateData);
 
-    const unsubFirestore = OrderRepository.subscribeToOrders(restaurantId, (firestoreOrders) => {
-      if (!firestoreOrders) return;
       if (isInitialCounterMountRef.current) {
-        firestoreOrders.forEach((o) => notifiedCounterOrderIdsRef.current.add(o.orderId));
+        currentOrders.forEach((o) => notifiedCounterOrderIdsRef.current.add(o.id));
         isInitialCounterMountRef.current = false;
       } else {
         let hasNewOrder = false;
-        firestoreOrders.forEach((o) => {
-          if (!notifiedCounterOrderIdsRef.current.has(o.orderId)) {
-            notifiedCounterOrderIdsRef.current.add(o.orderId);
+        currentOrders.forEach((o) => {
+          if (!notifiedCounterOrderIdsRef.current.has(o.id)) {
+            notifiedCounterOrderIdsRef.current.add(o.id);
             hasNewOrder = true;
           }
         });
@@ -132,11 +127,12 @@ export const CashCounterDashboard: React.FC = () => {
           audioService.playCounterChime();
         }
       }
-    });
+    };
+    updateData();
+    const unsubLocal = dbAdapter.subscribe(updateData);
 
     return () => {
       unsubLocal();
-      unsubFirestore();
     };
   }, [restaurantId]);
 
@@ -269,17 +265,24 @@ export const CashCounterDashboard: React.FC = () => {
     });
   }, [orders, orderRegisterFilter, orderRegisterSearch]);
 
-  const handleCollectCashForOrder = (order: Order) => {
-    let pay = payments.find((p) => p.order_id === order.id || p.table_session_id === order.table_session_id);
-    if (!pay) {
-      pay = dbAdapter.initiateCustomerPayment({
-        tableSessionId: order.table_session_id,
-        method: 'CASH',
+  const handleCollectCashForOrder = async (order: Order) => {
+    try {
+      let pay = payments.find((p) => p.order_id === order.id || p.table_session_id === order.table_session_id);
+      if (!pay) {
+        pay = await dbAdapter.initiateCustomerPaymentAsync({
+          tableSessionId: order.table_session_id,
+          method: 'CASH',
+        });
+      }
+      setSelectedOrderForDetail(null);
+      if (pay) {
+        handleOpenCashModal(pay);
+      }
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Unable to initiate cash collection.',
       });
-    }
-    setSelectedOrderForDetail(null);
-    if (pay) {
-      handleOpenCashModal(pay);
     }
   };
 
@@ -293,32 +296,39 @@ export const CashCounterDashboard: React.FC = () => {
     setConfirmedResult(null);
   };
 
-  const handleConfirmCashCollection = () => {
+  const handleConfirmCashCollection = async () => {
     if (!confirmingPayment) return;
     if (cashReceived < confirmingPayment.amount) {
       setCounterFeedback({ type: 'error', message: 'Received cash amount is less than the bill total.' });
       return;
     }
 
-    const result = dbAdapter.confirmPayment({
-      paymentId: confirmingPayment.id,
-      staffId: activeCounterId,
-      cashReceivedAmount: cashReceived,
-    });
+    try {
+      const result = await dbAdapter.confirmPaymentAsync({
+        paymentId: confirmingPayment.id,
+        staffId: activeCounterId,
+        cashReceivedAmount: cashReceived,
+      });
 
-    if (confirmingPayment.order_id) {
-      notificationEventService.acknowledgeEvent(`evt_NEW_ORDER_${confirmingPayment.order_id}`, activeCounterId).catch(() => {});
+      if (confirmingPayment.order_id) {
+        notificationEventService.acknowledgeEvent(`evt_NEW_ORDER_${confirmingPayment.order_id}`, activeCounterId).catch(() => {});
+      }
+      audioService.playCounterChime();
+      setConfirmedResult(result);
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Failed to confirm cash payment.',
+      });
     }
-    audioService.playCounterChime();
-    setConfirmedResult(result);
   };
 
   // ------------------------------------------------------------------
   // UPI QR Handlers (Module 2.4 & 2.5)
   // ------------------------------------------------------------------
-  const handleApproveUpi = (reqId: string) => {
+  const handleApproveUpi = async (reqId: string) => {
     try {
-      const result = dbAdapter.approveUpiPayment(reqId, activeCounterId);
+      const result = await dbAdapter.approveUpiPaymentAsync(reqId, activeCounterId);
       audioService.playCounterChime();
       setCounterFeedback({
         type: 'success',
@@ -332,10 +342,10 @@ export const CashCounterDashboard: React.FC = () => {
     }
   };
 
-  const handleRejectUpi = () => {
+  const handleRejectUpi = async () => {
     if (!rejectingUpiReq) return;
     try {
-      dbAdapter.rejectUpiPayment(rejectingUpiReq.id, activeCounterId, upiRejectionReason);
+      await dbAdapter.rejectUpiPaymentAsync(rejectingUpiReq.id, activeCounterId, upiRejectionReason);
       setRejectingUpiReq(null);
       setCounterFeedback({ type: 'success', message: 'UPI payment request has been rejected.' });
     } catch (err: unknown) {
@@ -374,11 +384,18 @@ export const CashCounterDashboard: React.FC = () => {
     }
   };
 
-  const handleRepeatScanDecision = (
+  const handleRepeatScanDecision = async (
     reqId: string,
     decision: 'APPROVED_CONTINUE' | 'APPROVED_NEW' | 'REJECTED'
   ) => {
-    dbAdapter.handleRepeatScanApproval(reqId, decision, activeCounterId);
+    try {
+      await dbAdapter.handleRepeatScanApprovalAsync(reqId, decision, activeCounterId);
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Failed to record repeat-scan decision.',
+      });
+    }
   };
 
   return (

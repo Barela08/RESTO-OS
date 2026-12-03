@@ -4,8 +4,7 @@ import { useSessionStore } from '../../store/sessionStore';
 import { useCartStore } from '../../store/cartStore';
 import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { MenuItem, MenuAddon, MenuVariant, WaiterCall } from '../../types';
-import { WaiterCallRepository, mapFirestoreCallToWaiterCall } from '../../services/firebase/waiterCallRepository';
+import { MenuItem, MenuAddon, MenuVariant, WaiterCall, MenuCategory } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -32,7 +31,7 @@ export const MenuPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const { isVerified, table, currentSession, verifyAndSetToken, isRepeatScanPending } = useSessionStore();
+  const { table, currentSession } = useSessionStore();
   const {
     items: cartItems,
     addItem,
@@ -46,12 +45,15 @@ export const MenuPage: React.FC = () => {
     getItemCount,
     specialInstructions,
     setSpecialInstructions,
+    getOrCreateCheckoutIdempotencyKey,
   } = useCartStore();
-  const { customer, isLoggedIn } = useCustomerAuthStore();
+  const { customer } = useCustomerAuthStore();
 
-  const categories = dbAdapter.getCategories();
-  const allMenuItems = dbAdapter.getMenuItems();
-  const restaurant = dbAdapter.getRestaurant();
+  const [categories, setCategories] = useState<MenuCategory[]>(() => dbAdapter.getCategories());
+  const [allMenuItems, setAllMenuItems] = useState<MenuItem[]>(() => dbAdapter.getMenuItems());
+  const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
+  const [settings, setSettings] = useState(() => dbAdapter.getSettings());
+  const [pageError, setPageError] = useState<string | null>(null);
 
   // Search & Filter state
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
@@ -72,13 +74,17 @@ export const MenuPage: React.FC = () => {
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [isCallingWaiter, setIsCallingWaiter] = useState(false);
 
-  // Active waiter call state for current dining session
+  // Active waiter call state for current dining session (fed by session-scoped dbAdapter sync)
   const [activeWaiterCall, setActiveWaiterCall] = useState<WaiterCall | undefined>(() =>
     currentSession ? dbAdapter.getActiveWaiterCallForSession(currentSession.id) : undefined
   );
 
   useEffect(() => {
     const update = () => {
+      setCategories([...dbAdapter.getCategories()]);
+      setAllMenuItems([...dbAdapter.getMenuItems()]);
+      setRestaurant({ ...dbAdapter.getRestaurant() });
+      setSettings({ ...dbAdapter.getSettings() });
       if (currentSession) {
         setActiveWaiterCall(dbAdapter.getActiveWaiterCallForSession(currentSession.id));
       } else {
@@ -86,38 +92,13 @@ export const MenuPage: React.FC = () => {
       }
     };
     update();
-    const unsubLocal = dbAdapter.subscribe(update);
-
-    let unsubFirestore = () => {};
-    if (currentSession) {
-      const restaurantId = currentSession.restaurant_id || dbAdapter.getRestaurant().id || 'rest-001-main';
-      unsubFirestore = WaiterCallRepository.subscribeToCallForSession(
-        restaurantId,
-        currentSession.id,
-        (firestoreCall) => {
-          if (firestoreCall) {
-            const mapped = mapFirestoreCallToWaiterCall(firestoreCall);
-            dbAdapter.syncFirestoreWaiterCalls([mapped]);
-            setActiveWaiterCall(mapped);
-          } else {
-            setActiveWaiterCall(dbAdapter.getActiveWaiterCallForSession(currentSession.id));
-          }
-        },
-        (err) => {
-          console.warn('[MenuPage] Waiter call subscription notice:', err);
-        }
-      );
-    }
-
-    return () => {
-      unsubLocal();
-      unsubFirestore();
-    };
+    return dbAdapter.subscribe(update);
   }, [currentSession]);
 
   const handleCallWaiter = async () => {
+    setPageError(null);
     if (!currentSession) {
-      alert('Please select or scan a dining table first.');
+      setPageError('Please select or scan a dining table QR first.');
       return;
     }
     setIsCallingWaiter(true);
@@ -126,20 +107,12 @@ export const MenuPage: React.FC = () => {
         tableSessionId: currentSession.id,
         requestType: 'CALL_WAITER',
       });
-    } catch (err: any) {
-      console.error('[MenuPage] Failed to call waiter:', err);
+    } catch (err: unknown) {
+      setPageError((err as Error).message || 'Failed to call waiter. Please try again.');
     } finally {
       setIsCallingWaiter(false);
     }
   };
-
-  // Listen to QR Token in URL
-  useEffect(() => {
-    const token = searchParams.get('token');
-    if (token && !isVerified) {
-      verifyAndSetToken(token);
-    }
-  }, [searchParams, isVerified, verifyAndSetToken]);
 
   // Sync category param from URL
   useEffect(() => {
@@ -203,15 +176,16 @@ export const MenuPage: React.FC = () => {
   };
 
   const handlePlaceOrder = async () => {
+    setPageError(null);
     if (!currentSession) {
-      alert('Please select or scan a dining table first.');
+      setPageError('Please select or scan a dining table QR before placing an order.');
       return;
     }
     if (cartItems.length === 0) return;
 
     setIsSubmittingOrder(true);
     try {
-      const idempotencyKey = `idem-${currentSession.id}-${Date.now()}`;
+      const idempotencyKey = getOrCreateCheckoutIdempotencyKey(currentSession.id);
       const order = await dbAdapter.placeOrderAsync({
         tableSessionId: currentSession.id,
         items: cartItems.map((i) => ({
@@ -231,20 +205,33 @@ export const MenuPage: React.FC = () => {
       setSearchParams({});
       navigate(`/order/track/${order.id}`);
     } catch (err: unknown) {
-      alert((err as Error).message || 'Failed to place order');
+      setPageError((err as Error).message || 'Failed to place order. Please retry.');
     } finally {
       setIsSubmittingOrder(false);
     }
   };
 
   const subtotal = getSubtotal();
-  const cgst = getCGST();
-  const sgst = getSGST();
-  const total = getTotal();
+  const cgstRate = settings.cgst_rate ?? 2.5;
+  const sgstRate = settings.sgst_rate ?? 2.5;
+  const cgst = getCGST(cgstRate);
+  const sgst = getSGST(sgstRate);
+  const total = getTotal(cgstRate, sgstRate);
   const itemCount = getItemCount();
 
   return (
     <div className="space-y-6">
+      {pageError && (
+        <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>{pageError}</span>
+          </div>
+          <button onClick={() => setPageError(null)} className="text-[11px] font-bold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
       {/* Table Service & Call Waiter Status Bar */}
       {table && (
         <div className="bg-gradient-to-r from-orange-50 via-amber-50 to-orange-50 border border-orange-200/80 rounded-2xl p-3.5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -602,11 +589,11 @@ export const MenuPage: React.FC = () => {
                     <span className="font-semibold text-slate-900">{formatCurrency(subtotal)}</span>
                   </div>
                   <div className="flex justify-between text-slate-500 text-[11px]">
-                    <span>CGST ({restaurant.name ? '2.5%' : '2.5%'})</span>
+                    <span>CGST ({cgstRate}%)</span>
                     <span>{formatCurrency(cgst)}</span>
                   </div>
                   <div className="flex justify-between text-slate-500 text-[11px]">
-                    <span>SGST (2.5%)</span>
+                    <span>SGST ({sgstRate}%)</span>
                     <span>{formatCurrency(sgst)}</span>
                   </div>
                   <div className="flex justify-between text-slate-900 font-extrabold text-sm pt-2 border-t border-slate-200">
@@ -700,7 +687,7 @@ export const MenuPage: React.FC = () => {
                 <span className="font-semibold text-slate-900">{formatCurrency(subtotal)}</span>
               </div>
               <div className="flex justify-between text-slate-500 text-[11px]">
-                <span>Taxes (CGST 2.5% + SGST 2.5%)</span>
+                <span>Taxes (CGST {cgstRate}% + SGST {sgstRate}%)</span>
                 <span>{formatCurrency(cgst + sgst)}</span>
               </div>
               <div className="flex justify-between text-slate-900 font-extrabold text-sm pt-2 border-t border-slate-200">

@@ -26,6 +26,7 @@ export interface FirestoreRestaurant {
   address: string;
   city: string;
   state: string;
+  country?: string;
   postalCode: string;
   phone: string;
   email: string;
@@ -33,16 +34,43 @@ export interface FirestoreRestaurant {
   fssaiLicense?: string;
   currency: string;
   currencySymbol: string;
+  brandPrimaryColor?: string;
+  brandAccentColor?: string;
   timezone: string;
   settings: {
     cgstRate: number; // e.g. 0.025 (2.5%)
     sgstRate: number; // e.g. 0.025 (2.5%)
+    serviceChargeRate?: number;
+    enableLoyalty?: boolean;
+    loyaltyMinOrderAmount?: number;
+    loyaltyStampsForReward?: number;
+    loyaltyRewardName?: string;
     autoAcceptOrders: boolean;
     voiceEnabled: boolean;
     voiceLanguage: 'hi' | 'en';
     soundVolume: number;
     waiterEscalationTimeoutSeconds: number;
     backupWaiterId?: string;
+  };
+  paymentSettings?: {
+    upiId: string;
+    merchantName: string;
+    qrImageUrl?: string;
+    upiEnabled: boolean;
+    cashEnabled: boolean;
+    manualVerificationEnabled: boolean;
+    requireTransactionRef: boolean;
+    paymentInstructions?: string;
+    upiDisplayName?: string;
+  };
+  voiceSettings?: {
+    language: 'hi' | 'en';
+    voiceEnabled: boolean;
+    soundEnabled: boolean;
+    volume: number;
+    speechRate: number;
+    repeatCount: number;
+    enabledEvents?: Record<string, boolean>;
   };
   isActive: boolean;
   createdAt: Timestamp | FieldValue | string;
@@ -121,11 +149,12 @@ export interface FirestoreQRToken {
   tokenHash: string;
   isPermanent: boolean;
   validDate: string;
+  expiresAt?: Timestamp | FieldValue | string;
   isRevoked: boolean;
   revokedAt?: Timestamp | FieldValue | string;
   revokedReason?: string;
   qrImageUrl?: string;
-  createdAt: Timestamp | FieldValue | string;
+  createdAt?: Timestamp | FieldValue | string;
 }
 
 export interface FirestoreTableSession {
@@ -155,11 +184,14 @@ export interface FirestoreMenuCategory {
   categoryId: string;
   restaurantId: string;
   name: string;
+  description?: string;
   slug: string;
   icon?: string;
+  iconName?: string;
+  imageUrl?: string;
   displayOrder: number;
   isActive: boolean;
-  createdAt: Timestamp | FieldValue | string;
+  createdAt?: Timestamp | FieldValue | string;
 }
 
 export interface FirestoreMenuItem {
@@ -170,15 +202,18 @@ export interface FirestoreMenuItem {
   description: string;
   basePrice: number;
   isVeg: boolean;
-  isSpicy: boolean;
-  isBestSeller: boolean;
+  isSpicy?: boolean;
+  spicyLevel?: number;
+  isBestSeller?: boolean;
+  isPopular?: boolean;
+  isRecommended?: boolean;
   imageUrl?: string;
   kitchenStationId?: string;
-  variants?: { id: string; name: string; priceDelta: number }[];
+  variants?: { id: string; name: string; priceDelta: number; isDefault?: boolean }[];
   addonIds?: string[];
   isAvailable: boolean;
   prepTimeMinutes?: number;
-  createdAt: Timestamp | FieldValue | string;
+  createdAt?: Timestamp | FieldValue | string;
   updatedAt?: Timestamp | FieldValue | string;
 }
 
@@ -235,6 +270,7 @@ export interface FirestoreOrderItem {
   orderItemId: string;
   orderId: string;
   restaurantId: string;
+  tableSessionId?: string;
   menuItemId: string;
   itemName: string;
   variantId?: string | null;
@@ -263,6 +299,7 @@ export interface FirestoreKitchenStation {
   stationId: string;
   restaurantId: string;
   name: string;
+  description?: string;
   code: string;
   displayOrder: number;
   isActive: boolean;
@@ -412,6 +449,43 @@ export interface FirestoreRefund {
   createdAt: Timestamp | FieldValue | string;
 }
 
+export interface FirestorePaymentVerificationRequest {
+  requestId: string;
+  restaurantId: string;
+  paymentId: string;
+  tableSessionId: string;
+  tableId: string;
+  tableNumber: string;
+  orderId?: string | null;
+  orderNumber?: string | null;
+  customerId?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  transactionReference: string;
+  submittedAmount: number;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  verifiedBy?: string | null;
+  verifierName?: string | null;
+  rejectionReason?: string | null;
+  submittedAt: Timestamp | FieldValue | string;
+  verifiedAt?: Timestamp | FieldValue | string | null;
+}
+
+export interface FirestoreRepeatScanRequest {
+  requestId: string;
+  restaurantId: string;
+  tableId: string;
+  tableNumber: string;
+  existingSessionId: string;
+  customerIdentifier?: string;
+  status: 'PENDING' | 'APPROVED_CONTINUE' | 'APPROVED_NEW' | 'REJECTED';
+  handledByStaffId?: string | null;
+  decisionNotes?: string | null;
+  newScanTime: Timestamp | FieldValue | string;
+  handledAt?: Timestamp | FieldValue | string | null;
+  createdAt: Timestamp | FieldValue | string;
+}
+
 // --------------------------------------------------------------------
 // 7. Notifications & Security Audit
 // --------------------------------------------------------------------
@@ -432,6 +506,7 @@ export type PersistentNotificationEventType =
   | 'NEW_ORDER'
   | 'ORDER_PREPARING'
   | 'ORDER_READY'
+  | 'ORDER_SERVED'
   | 'CALL_WAITER'
   | 'REQUEST_BILL'
   | 'PAYMENT_RECEIVED'

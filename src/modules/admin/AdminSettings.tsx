@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { AdminLayout } from '../../components/layout/AdminLayout';
@@ -26,7 +26,13 @@ export const AdminSettings: React.FC = () => {
   const settings = dbAdapter.getSettings();
   const voice = dbAdapter.getVoiceSettings();
   const payment = dbAdapter.getPaymentSettings();
-  const staff = dbAdapter.getStaff();
+  const [staff, setStaff] = useState(() => dbAdapter.getStaff());
+
+  useEffect(() => {
+    return dbAdapter.subscribe(() => {
+      setStaff([...dbAdapter.getStaff()]);
+    });
+  }, []);
 
   const [activeTab, setActiveTab] = useState<'GENERAL' | 'VOICE' | 'PAYMENT'>('GENERAL');
 
@@ -88,9 +94,11 @@ export const AdminSettings: React.FC = () => {
 
   const [isSaved, setIsSaved] = useState(false);
   const [saveMessage, setSaveMessage] = useState('Settings Saved Successfully');
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const handleSaveGeneral = (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveError(null);
     dbAdapter.updateRestaurant({
       name,
       tagline,
@@ -111,6 +119,7 @@ export const AdminSettings: React.FC = () => {
 
   const handleSaveVoice = (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveError(null);
     dbAdapter.updateVoiceSettings({
       voice_enabled: voiceEnabled,
       sound_enabled: soundEnabled,
@@ -132,8 +141,9 @@ export const AdminSettings: React.FC = () => {
 
   const handleSavePayment = (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveError(null);
     if (upiEnabled && (!upiId.includes('@') || upiId.trim().length < 5)) {
-      alert('Please enter a valid Merchant UPI ID / VPA (e.g. restaurant@okaxis).');
+      setSaveError('Please enter a valid Merchant UPI ID / VPA (e.g. restaurant@okaxis).');
       return;
     }
     dbAdapter.updatePaymentSettings({
@@ -151,6 +161,7 @@ export const AdminSettings: React.FC = () => {
   };
 
   const triggerSaved = (msg: string) => {
+    setSaveError(null);
     setSaveMessage(msg);
     setIsSaved(true);
     setTimeout(() => setIsSaved(false), 2500);
@@ -160,9 +171,10 @@ export const AdminSettings: React.FC = () => {
     const file = e.target.files?.[0];
     if (file) {
       if (!file.type.startsWith('image/')) {
-        alert('Please select a valid image file (PNG/JPG).');
+        setSaveError('Please select a valid image file (PNG/JPG).');
         return;
       }
+      setSaveError(null);
       const reader = new FileReader();
       reader.onload = (uploadEvent) => {
         const result = uploadEvent.target?.result as string;
@@ -197,6 +209,18 @@ export const AdminSettings: React.FC = () => {
             </span>
           )}
         </div>
+
+        {saveError && (
+          <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-red-600" />
+              <span>{saveError}</span>
+            </div>
+            <button onClick={() => setSaveError(null)} className="underline font-bold">
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Tab Selection */}
         <div className="flex items-center gap-2 border-b border-slate-200 pb-1">

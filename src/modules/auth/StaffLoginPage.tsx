@@ -19,13 +19,14 @@ import { getDashboardForRole } from '../../app/guards/RoleBasedGuard';
 export const StaffLoginPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, loginAsync } = useAuthStore();
+  const { loginAsync, authError } = useAuthStore();
 
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const stateError = (location.state as { error?: string } | null)?.error || authError || null;
+  const [errorMessage, setErrorMessage] = useState<string | null>(stateError);
   const [lockedUntil, setLockedUntil] = useState<string | null>(null);
   const [showDemoAccounts, setShowDemoAccounts] = useState(false);
   const [forgotPasswordMsg, setForgotPasswordMsg] = useState(false);
