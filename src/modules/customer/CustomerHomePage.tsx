@@ -1,12 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useSessionStore } from '../../store/sessionStore';
 import { useCartStore } from '../../store/cartStore';
 import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { MenuItem, MenuVariant, MenuAddon, Order } from '../../types';
+import { MenuItem, MenuVariant, MenuAddon } from '../../types';
 import { formatCurrency } from '../../utils/currency';
-import { VegNonVegBadge, OrderStatusBadge } from '../../components/ui/Badge';
+import { VegNonVegBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import {
@@ -16,21 +16,18 @@ import {
   Plus,
   Minus,
   Check,
-  ArrowRight,
-  PhoneCall,
   Receipt,
   Award,
   ChevronRight,
   Star,
   MapPin,
   UtensilsCrossed,
-  ShieldCheck,
 } from 'lucide-react';
 
 export const CustomerHomePage: React.FC = () => {
   const navigate = useNavigate();
   const { table, currentSession, isVerified } = useSessionStore();
-  const { addItem, items: cartItems } = useCartStore();
+  const { addItem } = useCartStore();
   const { customer, isLoggedIn } = useCustomerAuthStore();
 
   const restaurant = dbAdapter.getRestaurant();
@@ -39,13 +36,17 @@ export const CustomerHomePage: React.FC = () => {
   const orders = dbAdapter.getOrders();
 
   // Find active order for this table/session if any
-  const activeOrder = currentSession
-    ? orders.find(
-        (o) =>
-          o.table_session_id === currentSession.id &&
-          !['COMPLETED', 'CANCELLED', 'REJECTED'].includes(o.status)
-      )
-    : null;
+  const activeOrder = useMemo(
+    () =>
+      currentSession
+        ? orders.find(
+            (o) =>
+              o.table_session_id === currentSession.id &&
+              !['COMPLETED', 'CANCELLED', 'REJECTED'].includes(o.status)
+          )
+        : null,
+    [currentSession, orders]
+  );
 
   // Customization modal state
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
@@ -54,9 +55,19 @@ export const CustomerHomePage: React.FC = () => {
   const [customInstructions, setCustomInstructions] = useState('');
   const [customQuantity, setCustomQuantity] = useState(1);
 
-  // Filter food subsets
-  const popularDishes = allMenuItems.filter((i) => i.is_popular && i.is_available);
-  const featuredDishes = allMenuItems.filter((i) => i.is_recommended && i.is_available);
+  // Filter food subsets & category counts
+  const { popularDishes, featuredDishes, categoryCounts } = useMemo(() => {
+    const popular: MenuItem[] = [];
+    const featured: MenuItem[] = [];
+    const counts = new Map<string, number>();
+    allMenuItems.forEach((i) => {
+      if (!i.is_available) return;
+      counts.set(i.category_id, (counts.get(i.category_id) || 0) + 1);
+      if (i.is_popular) popular.push(i);
+      if (i.is_recommended) featured.push(i);
+    });
+    return { popularDishes: popular, featuredDishes: featured, categoryCounts: counts };
+  }, [allMenuItems]);
 
   const handleOpenCustomize = (item: MenuItem) => {
     setCustomizingItem(item);
@@ -96,8 +107,10 @@ export const CustomerHomePage: React.FC = () => {
         {/* Hero Background Image */}
         <div className="absolute inset-0 z-0">
           <img
-            src="https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=1600&q=80"
+            src="https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=1200&q=75"
             alt={restaurant.name}
+            decoding="async"
+            fetchPriority="high"
             className="w-full h-full object-cover opacity-35"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-900/70 to-transparent" />
@@ -288,7 +301,7 @@ export const CustomerHomePage: React.FC = () => {
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
           {categories.map((cat) => {
-            const count = allMenuItems.filter((i) => i.category_id === cat.id && i.is_available).length;
+            const count = categoryCounts.get(cat.id) || 0;
             return (
               <Link
                 key={cat.id}
@@ -301,6 +314,7 @@ export const CustomerHomePage: React.FC = () => {
                     alt={cat.name}
                     className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
                     loading="lazy"
+                    decoding="async"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
                   <span className="absolute bottom-1.5 right-1.5 bg-black/60 backdrop-blur-sm text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md">
@@ -349,6 +363,7 @@ export const CustomerHomePage: React.FC = () => {
                   alt={item.name}
                   className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
                   loading="lazy"
+                  decoding="async"
                 />
                 <div className="absolute top-3 left-3 flex items-center gap-2">
                   <VegNonVegBadge isVeg={item.is_veg} />
@@ -419,6 +434,7 @@ export const CustomerHomePage: React.FC = () => {
                   alt={item.name}
                   className="w-full h-full object-cover hover:scale-105 transition-transform"
                   loading="lazy"
+                  decoding="async"
                 />
                 <div className="absolute top-2 left-2">
                   <VegNonVegBadge isVeg={item.is_veg} />

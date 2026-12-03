@@ -364,7 +364,9 @@ class DatabaseAdapter {
   private isRealtimeConnected: boolean = false;
   private lastSyncTimestamp: string = new Date().toISOString();
   private firestoreUnsubs: Unsubscribe[] = [];
+  private activeFirestoreRestaurantId: string | null = null;
   private orderItemsByOrderId: Map<string, OrderItem[]> = new Map();
+  private storageFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
   private isFirebaseMode(): boolean {
     return isFirebaseConfigured() && Boolean(db);
@@ -389,6 +391,15 @@ class DatabaseAdapter {
     this.ensureTodayQRs();
     this.ensurePermanentQRs();
     this.initFirestoreSync();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', () => {
+        if (this.storageFlushTimer !== null) {
+          clearTimeout(this.storageFlushTimer);
+          this.storageFlushTimer = null;
+          this.saveToStorage();
+        }
+      });
+    }
   }
 
   public cleanupFirestoreSync() {
@@ -400,10 +411,19 @@ class DatabaseAdapter {
       }
     });
     this.firestoreUnsubs = [];
+    this.activeFirestoreRestaurantId = null;
     this.isRealtimeConnected = false;
   }
 
-  public reinitializeFirestoreSync(restaurantId?: string) {
+  public reinitializeFirestoreSync(restaurantId?: string, force = false) {
+    const targetRestId = restaurantId || this.restaurant.id;
+    if (
+      !force &&
+      this.activeFirestoreRestaurantId === targetRestId &&
+      this.firestoreUnsubs.length > 0
+    ) {
+      return;
+    }
     this.cleanupFirestoreSync();
     this.initFirestoreSync(restaurantId);
   }
@@ -415,6 +435,7 @@ class DatabaseAdapter {
     if (restaurantIdOverride) {
       this.restaurant.id = restaurantIdOverride;
     }
+    this.activeFirestoreRestaurantId = restId;
 
     try {
       // 1. Subscribe to Firestore orderItems for full cross-device item hydration
@@ -463,6 +484,13 @@ class DatabaseAdapter {
       const unsubOrders = OrderRepository.subscribeToOrders(
         restId,
         (firestoreOrders) => {
+          const tableById = new Map<string, RestaurantTable>();
+          const tableByNumber = new Map<string, RestaurantTable>();
+          this.tables.forEach((t) => {
+            tableById.set(t.id, t);
+            tableByNumber.set(t.table_number, t);
+          });
+
           const mappedOrders: Order[] = firestoreOrders.map((fo) => {
             const embedded: OrderItem[] = (fo.items || []).map((it) => ({
               id: it.orderItemId,
@@ -480,9 +508,7 @@ class DatabaseAdapter {
             }));
             const collectionItems = this.orderItemsByOrderId.get(fo.orderId);
             const items = embedded.length > 0 ? embedded : collectionItems || [];
-            const tableRef = this.tables.find(
-              (t) => t.id === fo.tableId || t.table_number === fo.tableNumber
-            );
+            const tableRef = tableById.get(fo.tableId) || tableByNumber.get(fo.tableNumber);
 
             return {
               id: fo.orderId,
@@ -520,12 +546,13 @@ class DatabaseAdapter {
         restId,
         undefined,
         (firestoreTickets) => {
+          const stationMap = new Map(this.kitchenStations.map((s) => [s.id, s]));
           this.kitchenTickets = firestoreTickets.map((ft) => ({
             id: ft.ticketId,
             restaurant_id: ft.restaurantId,
             order_id: ft.orderId,
             station_id: ft.stationId,
-            station: this.kitchenStations.find((s) => s.id === ft.stationId),
+            station: stationMap.get(ft.stationId),
             ticket_number: ft.ticketNumber,
             status: ft.status,
             table_number: ft.tableNumber,
@@ -552,11 +579,16 @@ class DatabaseAdapter {
       const unsubTables = TableRepository.subscribeToTables(
         restId,
         (firestoreTables) => {
+          const tableById = new Map<string, RestaurantTable>();
+          const tableByNumber = new Map<string, RestaurantTable>();
+          this.tables.forEach((t) => {
+            tableById.set(t.id, t);
+            tableByNumber.set(t.table_number, t);
+          });
+
           let changed = false;
           firestoreTables.forEach((ft) => {
-            const localTable = this.tables.find(
-              (t) => t.id === ft.tableId || t.table_number === ft.tableNumber
-            );
+            const localTable = tableById.get(ft.tableId) || tableByNumber.get(ft.tableNumber);
             if (localTable) {
               if (
                 localTable.status !== ft.status ||
@@ -568,7 +600,7 @@ class DatabaseAdapter {
                 changed = true;
               }
             } else {
-              this.tables.push({
+              const created: RestaurantTable = {
                 id: ft.tableId,
                 restaurant_id: ft.restaurantId,
                 table_number: ft.tableNumber,
@@ -579,7 +611,10 @@ class DatabaseAdapter {
                 is_active: ft.isActive,
                 created_at: this.parseFirestoreTimestamp(ft.createdAt),
                 updated_at: this.parseFirestoreTimestamp(ft.updatedAt),
-              });
+              };
+              this.tables.push(created);
+              tableById.set(created.id, created);
+              tableByNumber.set(created.table_number, created);
               changed = true;
             }
           });
@@ -629,10 +664,15 @@ class DatabaseAdapter {
       const unsubInvoices = BillingRepository.subscribeToInvoices(
         restId,
         (firestoreInvoices) => {
+          const paidPaymentBySession = new Map<string, Payment>();
+          this.payments.forEach((p) => {
+            if (p.payment_status === 'PAID' && !paidPaymentBySession.has(p.table_session_id)) {
+              paidPaymentBySession.set(p.table_session_id, p);
+            }
+          });
+
           this.invoices = firestoreInvoices.map((fi) => {
-            const matchingPayment = this.payments.find(
-              (p) => p.table_session_id === fi.tableSessionId && p.payment_status === 'PAID'
-            );
+            const matchingPayment = paidPaymentBySession.get(fi.tableSessionId);
             return {
               id: fi.invoiceId,
               restaurant_id: fi.restaurantId,
@@ -839,8 +879,23 @@ class DatabaseAdapter {
     }
   }
 
+  private scheduleSaveToStorage() {
+    const isTestMode =
+      (typeof process !== 'undefined' && Boolean(process.env?.VITEST)) ||
+      (import.meta as any).env?.MODE === 'test';
+    if (isTestMode || typeof window === 'undefined') {
+      this.saveToStorage();
+      return;
+    }
+    if (this.storageFlushTimer !== null) return;
+    this.storageFlushTimer = setTimeout(() => {
+      this.storageFlushTimer = null;
+      this.saveToStorage();
+    }, 120);
+  }
+
   private notify(broadcast = true) {
-    this.saveToStorage();
+    this.scheduleSaveToStorage();
     this.lastSyncTimestamp = new Date().toISOString();
     if (!this.isFirebaseMode() && broadcast && this.syncChannel) {
       try {
@@ -1813,7 +1868,7 @@ class DatabaseAdapter {
     this.notify();
 
     // 1. Firebase Firestore Write Synchronization using shared callId
-    if (isFirebaseConfigured()) {
+    if (this.isFirebaseMode()) {
       WaiterCallRepository.requestWaiter({
         callId: call.id,
         restaurantId: this.restaurant.id,
@@ -2069,7 +2124,7 @@ class DatabaseAdapter {
 
     this.notify();
 
-    if (isFirebaseConfigured()) {
+    if (this.isFirebaseMode()) {
       WaiterCallRepository.claimWaiterCall(
         call.restaurant_id,
         call.id,
@@ -2115,7 +2170,7 @@ class DatabaseAdapter {
 
     this.notify();
 
-    if (isFirebaseConfigured()) {
+    if (this.isFirebaseMode()) {
       WaiterCallRepository.updateCallStatus(
         call.restaurant_id,
         call.id,
@@ -2159,7 +2214,7 @@ class DatabaseAdapter {
 
     this.notify();
 
-    if (isFirebaseConfigured()) {
+    if (this.isFirebaseMode()) {
       WaiterCallRepository.updateCallStatus(
         call.restaurant_id,
         call.id,
@@ -2203,7 +2258,7 @@ class DatabaseAdapter {
 
     this.notify();
 
-    if (isFirebaseConfigured()) {
+    if (this.isFirebaseMode()) {
       WaiterCallRepository.updateCallStatus(
         call.restaurant_id,
         call.id,
@@ -2232,7 +2287,7 @@ class DatabaseAdapter {
     call.updated_at = new Date().toISOString();
     this.notify();
 
-    if (isFirebaseConfigured()) {
+    if (this.isFirebaseMode()) {
       WaiterCallRepository.updateCallStatus(
         call.restaurant_id,
         call.id,

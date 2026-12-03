@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { audioService } from '../../services/audioService';
 import { OrderRepository } from '../../services/firebase/orderRepository';
@@ -91,6 +91,8 @@ export const CashCounterDashboard: React.FC = () => {
   const [selectedOrderForDetail, setSelectedOrderForDetail] = useState<Order | null>(null);
   const [orderRegisterFilter, setOrderRegisterFilter] = useState<'ALL' | 'NEW' | 'PREPARING' | 'READY' | 'UNPAID' | 'PAID'>('ALL');
   const [orderRegisterSearch, setOrderRegisterSearch] = useState<string>('');
+  const [registerLimit, setRegisterLimit] = useState<number>(30);
+  const [invoicesLimit, setInvoicesLimit] = useState<number>(10);
   const [counterFeedback, setCounterFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const { currentProfile } = useAuthStore();
@@ -143,51 +145,129 @@ export const CashCounterDashboard: React.FC = () => {
     setSelectedDetailTable((prev) => (prev && prev.id === tableId ? { ...prev, status } : prev));
   };
 
-  const tableSummaries = dbAdapter.getTableDailyCollectionSummary(collectionDate).filter((s) => {
-    if (!tableSearchQuery.trim()) return true;
-    return s.tableNumber.toLowerCase().includes(tableSearchQuery.toLowerCase());
-  });
+  const tableSummaries = useMemo(() => {
+    void orders;
+    void payments;
+    void invoices;
+    void tables;
+    return dbAdapter.getTableDailyCollectionSummary(collectionDate).filter((s) => {
+      if (!tableSearchQuery.trim()) return true;
+      return s.tableNumber.toLowerCase().includes(tableSearchQuery.toLowerCase());
+    });
+  }, [collectionDate, tableSearchQuery, orders, payments, invoices, tables]);
 
-  // Filter pending cash payments, UPI verifications, and paid transactions
-  const pendingCashPayments = payments.filter((p) => p.payment_method === 'CASH' && p.payment_status === 'PENDING');
-  const pendingUpiVerifications = verificationRequests.filter((r) => r.status === 'PENDING');
-  const paidPayments = payments.filter((p) => p.payment_status === 'PAID');
-  const pendingRepeatScans = repeatScanRequests.filter((r) => r.status === 'PENDING');
+  const tableByIdMap = useMemo(() => new Map(tables.map((t) => [t.id, t])), [tables]);
 
-  const totalCashCollected = paidPayments
-    .filter((p) => p.payment_method === 'CASH')
-    .reduce((sum, p) => sum + p.amount, 0);
+  const activeSessionByTableId = useMemo(() => {
+    void tables;
+    void orders;
+    const map = new Map<string, ReturnType<typeof dbAdapter.getSessions>[number]>();
+    dbAdapter.getSessions().forEach((s) => {
+      if (s.status === 'ACTIVE' && !map.has(s.table_id)) {
+        map.set(s.table_id, s);
+      }
+    });
+    return map;
+  }, [tables, orders]);
 
-  const totalOnlineCollected = paidPayments
-    .filter((p) => p.payment_method === 'UPI' || p.payment_method === 'RAZORPAY')
-    .reduce((sum, p) => sum + p.amount, 0);
+  const activeOrdersBySessionId = useMemo(() => {
+    const map = new Map<string, Order[]>();
+    orders.forEach((o) => {
+      if (o.status === 'CANCELLED' || o.status === 'REJECTED' || !o.table_session_id) return;
+      const list = map.get(o.table_session_id) || [];
+      list.push(o);
+      map.set(o.table_session_id, list);
+    });
+    return map;
+  }, [orders]);
 
-  const totalPendingAmount = pendingCashPayments.reduce((sum, p) => sum + p.amount, 0);
+  const {
+    pendingCashPayments,
+    totalCashCollected,
+    totalOnlineCollected,
+    totalPendingAmount,
+  } = useMemo(() => {
+    const pendingCash: Payment[] = [];
+    let cashTotal = 0;
+    let onlineTotal = 0;
+    let pendingTotal = 0;
 
-  // 5 Real-Time Status Counters for Cash Counter Live Order Register
-  const liveNewOrdersCount = orders.filter((o) => o.status === 'PLACED' || o.status === 'NEW').length;
-  const livePreparingOrdersCount = orders.filter((o) => o.status === 'ACCEPTED' || o.status === 'PREPARING').length;
-  const liveReadyOrdersCount = orders.filter((o) => o.status === 'READY' || o.status === 'READY_FOR_HANDOVER').length;
-  const livePendingBillsCount = orders.filter((o) => o.payment_status === 'UNPAID' || o.payment_status === 'PENDING').length;
-  const livePaidBillsCount = orders.filter((o) => o.payment_status === 'PAID').length;
+    payments.forEach((p) => {
+      if (p.payment_method === 'CASH' && p.payment_status === 'PENDING') {
+        pendingCash.push(p);
+        pendingTotal += p.amount;
+      } else if (p.payment_status === 'PAID') {
+        if (p.payment_method === 'CASH') cashTotal += p.amount;
+        else if (p.payment_method === 'UPI' || p.payment_method === 'RAZORPAY') onlineTotal += p.amount;
+      }
+    });
 
-  const filteredRegisterOrders = orders.filter((o) => {
-    if (orderRegisterFilter === 'NEW' && o.status !== 'PLACED' && o.status !== 'NEW') return false;
-    if (orderRegisterFilter === 'PREPARING' && o.status !== 'ACCEPTED' && o.status !== 'PREPARING') return false;
-    if (orderRegisterFilter === 'READY' && o.status !== 'READY' && o.status !== 'READY_FOR_HANDOVER') return false;
-    if (orderRegisterFilter === 'UNPAID' && o.payment_status !== 'UNPAID' && o.payment_status !== 'PENDING') return false;
-    if (orderRegisterFilter === 'PAID' && o.payment_status !== 'PAID') return false;
+    return {
+      pendingCashPayments: pendingCash,
+      totalCashCollected: cashTotal,
+      totalOnlineCollected: onlineTotal,
+      totalPendingAmount: pendingTotal,
+    };
+  }, [payments]);
 
-    if (orderRegisterSearch.trim()) {
-      const q = orderRegisterSearch.toLowerCase();
-      const matchTable = (o.table?.table_number || (o as any).table_number || '').toLowerCase().includes(q);
-      const matchOrderNum = (o.order_number || '').toLowerCase().includes(q);
-      const matchId = (o.id || '').toLowerCase().includes(q);
-      const matchCust = (o.customer_name || '').toLowerCase().includes(q);
-      if (!matchTable && !matchOrderNum && !matchId && !matchCust) return false;
-    }
-    return true;
-  });
+  const pendingUpiVerifications = useMemo(
+    () => verificationRequests.filter((r) => r.status === 'PENDING'),
+    [verificationRequests]
+  );
+
+  const pendingRepeatScans = useMemo(
+    () => repeatScanRequests.filter((r) => r.status === 'PENDING'),
+    [repeatScanRequests]
+  );
+
+  // 5 Real-Time Status Counters for Cash Counter Live Order Register (single-pass O(N))
+  const {
+    liveNewOrdersCount,
+    livePreparingOrdersCount,
+    liveReadyOrdersCount,
+    livePendingBillsCount,
+    livePaidBillsCount,
+  } = useMemo(() => {
+    let newCount = 0;
+    let prepCount = 0;
+    let readyCount = 0;
+    let pendingBills = 0;
+    let paidBills = 0;
+    orders.forEach((o) => {
+      if (o.status === 'PLACED' || o.status === 'NEW') newCount++;
+      else if (o.status === 'ACCEPTED' || o.status === 'PREPARING') prepCount++;
+      else if (o.status === 'READY' || o.status === 'READY_FOR_HANDOVER') readyCount++;
+      if (o.payment_status === 'UNPAID' || o.payment_status === 'PENDING') pendingBills++;
+      else if (o.payment_status === 'PAID') paidBills++;
+    });
+    return {
+      liveNewOrdersCount: newCount,
+      livePreparingOrdersCount: prepCount,
+      liveReadyOrdersCount: readyCount,
+      livePendingBillsCount: pendingBills,
+      livePaidBillsCount: paidBills,
+    };
+  }, [orders]);
+
+  const filteredRegisterOrders = useMemo(() => {
+    const q = orderRegisterSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderRegisterFilter === 'NEW' && o.status !== 'PLACED' && o.status !== 'NEW') return false;
+      if (orderRegisterFilter === 'PREPARING' && o.status !== 'ACCEPTED' && o.status !== 'PREPARING') return false;
+      if (orderRegisterFilter === 'READY' && o.status !== 'READY' && o.status !== 'READY_FOR_HANDOVER') return false;
+      if (orderRegisterFilter === 'UNPAID' && o.payment_status !== 'UNPAID' && o.payment_status !== 'PENDING') return false;
+      if (orderRegisterFilter === 'PAID' && o.payment_status !== 'PAID') return false;
+
+      if (q) {
+        const matchTable = (o.table?.table_number || (o as any).table_number || '').toLowerCase().includes(q);
+        const matchOrderNum = (o.order_number || '').toLowerCase().includes(q);
+        const matchId = (o.id || '').toLowerCase().includes(q);
+        const matchCust = (o.customer_name || '').toLowerCase().includes(q);
+        if (!matchTable && !matchOrderNum && !matchId && !matchCust) return false;
+      }
+      return true;
+    });
+  }, [orders, orderRegisterFilter, orderRegisterSearch]);
 
   const handleCollectCashForOrder = (order: Order) => {
     let pay = payments.find((p) => p.order_id === order.id || p.table_session_id === order.table_session_id);
@@ -518,7 +598,7 @@ export const CashCounterDashboard: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {filteredRegisterOrders.map((ord) => {
+                  {filteredRegisterOrders.slice(0, registerLimit).map((ord) => {
                     const itemCount = ord.items.reduce((s, it) => s + it.quantity, 0);
                     return (
                       <tr
@@ -585,6 +665,14 @@ export const CashCounterDashboard: React.FC = () => {
                   })}
                 </tbody>
               </table>
+              {filteredRegisterOrders.length > registerLimit && (
+                <div className="mt-3 flex items-center justify-between text-xs text-slate-400">
+                  <span>Showing {registerLimit} of {filteredRegisterOrders.length} orders</span>
+                  <Button size="sm" variant="secondary" onClick={() => setRegisterLimit((prev) => prev + 30)}>
+                    Load More Orders
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -612,14 +700,8 @@ export const CashCounterDashboard: React.FC = () => {
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
             {tables.map((tbl) => {
-              const activeSession = dbAdapter.getSessions().find(
-                (s) => s.table_id === tbl.id && s.status === 'ACTIVE'
-              );
-              const activeOrders = activeSession
-                ? dbAdapter.getOrders().filter(
-                    (o) => o.table_session_id === activeSession.id && o.status !== 'CANCELLED' && o.status !== 'REJECTED'
-                  )
-                : [];
+              const activeSession = activeSessionByTableId.get(tbl.id);
+              const activeOrders = activeSession ? activeOrdersBySessionId.get(activeSession.id) || [] : [];
               const sessionTotal = activeOrders.reduce((sum, o) => sum + o.total_amount, 0);
 
               return (
@@ -946,7 +1028,7 @@ export const CashCounterDashboard: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-slate-800">
                   {pendingCashPayments.map((pay) => {
-                    const table = dbAdapter.getTables().find((t) => t.id === pay.table_id);
+                    const table = tableByIdMap.get(pay.table_id);
                     return (
                       <tr key={pay.id} className="hover:bg-slate-800/40">
                         <td className="py-3 px-3">
@@ -1009,7 +1091,7 @@ export const CashCounterDashboard: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {invoices.slice(0, 8).map((inv) => (
+                {invoices.slice(0, invoicesLimit).map((inv) => (
                   <tr key={inv.id} className="hover:bg-slate-800/40">
                     <td className="py-2.5 px-3 font-mono font-bold text-brand-purple">
                       {inv.invoice_number}
@@ -1041,6 +1123,14 @@ export const CashCounterDashboard: React.FC = () => {
                 ))}
               </tbody>
             </table>
+            {invoices.length > invoicesLimit && (
+              <div className="mt-3 flex items-center justify-between text-xs text-slate-400">
+                <span>Showing {invoicesLimit} of {invoices.length} invoices</span>
+                <Button size="sm" variant="secondary" onClick={() => setInvoicesLimit((prev) => prev + 15)}>
+                  Load More Invoices
+                </Button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1111,7 +1201,7 @@ export const CashCounterDashboard: React.FC = () => {
                   </tr>
                 ) : (
                   tableSummaries.map((s) => {
-                    const originalTable = tables.find((t) => t.id === s.tableId);
+                    const originalTable = tableByIdMap.get(s.tableId);
                     return (
                       <tr key={s.tableId} className="hover:bg-slate-800/40">
                         <td className="py-2.5 px-3">

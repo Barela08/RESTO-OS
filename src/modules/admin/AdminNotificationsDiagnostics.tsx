@@ -105,7 +105,7 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
 
   const handleReconnectListeners = async () => {
     setBusyAction('reconnect');
-    dbAdapter.reinitializeFirestoreSync(restaurantId);
+    dbAdapter.reinitializeFirestoreSync(restaurantId, true);
     notificationEventService.startListening({
       restaurantId,
       role: currentProfile?.role_id || 'admin',

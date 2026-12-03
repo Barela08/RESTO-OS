@@ -71,13 +71,13 @@ export class OrderRepository {
    * Never relies on client-supplied unitPrice or totals
    */
   public static async createOrder(input: CreateOrderInput): Promise<FirestoreOrder> {
+    if (!input.items || input.items.length === 0) {
+      throw new Error('Cannot place an empty order. Please select at least one dish.');
+    }
+
     const firestore = db;
     if (!firestore) {
       throw new Error('Database not initialized');
-    }
-
-    if (!input.items || input.items.length === 0) {
-      throw new Error('Cannot place an empty order. Please select at least one dish.');
     }
 
     // 1. Idempotency Check: Prevent duplicate order submission

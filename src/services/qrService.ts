@@ -2,8 +2,6 @@
 // RESTO OS - Cryptographic Daily QR Code Service
 // ====================================================================
 
-import QRCode from 'qrcode';
-
 export interface QRVerificationResult {
   valid: boolean;
   errorCode?: 'INVALID_TOKEN' | 'EXPIRED_TOKEN' | 'REVOKED_TOKEN';
@@ -33,6 +31,7 @@ export class QRService {
    */
   public static async generateQRCodeDataUrl(contentUrl: string): Promise<string> {
     try {
+      const { default: QRCode } = await import('qrcode');
       return await QRCode.toDataURL(contentUrl, {
         width: 400,
         margin: 2,

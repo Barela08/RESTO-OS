@@ -71,15 +71,24 @@ let db: Firestore | null = null;
 let rtdb: Database | null = null;
 let messagingPromise: Promise<Messaging | null> | null = null;
 
+const isTestEnvironment =
+  import.meta.env.MODE === 'test' ||
+  (typeof process !== 'undefined' && Boolean(process.env?.VITEST));
+const hasEmulatorHost =
+  typeof process !== 'undefined' &&
+  Boolean(process.env?.FIRESTORE_EMULATOR_HOST || process.env?.FIREBASE_DATABASE_EMULATOR_HOST);
+
 if (isFirebaseConfigured()) {
   try {
     app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig as any);
-    auth = getAuth(app);
-    db = getFirestore(app);
-    if (databaseURL) {
-      rtdb = getDatabase(app, databaseURL);
-    } else {
-      rtdb = getDatabase(app);
+    if (!isTestEnvironment || hasEmulatorHost) {
+      auth = getAuth(app);
+      db = getFirestore(app);
+      if (databaseURL) {
+        rtdb = getDatabase(app, databaseURL);
+      } else {
+        rtdb = getDatabase(app);
+      }
     }
   } catch (err) {
     console.warn('[Firebase] Initialization error:', err);

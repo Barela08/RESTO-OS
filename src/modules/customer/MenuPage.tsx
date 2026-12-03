@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useSessionStore } from '../../store/sessionStore';
 import { useCartStore } from '../../store/cartStore';
@@ -149,17 +149,29 @@ export const MenuPage: React.FC = () => {
     }
   }, [searchParams]);
 
-  // Filter items
-  const filteredItems = allMenuItems.filter((item) => {
-    if (!item.is_available) return false;
-    if (selectedCategoryId !== 'all' && item.category_id !== selectedCategoryId) return false;
-    if (vegOnly && !item.is_veg) return false;
-    if (searchQuery.trim() !== '') {
-      const q = searchQuery.toLowerCase();
-      return item.name.toLowerCase().includes(q) || item.description?.toLowerCase().includes(q);
-    }
-    return true;
-  });
+  // Filter items (memoized to avoid full catalog scan on unrelated cart/timer re-renders)
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allMenuItems.filter((item) => {
+      if (!item.is_available) return false;
+      if (selectedCategoryId !== 'all' && item.category_id !== selectedCategoryId) return false;
+      if (vegOnly && !item.is_veg) return false;
+      if (q !== '') {
+        return item.name.toLowerCase().includes(q) || item.description?.toLowerCase().includes(q);
+      }
+      return true;
+    });
+  }, [allMenuItems, selectedCategoryId, vegOnly, searchQuery]);
+
+  const cartItemByMenuId = useMemo(() => {
+    const map = new Map<string, (typeof cartItems)[number]>();
+    cartItems.forEach((ci) => {
+      if (!map.has(ci.menu_item.id)) {
+        map.set(ci.menu_item.id, ci);
+      }
+    });
+    return map;
+  }, [cartItems]);
 
   const handleOpenCustomize = (item: MenuItem) => {
     setCustomizingItem(item);
@@ -385,7 +397,7 @@ export const MenuPage: React.FC = () => {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {filteredItems.map((item) => {
-                const inCart = cartItems.find((ci) => ci.menu_item.id === item.id);
+                const inCart = cartItemByMenuId.get(item.id);
 
                 return (
                   <div
@@ -402,6 +414,7 @@ export const MenuPage: React.FC = () => {
                         alt={item.name}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         loading="lazy"
+                        decoding="async"
                       />
                       <div className="absolute top-3 left-3 flex items-center gap-1.5">
                         <VegNonVegBadge isVeg={item.is_veg} />

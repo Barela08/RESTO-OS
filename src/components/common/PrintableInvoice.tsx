@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Invoice, Order, Restaurant } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime } from '../../utils/date';
@@ -18,12 +18,19 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   restaurant,
   order,
 }) => {
+  const [isExporting, setIsExporting] = useState(false);
+
   const handlePrint = () => {
     window.print();
   };
 
-  const handleDownloadPDF = () => {
-    PDFInvoiceService.generateInvoicePDF(invoice, restaurant, order);
+  const handleDownloadPDF = async () => {
+    setIsExporting(true);
+    try {
+      await PDFInvoiceService.generateInvoicePDF(invoice, restaurant, order);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
@@ -32,7 +39,13 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
         <Button size="sm" variant="outline" leftIcon={<Printer className="w-4 h-4" />} onClick={handlePrint}>
           Print Receipt
         </Button>
-        <Button size="sm" variant="primary" leftIcon={<Download className="w-4 h-4" />} onClick={handleDownloadPDF}>
+        <Button
+          size="sm"
+          variant="primary"
+          isLoading={isExporting}
+          leftIcon={<Download className="w-4 h-4" />}
+          onClick={handleDownloadPDF}
+        >
           Download PDF
         </Button>
       </div>

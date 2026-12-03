@@ -2,17 +2,17 @@
 // RESTO OS - Official GST Tax Invoice PDF Generator
 // ====================================================================
 
-import jsPDF from 'jspdf';
 import { Invoice, Order, Restaurant } from '../types';
 import { formatCurrency } from '../utils/currency';
 import { formatDateTime } from '../utils/date';
 
 export class PDFInvoiceService {
-  public static generateInvoicePDF(
+  public static async generateInvoicePDF(
     invoice: Invoice,
     restaurant: Restaurant,
     order?: Order
-  ): void {
+  ): Promise<void> {
+    const { default: jsPDF } = await import('jspdf');
     const doc = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',

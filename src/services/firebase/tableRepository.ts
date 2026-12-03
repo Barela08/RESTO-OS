@@ -201,15 +201,15 @@ export class TableRepository {
     session?: FirestoreTableSession;
     message: string;
   }> {
-    if (!db) {
-      return { valid: false, message: 'Database not initialized' };
-    }
-
     if (!tokenHash || typeof tokenHash !== 'string' || !tokenHash.trim()) {
       return {
         valid: false,
         message: 'Invalid or expired QR token. Please contact restaurant staff.',
       };
+    }
+
+    if (!db) {
+      return { valid: false, message: 'Database not initialized' };
     }
 
     try {

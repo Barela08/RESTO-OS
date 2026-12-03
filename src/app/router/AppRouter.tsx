@@ -1,298 +1,258 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-
-// Customer Views & Layout
-import { CustomerLayout } from '../../components/layout/CustomerLayout';
-import { CustomerSessionGuard } from '../guards/CustomerSessionGuard';
-import { CustomerHomePage } from '../../modules/customer/CustomerHomePage';
-import { MenuPage } from '../../modules/customer/MenuPage';
-import { CustomerBagPage } from '../../modules/customer/CustomerBagPage';
-import { CustomerOrdersPage } from '../../modules/customer/CustomerOrdersPage';
-import { CustomerProfilePage } from '../../modules/customer/CustomerProfilePage';
-import { OrderTrackingPage } from '../../modules/customer/OrderTrackingPage';
-import { CustomerPaymentPage } from '../../modules/customer/CustomerPaymentPage';
-import { CustomerLoyaltyPage } from '../../modules/customer/CustomerLoyaltyPage';
-
-// Auth Views
-import { AdminLoginPage } from '../../modules/auth/AdminLoginPage';
-import { StaffLoginPage } from '../../modules/auth/StaffLoginPage';
-
-// Guards
 import { RoleBasedGuard } from '../guards/RoleBasedGuard';
+import { RouteErrorBoundary, RouteLoadingFallback } from '../../components/common/RouteBoundary';
 
-// Staff Terminals
-import { KitchenDashboard } from '../../modules/kitchen/KitchenDashboard';
-import { WaiterDashboard } from '../../modules/waiter/WaiterDashboard';
-import { CashCounterDashboard } from '../../modules/counter/CashCounterDashboard';
+// Lazy-loaded Layouts & Customer Views
+const CustomerLayout = lazy(() =>
+  import('../../components/layout/CustomerLayout').then((m) => ({ default: m.CustomerLayout }))
+);
+const CustomerHomePage = lazy(() =>
+  import('../../modules/customer/CustomerHomePage').then((m) => ({ default: m.CustomerHomePage }))
+);
+const MenuPage = lazy(() =>
+  import('../../modules/customer/MenuPage').then((m) => ({ default: m.MenuPage }))
+);
+const CustomerBagPage = lazy(() =>
+  import('../../modules/customer/CustomerBagPage').then((m) => ({ default: m.CustomerBagPage }))
+);
+const CustomerOrdersPage = lazy(() =>
+  import('../../modules/customer/CustomerOrdersPage').then((m) => ({ default: m.CustomerOrdersPage }))
+);
+const CustomerProfilePage = lazy(() =>
+  import('../../modules/customer/CustomerProfilePage').then((m) => ({ default: m.CustomerProfilePage }))
+);
+const OrderTrackingPage = lazy(() =>
+  import('../../modules/customer/OrderTrackingPage').then((m) => ({ default: m.OrderTrackingPage }))
+);
+const CustomerPaymentPage = lazy(() =>
+  import('../../modules/customer/CustomerPaymentPage').then((m) => ({ default: m.CustomerPaymentPage }))
+);
+const CustomerLoyaltyPage = lazy(() =>
+  import('../../modules/customer/CustomerLoyaltyPage').then((m) => ({ default: m.CustomerLoyaltyPage }))
+);
 
-// Admin Views
-import { AdminDashboard } from '../../modules/admin/AdminDashboard';
-import { AdminTables } from '../../modules/admin/AdminTables';
-import { AdminDailyQR } from '../../modules/admin/AdminDailyQR';
-import { AdminMenu } from '../../modules/admin/AdminMenu';
-import { AdminStaff } from '../../modules/admin/AdminStaff';
-import { AdminInventory } from '../../modules/admin/AdminInventory';
-import { AdminPayments } from '../../modules/admin/AdminPayments';
-import { AdminLoyalty } from '../../modules/admin/AdminLoyalty';
-import { AdminSettings } from '../../modules/admin/AdminSettings';
-import { AdminNotificationsDiagnostics } from '../../modules/admin/AdminNotificationsDiagnostics';
+// Lazy-loaded Auth Views
+const AdminLoginPage = lazy(() =>
+  import('../../modules/auth/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage }))
+);
+const StaffLoginPage = lazy(() =>
+  import('../../modules/auth/StaffLoginPage').then((m) => ({ default: m.StaffLoginPage }))
+);
 
-// Owner Views
-import { OwnerDashboard } from '../../modules/owner/OwnerDashboard';
+// Lazy-loaded Staff Terminals (only fetched after RoleBasedGuard passes)
+const KitchenDashboard = lazy(() =>
+  import('../../modules/kitchen/KitchenDashboard').then((m) => ({ default: m.KitchenDashboard }))
+);
+const WaiterDashboard = lazy(() =>
+  import('../../modules/waiter/WaiterDashboard').then((m) => ({ default: m.WaiterDashboard }))
+);
+const CashCounterDashboard = lazy(() =>
+  import('../../modules/counter/CashCounterDashboard').then((m) => ({ default: m.CashCounterDashboard }))
+);
+
+// Lazy-loaded Admin Views (only fetched after RoleBasedGuard passes)
+const AdminDashboard = lazy(() =>
+  import('../../modules/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const AdminTables = lazy(() =>
+  import('../../modules/admin/AdminTables').then((m) => ({ default: m.AdminTables }))
+);
+const AdminDailyQR = lazy(() =>
+  import('../../modules/admin/AdminDailyQR').then((m) => ({ default: m.AdminDailyQR }))
+);
+const AdminMenu = lazy(() =>
+  import('../../modules/admin/AdminMenu').then((m) => ({ default: m.AdminMenu }))
+);
+const AdminStaff = lazy(() =>
+  import('../../modules/admin/AdminStaff').then((m) => ({ default: m.AdminStaff }))
+);
+const AdminInventory = lazy(() =>
+  import('../../modules/admin/AdminInventory').then((m) => ({ default: m.AdminInventory }))
+);
+const AdminPayments = lazy(() =>
+  import('../../modules/admin/AdminPayments').then((m) => ({ default: m.AdminPayments }))
+);
+const AdminLoyalty = lazy(() =>
+  import('../../modules/admin/AdminLoyalty').then((m) => ({ default: m.AdminLoyalty }))
+);
+const AdminSettings = lazy(() =>
+  import('../../modules/admin/AdminSettings').then((m) => ({ default: m.AdminSettings }))
+);
+const AdminNotificationsDiagnostics = lazy(() =>
+  import('../../modules/admin/AdminNotificationsDiagnostics').then((m) => ({
+    default: m.AdminNotificationsDiagnostics,
+  }))
+);
+
+// Lazy-loaded Owner Views (isolates Recharts & analytics bundle)
+const OwnerDashboard = lazy(() =>
+  import('../../modules/owner/OwnerDashboard').then((m) => ({ default: m.OwnerDashboard }))
+);
+
+const withCustomerRoute = (node: React.ReactNode) => (
+  <CustomerLayout>{node}</CustomerLayout>
+);
 
 export const AppRouter: React.FC = () => {
   return (
     <BrowserRouter>
-      <Routes>
-        {/* ============================================================== */}
-        {/* CUSTOMER ROUTES (RESPONSIVE DESKTOP & APP-LIKE MOBILE)         */}
-        {/* ============================================================== */}
-        <Route
-          path="/"
-          element={
-            <CustomerLayout>
-              <CustomerHomePage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/home"
-          element={
-            <CustomerLayout>
-              <CustomerHomePage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/menu"
-          element={
-            <CustomerLayout>
-              <MenuPage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/order"
-          element={
-            <CustomerLayout>
-              <MenuPage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/bag"
-          element={
-            <CustomerLayout>
-              <CustomerBagPage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/cart"
-          element={
-            <CustomerLayout>
-              <CustomerBagPage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/orders"
-          element={
-            <CustomerLayout>
-              <CustomerOrdersPage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/my-orders"
-          element={
-            <CustomerLayout>
-              <CustomerOrdersPage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/profile"
-          element={
-            <CustomerLayout>
-              <CustomerProfilePage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/account"
-          element={
-            <CustomerLayout>
-              <CustomerProfilePage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/my-rewards"
-          element={
-            <CustomerLayout>
-              <CustomerLoyaltyPage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/order/track/:id"
-          element={
-            <CustomerLayout>
-              <OrderTrackingPage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/order/payment/:id"
-          element={
-            <CustomerLayout>
-              <CustomerPaymentPage />
-            </CustomerLayout>
-          }
-        />
-        <Route
-          path="/payment/:id"
-          element={
-            <CustomerLayout>
-              <CustomerPaymentPage />
-            </CustomerLayout>
-          }
-        />
+      <RouteErrorBoundary>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <Routes>
+            {/* ============================================================== */}
+            {/* CUSTOMER ROUTES (RESPONSIVE DESKTOP & APP-LIKE MOBILE)         */}
+            {/* ============================================================== */}
+            <Route path="/" element={withCustomerRoute(<CustomerHomePage />)} />
+            <Route path="/home" element={withCustomerRoute(<CustomerHomePage />)} />
+            <Route path="/menu" element={withCustomerRoute(<MenuPage />)} />
+            <Route path="/order" element={withCustomerRoute(<MenuPage />)} />
+            <Route path="/bag" element={withCustomerRoute(<CustomerBagPage />)} />
+            <Route path="/cart" element={withCustomerRoute(<CustomerBagPage />)} />
+            <Route path="/orders" element={withCustomerRoute(<CustomerOrdersPage />)} />
+            <Route path="/my-orders" element={withCustomerRoute(<CustomerOrdersPage />)} />
+            <Route path="/profile" element={withCustomerRoute(<CustomerProfilePage />)} />
+            <Route path="/account" element={withCustomerRoute(<CustomerProfilePage />)} />
+            <Route path="/my-rewards" element={withCustomerRoute(<CustomerLoyaltyPage />)} />
+            <Route path="/order/track/:id" element={withCustomerRoute(<OrderTrackingPage />)} />
+            <Route path="/order/payment/:id" element={withCustomerRoute(<CustomerPaymentPage />)} />
+            <Route path="/payment/:id" element={withCustomerRoute(<CustomerPaymentPage />)} />
 
-        {/* ============================================================== */}
-        {/* AUTHENTICATION ROUTES                                          */}
-        {/* ============================================================== */}
-        <Route path="/admin/login" element={<AdminLoginPage />} />
-        <Route path="/staff/login" element={<StaffLoginPage />} />
+            {/* ============================================================== */}
+            {/* AUTHENTICATION ROUTES                                          */}
+            {/* ============================================================== */}
+            <Route path="/admin/login" element={<AdminLoginPage />} />
+            <Route path="/staff/login" element={<StaffLoginPage />} />
 
-        {/* ============================================================== */}
-        {/* STAFF TERMINALS (ROLE PROTECTED)                               */}
-        {/* ============================================================== */}
-        <Route
-          path="/kitchen"
-          element={
-            <RoleBasedGuard allowedRoles={['kitchen', 'admin', 'owner']}>
-              <KitchenDashboard />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/waiter"
-          element={
-            <RoleBasedGuard allowedRoles={['waiter', 'admin', 'owner']}>
-              <WaiterDashboard />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/counter"
-          element={
-            <RoleBasedGuard allowedRoles={['counter', 'admin', 'owner']}>
-              <CashCounterDashboard />
-            </RoleBasedGuard>
-          }
-        />
+            {/* ============================================================== */}
+            {/* STAFF TERMINALS (ROLE PROTECTED)                               */}
+            {/* ============================================================== */}
+            <Route
+              path="/kitchen"
+              element={
+                <RoleBasedGuard allowedRoles={['kitchen', 'admin', 'owner']}>
+                  <KitchenDashboard />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/waiter"
+              element={
+                <RoleBasedGuard allowedRoles={['waiter', 'admin', 'owner']}>
+                  <WaiterDashboard />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/counter"
+              element={
+                <RoleBasedGuard allowedRoles={['counter', 'admin', 'owner']}>
+                  <CashCounterDashboard />
+                </RoleBasedGuard>
+              }
+            />
 
-        {/* ============================================================== */}
-        {/* ADMIN MANAGEMENT ROUTES (ADMIN & OWNER ACCESS)                 */}
-        {/* ============================================================== */}
-        <Route
-          path="/admin"
-          element={
-            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
-              <AdminDashboard />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/admin/tables"
-          element={
-            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
-              <AdminTables />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/admin/qr"
-          element={
-            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
-              <AdminDailyQR />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/admin/menu"
-          element={
-            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
-              <AdminMenu />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/admin/staff"
-          element={
-            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
-              <AdminStaff />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/admin/inventory"
-          element={
-            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
-              <AdminInventory />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/admin/payments"
-          element={
-            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
-              <AdminPayments />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/admin/loyalty"
-          element={
-            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
-              <AdminLoyalty />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/admin/settings"
-          element={
-            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
-              <AdminSettings />
-            </RoleBasedGuard>
-          }
-        />
-        <Route
-          path="/admin/notifications"
-          element={
-            <RoleBasedGuard allowedRoles={['admin', 'owner']}>
-              <AdminNotificationsDiagnostics />
-            </RoleBasedGuard>
-          }
-        />
+            {/* ============================================================== */}
+            {/* ADMIN MANAGEMENT ROUTES (ADMIN & OWNER ACCESS)                 */}
+            {/* ============================================================== */}
+            <Route
+              path="/admin"
+              element={
+                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                  <AdminDashboard />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/tables"
+              element={
+                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                  <AdminTables />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/qr"
+              element={
+                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                  <AdminDailyQR />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/menu"
+              element={
+                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                  <AdminMenu />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/staff"
+              element={
+                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                  <AdminStaff />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/inventory"
+              element={
+                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                  <AdminInventory />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/payments"
+              element={
+                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                  <AdminPayments />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/loyalty"
+              element={
+                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                  <AdminLoyalty />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/settings"
+              element={
+                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                  <AdminSettings />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/notifications"
+              element={
+                <RoleBasedGuard allowedRoles={['admin', 'owner']}>
+                  <AdminNotificationsDiagnostics />
+                </RoleBasedGuard>
+              }
+            />
 
-        {/* ============================================================== */}
-        {/* OWNER EXECUTIVE ANALYTICS                                      */}
-        {/* ============================================================== */}
-        <Route
-          path="/owner"
-          element={
-            <RoleBasedGuard allowedRoles={['owner', 'admin']}>
-              <OwnerDashboard />
-            </RoleBasedGuard>
-          }
-        />
+            {/* ============================================================== */}
+            {/* OWNER EXECUTIVE ANALYTICS                                      */}
+            {/* ============================================================== */}
+            <Route
+              path="/owner"
+              element={
+                <RoleBasedGuard allowedRoles={['owner', 'admin']}>
+                  <OwnerDashboard />
+                </RoleBasedGuard>
+              }
+            />
 
-        {/* 404 Fallback */}
-        <Route path="*" element={<Navigate to="/order" replace />} />
-      </Routes>
+            {/* 404 Fallback */}
+            <Route path="*" element={<Navigate to="/order" replace />} />
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
     </BrowserRouter>
   );
 };

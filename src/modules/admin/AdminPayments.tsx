@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { Payment, Invoice, PaymentVerificationRequest, NotificationEvent } from '../../types';
 import { AdminLayout } from '../../components/layout/AdminLayout';
@@ -28,6 +28,8 @@ export const AdminPayments: React.FC = () => {
   const [notificationEvents, setNotificationEvents] = useState<NotificationEvent[]>([]);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [activeTab, setActiveTab] = useState<'LEDGER' | 'VERIFICATIONS' | 'EVENTS'>('LEDGER');
+  const [ledgerLimit, setLedgerLimit] = useState(30);
+  const [eventsLimit, setEventsLimit] = useState(30);
 
   const restaurant = dbAdapter.getRestaurant();
 
@@ -42,7 +44,20 @@ export const AdminPayments: React.FC = () => {
     return dbAdapter.subscribe(update);
   }, []);
 
-  const pendingVerificationCount = verificationRequests.filter((r) => r.status === 'PENDING').length;
+  const pendingVerificationCount = useMemo(
+    () => verificationRequests.filter((r) => r.status === 'PENDING').length,
+    [verificationRequests]
+  );
+
+  const invoiceByPaymentId = useMemo(() => {
+    const map = new Map<string, Invoice>();
+    invoices.forEach((inv) => {
+      if (inv.payment_id && !map.has(inv.payment_id)) {
+        map.set(inv.payment_id, inv);
+      }
+    });
+    return map;
+  }, [invoices]);
 
   return (
     <AdminLayout>
@@ -119,8 +134,8 @@ export const AdminPayments: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {payments.map((p) => {
-                    const inv = invoices.find((i) => i.payment_id === p.id);
+                  {payments.slice(0, ledgerLimit).map((p) => {
+                    const inv = invoiceByPaymentId.get(p.id);
                     return (
                       <tr key={p.id} className="hover:bg-slate-50/50">
                         <td className="py-3 px-3 font-mono text-slate-600">
@@ -162,6 +177,14 @@ export const AdminPayments: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            {payments.length > ledgerLimit && (
+              <div className="mt-4 flex items-center justify-between text-xs text-slate-500">
+                <span>Showing {ledgerLimit} of {payments.length} transactions</span>
+                <Button size="sm" variant="outline" onClick={() => setLedgerLimit((prev) => prev + 30)}>
+                  Show More
+                </Button>
+              </div>
+            )}
           </div>
         )}
 
@@ -283,7 +306,7 @@ export const AdminPayments: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {notificationEvents.slice(0, 30).map((ev) => (
+                    {notificationEvents.slice(0, eventsLimit).map((ev) => (
                       <tr key={ev.id} className="hover:bg-slate-50/50">
                         <td className="py-2.5 px-3 font-mono text-slate-500">
                           {formatDateTime(ev.created_at)}
@@ -306,6 +329,14 @@ export const AdminPayments: React.FC = () => {
                     ))}
                   </tbody>
                 </table>
+                {notificationEvents.length > eventsLimit && (
+                  <div className="mt-4 flex items-center justify-between text-xs text-slate-500">
+                    <span>Showing {eventsLimit} of {notificationEvents.length} events</span>
+                    <Button size="sm" variant="outline" onClick={() => setEventsLimit((prev) => prev + 30)}>
+                      Show More
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </div>

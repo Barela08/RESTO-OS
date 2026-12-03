@@ -1,29 +1,22 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { formatCurrency } from '../../utils/currency';
-import {
-  TrendingUp,
-  BarChart3,
-  DollarSign,
-  PieChart as PieIcon,
-  Users,
-  Award,
-  Clock,
-  ArrowUpRight,
-  Sparkles,
-} from 'lucide-react';
-import {
-  ResponsiveContainer,
-  AreaChart,
-  Area,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid,
-} from 'recharts';
+import { ArrowUpRight } from 'lucide-react';
+
+const OwnerRevenueChart = React.lazy(() => import('./OwnerRevenueChart'));
+
+const HOURLY_SLOTS = [
+  { label: '12 PM', hour: 12 },
+  { label: '1 PM', hour: 13 },
+  { label: '2 PM', hour: 14 },
+  { label: '3 PM', hour: 15 },
+  { label: '4 PM', hour: 16 },
+  { label: '7 PM', hour: 19 },
+  { label: '8 PM', hour: 20 },
+  { label: '9 PM', hour: 21 },
+  { label: '10 PM', hour: 22 },
+];
 
 export const OwnerDashboard: React.FC = () => {
   const [payments, setPayments] = useState(dbAdapter.getPayments());
@@ -40,63 +33,61 @@ export const OwnerDashboard: React.FC = () => {
     return dbAdapter.subscribe(updateMetrics);
   }, []);
 
-  const paidPayments = payments.filter(p => p.payment_status === 'PAID');
-  const grossSales = paidPayments.reduce((sum, p) => sum + p.amount, 0);
-  const totalTax = grossSales - (grossSales / 1.05);
-  const netSales = grossSales - totalTax;
-  const estimatedExpenses = netSales * 0.42; // standard F&B COGS + labor ratio
-  const netProfit = netSales - estimatedExpenses;
+  const { grossSales, totalTax, netProfit, aov } = useMemo(() => {
+    const paidPayments = payments.filter((p) => p.payment_status === 'PAID');
+    const gross = paidPayments.reduce((sum, p) => sum + p.amount, 0);
+    const tax = gross - gross / 1.05;
+    const net = gross - tax;
+    const expenses = net * 0.42; // standard F&B COGS + labor ratio
+    const profit = net - expenses;
+    const completed = orders.filter((o) => o.status === 'COMPLETED' || o.status === 'SERVED').length;
+    const avg = completed > 0 ? gross / completed : gross > 0 && orders.length > 0 ? gross / orders.length : 0;
+    return { grossSales: gross, totalTax: tax, netProfit: profit, aov: avg };
+  }, [payments, orders]);
 
-  const totalCompletedOrders = orders.filter(o => o.status === 'COMPLETED' || o.status === 'SERVED').length;
-  const aov = totalCompletedOrders > 0 ? grossSales / totalCompletedOrders : (grossSales > 0 ? grossSales / orders.length : 0);
-
-  // Authoritative hourly ordering data derived from live orders
-  const hourlySlots = [
-    { label: '12 PM', hour: 12 },
-    { label: '1 PM', hour: 13 },
-    { label: '2 PM', hour: 14 },
-    { label: '3 PM', hour: 15 },
-    { label: '4 PM', hour: 16 },
-    { label: '7 PM', hour: 19 },
-    { label: '8 PM', hour: 20 },
-    { label: '9 PM', hour: 21 },
-    { label: '10 PM', hour: 22 },
-  ];
-
-  const hourlyData = hourlySlots.map(slot => {
-    const slotOrders = orders.filter(o => {
-      const orderDate = new Date(o.created_at);
-      return orderDate.getHours() === slot.hour;
+  // Authoritative hourly ordering data derived from live orders (single-pass O(N))
+  const hourlyData = useMemo(() => {
+    const hourBuckets = new Map<number, { orders: number; sales: number }>();
+    orders.forEach((o) => {
+      const hour = new Date(o.created_at).getHours();
+      const bucket = hourBuckets.get(hour) || { orders: 0, sales: 0 };
+      bucket.orders += 1;
+      bucket.sales += o.total_amount;
+      hourBuckets.set(hour, bucket);
     });
-    const slotSales = slotOrders.reduce((sum, o) => sum + o.total_amount, 0);
-    return {
-      time: slot.label,
-      orders: slotOrders.length,
-      sales: Math.round(slotSales),
-    };
-  });
+    return HOURLY_SLOTS.map((slot) => {
+      const bucket = hourBuckets.get(slot.hour) || { orders: 0, sales: 0 };
+      return {
+        time: slot.label,
+        orders: bucket.orders,
+        sales: Math.round(bucket.sales),
+      };
+    });
+  }, [orders]);
 
   // Authoritative top selling dishes derived from actual order items
-  const dishSalesMap = new Map<string, { name: string; sales: number; revenue: number }>();
-  orders.forEach(order => {
-    (order.items || []).forEach(item => {
-      const existing = dishSalesMap.get(item.item_name) || { name: item.item_name, sales: 0, revenue: 0 };
-      existing.sales += item.quantity;
-      existing.revenue += item.total_price || (item.unit_price * item.quantity);
-      dishSalesMap.set(item.item_name, existing);
+  const topDishes = useMemo(() => {
+    const dishSalesMap = new Map<string, { name: string; sales: number; revenue: number }>();
+    orders.forEach((order) => {
+      (order.items || []).forEach((item) => {
+        const existing = dishSalesMap.get(item.item_name) || { name: item.item_name, sales: 0, revenue: 0 };
+        existing.sales += item.quantity;
+        existing.revenue += item.total_price || item.unit_price * item.quantity;
+        dishSalesMap.set(item.item_name, existing);
+      });
     });
-  });
 
-  const topDishes = Array.from(dishSalesMap.values())
-    .sort((a, b) => b.revenue - a.revenue)
-    .slice(0, 5);
+    const sorted = Array.from(dishSalesMap.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 5);
 
-  // Fallback to top menu catalog items if no live dish orders yet
-  if (topDishes.length === 0) {
-    items.slice(0, 5).forEach(m => {
-      topDishes.push({ name: m.name, sales: 0, revenue: 0 });
-    });
-  }
+    if (sorted.length === 0) {
+      items.slice(0, 5).forEach((m) => {
+        sorted.push({ name: m.name, sales: 0, revenue: 0 });
+      });
+    }
+    return sorted;
+  }, [orders, items]);
 
   return (
     <AdminLayout>
@@ -148,24 +139,15 @@ export const OwnerDashboard: React.FC = () => {
           </div>
 
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={hourlyData}>
-                <defs>
-                  <linearGradient id="salesGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#7047EB" stopOpacity={0.4} />
-                    <stop offset="95%" stopColor="#7047EB" stopOpacity={0.0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#F1F5F9" />
-                <XAxis dataKey="time" stroke="#94A3B8" fontSize={11} tickLine={false} />
-                <YAxis stroke="#94A3B8" fontSize={11} tickLine={false} />
-                <Tooltip
-                  formatter={(value: any) => [formatCurrency(Number(value)), 'Sales']}
-                  contentStyle={{ backgroundColor: '#0B1220', borderRadius: '12px', border: 'none', color: '#fff', fontSize: '12px' }}
-                />
-                <Area type="monotone" dataKey="sales" stroke="#7047EB" strokeWidth={3} fillOpacity={1} fill="url(#salesGrad)" />
-              </AreaChart>
-            </ResponsiveContainer>
+            <Suspense
+              fallback={
+                <div className="h-full w-full flex items-center justify-center rounded-xl bg-slate-50 text-xs text-slate-400 font-medium">
+                  Loading revenue chart...
+                </div>
+              }
+            >
+              <OwnerRevenueChart data={hourlyData} />
+            </Suspense>
           </div>
         </div>
 

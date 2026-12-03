@@ -42,6 +42,13 @@ jobs:
       - name: Lint
         run: npm run lint
       - name: Unit tests
+        env:
+          VITE_FIREBASE_API_KEY: AIzaSyCITestKey0000000000000000000000
+          VITE_FIREBASE_AUTH_DOMAIN: resto-os-ci-test.firebaseapp.com
+          VITE_FIREBASE_PROJECT_ID: resto-os-ci-test
+          VITE_FIREBASE_STORAGE_BUCKET: resto-os-ci-test.firebasestorage.app
+          VITE_FIREBASE_MESSAGING_SENDER_ID: "100000000001"
+          VITE_FIREBASE_APP_ID: 1:100000000001:web:citest00000000000001
         run: npm test
       - name: Prepare disposable PostgreSQL fixture
         env:

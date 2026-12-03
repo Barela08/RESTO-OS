@@ -52,7 +52,13 @@ export const QRCard: React.FC<QRCardProps> = ({
       {/* QR Display */}
       <div className="p-3 bg-white border-2 border-slate-900 rounded-2xl shadow-sm my-2">
         {qrDataUrl ? (
-          <img src={qrDataUrl} alt={`QR for Table ${table.table_number}`} className="w-40 h-40 object-contain" />
+          <img
+            src={qrDataUrl}
+            alt={`QR for Table ${table.table_number}`}
+            loading="lazy"
+            decoding="async"
+            className="w-40 h-40 object-contain"
+          />
         ) : (
           <div className="w-40 h-40 flex items-center justify-center text-xs text-slate-400 bg-slate-50 rounded-xl">
             Generating Daily QR...

@@ -21,10 +21,14 @@ describe('RESTO OS - Firebase Integration & Spark ₹0 Architecture Suite', () =
   // ------------------------------------------------------------------
   describe('1. Configuration & SDK Initialization', () => {
     it('FB-01: Correctly reads environment configuration without throwing errors', () => {
+      const expectedProjectId = (import.meta.env.VITE_FIREBASE_PROJECT_ID as string) || '';
       const config = getFirebaseConfig();
       expect(config).toBeDefined();
-      expect(config.projectId).toBe('resto-os-3bf6c');
-      expect(config.authDomain).toContain('resto-os-3bf6c');
+      expect(expectedProjectId).toBeTruthy();
+      expect(expectedProjectId).not.toContain('your-project');
+      expect(config.projectId).toBe(expectedProjectId);
+      expect(config.authDomain).toBeTruthy();
+      expect(config.authDomain).toContain(expectedProjectId);
     });
 
     it('FB-02: Returns isLive true when minimum required variables are populated', () => {
@@ -35,8 +39,10 @@ describe('RESTO OS - Firebase Integration & Spark ₹0 Architecture Suite', () =
 
     it('FB-03: Realtime Database presence bus resolves default database URL', () => {
       const config = getFirebaseConfig();
+      expect(config.projectId).toBeTruthy();
       expect(config.databaseURL).toBeDefined();
-      expect(config.databaseURL).toContain('resto-os-3bf6c');
+      expect(config.databaseURL).toContain(config.projectId!);
+      expect(config.databaseURL).toMatch(/^https:\/\/.+\.(firebasedatabase\.app|firebaseio\.com)$/);
     });
   });
 
@@ -56,10 +62,18 @@ describe('RESTO OS - Firebase Integration & Spark ₹0 Architecture Suite', () =
   // 3. Table QR Verification & Dining Sessions
   // ------------------------------------------------------------------
   describe('3. Table QR Cryptographic Verification', () => {
-    it('FB-05: Rejects invalid or blank QR tokens safely', async () => {
-      const res = await TableRepository.verifyQRToken('');
-      expect(res.valid).toBe(false);
-      expect(res.message).toContain('Invalid or expired QR token');
+    it('FB-05: Rejects invalid, whitespace, or blank QR tokens safely', async () => {
+      const blankRes = await TableRepository.verifyQRToken('');
+      expect(blankRes.valid).toBe(false);
+      expect(blankRes.message).toContain('Invalid or expired QR token');
+
+      const whitespaceRes = await TableRepository.verifyQRToken('   \t\n  ');
+      expect(whitespaceRes.valid).toBe(false);
+      expect(whitespaceRes.message).toContain('Invalid or expired QR token');
+
+      const missingRes = await TableRepository.verifyQRToken(undefined as unknown as string);
+      expect(missingRes.valid).toBe(false);
+      expect(missingRes.message).toContain('Invalid or expired QR token');
     });
   });
 
@@ -67,7 +81,7 @@ describe('RESTO OS - Firebase Integration & Spark ₹0 Architecture Suite', () =
   // 4. Order Validation & Trusted Server-Style Price Calculations
   // ------------------------------------------------------------------
   describe('4. Order Placement & Price Protection', () => {
-    it('FB-06: Blocks empty orders from being submitted to Firestore', async () => {
+    it('FB-06: Blocks empty or missing-items orders from being submitted to Firestore', async () => {
       const emptyOrder: CreateOrderInput = {
         restaurantId,
         tableSessionId: 'ses-test-1',
@@ -77,6 +91,18 @@ describe('RESTO OS - Firebase Integration & Spark ₹0 Architecture Suite', () =
       };
 
       await expect(OrderRepository.createOrder(emptyOrder)).rejects.toThrow(
+        'Cannot place an empty order'
+      );
+
+      const missingItemsOrder = {
+        restaurantId,
+        tableSessionId: 'ses-test-2',
+        tableId: 'tbl-01',
+        tableNumber: 'T-01',
+        items: undefined,
+      } as unknown as CreateOrderInput;
+
+      await expect(OrderRepository.createOrder(missingItemsOrder)).rejects.toThrow(
         'Cannot place an empty order'
       );
     });
