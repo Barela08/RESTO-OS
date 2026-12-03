@@ -6,13 +6,13 @@ import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { formatCurrency } from '../../utils/currency';
 import { WaiterCall } from '../../types';
-import { WaiterCallRepository, mapFirestoreCallToWaiterCall } from '../../services/firebase/waiterCallRepository';
 import {
   Home,
   UtensilsCrossed,
   Clock,
   ShoppingBag,
   User,
+  Sparkles,
   PhoneCall,
   Receipt,
   Award,
@@ -34,12 +34,14 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   const { customer, isLoggedIn, logout } = useCustomerAuthStore();
   const restaurant = dbAdapter.getRestaurant();
 
-  // Detect and verify table QR token from URL on any customer page
+  // Detect and verify table QR token + restaurantId + tableId from URL on any customer page
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const token = params.get('token');
+    const restaurantId = params.get('restaurantId') || undefined;
+    const tableId = params.get('tableId') || undefined;
     if (token) {
-      verifyAndSetTokenAsync(token).catch(() => {});
+      verifyAndSetTokenAsync(token, { restaurantId, tableId }).catch(() => {});
     }
   }, [location.search, verifyAndSetTokenAsync]);
 
@@ -73,32 +75,10 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     checkActiveCall();
     const unsubLocal = dbAdapter.subscribe(checkActiveCall);
 
-    let unsubFirestore = () => {};
-    if (currentSession) {
-      const restaurantId = currentSession.restaurant_id || restaurant?.id || 'rest-001-main';
-      unsubFirestore = WaiterCallRepository.subscribeToCallForSession(
-        restaurantId,
-        currentSession.id,
-        (firestoreCall) => {
-          if (firestoreCall) {
-            const mapped = mapFirestoreCallToWaiterCall(firestoreCall);
-            dbAdapter.syncFirestoreWaiterCalls([mapped]);
-            setActiveCall(mapped);
-          } else {
-            setActiveCall(dbAdapter.getActiveWaiterCallForSession(currentSession.id));
-          }
-        },
-        (err) => {
-          console.warn('[CustomerLayout] Waiter call subscription notice:', err);
-        }
-      );
-    }
-
     return () => {
       unsubLocal();
-      unsubFirestore();
     };
-  }, [currentSession, restaurant?.id]);
+  }, [currentSession]);
 
   const itemCount = getItemCount();
   const cartTotal = getTotal();
@@ -159,20 +139,23 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* ============================================================== */}
       {/* 1. DESKTOP PROFESSIONAL NAVIGATION HEADER (lg:flex)            */}
       {/* ============================================================== */}
-      <header className="hidden lg:block bg-white border-b border-slate-200 sticky top-0 z-40 shadow-sm">
-        <div className="max-w-7xl mx-auto px-6 h-18 py-3 flex items-center justify-between gap-6">
+      <header className="hidden lg:block bg-white border-b border-orange-100/90 sticky top-0 z-40 shadow-sm backdrop-blur-md bg-white/95">
+        <div className="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between gap-6">
           {/* Brand Logo & Name */}
-          <Link to="/home" className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-brand-orange flex items-center justify-center text-white">
-              <UtensilsCrossed className="w-5 h-5" />
+          <Link to="/home" className="flex items-center gap-3.5 group">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
+              <Sparkles className="w-6 h-6" />
             </div>
             <div>
-              <span className="font-extrabold text-slate-900 text-lg tracking-tight block leading-tight">
-                {restaurant.name}
-              </span>
-              <p className="text-xs text-slate-500 font-medium">
-                {restaurant.tagline || (restaurant.city ? `${restaurant.city} • Dine-In` : 'Dine-In Ordering')}
-              </p>
+              <div className="flex items-center gap-2">
+                <span className="font-extrabold text-slate-900 text-lg tracking-tight">
+                  {restaurant.name}
+                </span>
+                <span className="text-[10px] font-bold uppercase tracking-wider bg-orange-100 text-brand-orange px-2 py-0.5 rounded-full">
+                  Dining OS
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 font-medium">{restaurant.tagline || 'Artisanal Flavors & Smart Dining'}</p>
             </div>
           </Link>
 
@@ -250,10 +233,10 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
             {isVerified && table ? (
               <button
                 onClick={() => setIsTableModalOpen(true)}
-                className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200 hover:bg-orange-100 transition-colors text-left whitespace-nowrap shrink-0"
+                className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200/80 hover:bg-orange-100 transition-colors text-left"
                 title="View verified table session"
               >
-                <div className="w-2.5 h-2.5 rounded-full bg-green-600" />
+                <div className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" />
                 <div>
                   <p className="text-xs font-extrabold text-slate-900 leading-tight">
                     Table {table.table_number}
@@ -302,7 +285,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                 onClick={() => setIsProfileDropdownOpen(!isProfileDropdownOpen)}
                 className="flex items-center gap-2.5 p-1.5 pr-3 rounded-2xl border border-slate-200 hover:border-slate-300 bg-white transition-all shadow-sm"
               >
-                <div className="w-8 h-8 rounded-xl bg-brand-orange text-white font-extrabold flex items-center justify-center text-xs">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white font-extrabold flex items-center justify-center text-xs shadow-inner">
                   {customer?.full_name ? customer.full_name.charAt(0).toUpperCase() : 'G'}
                 </div>
                 <div className="text-left hidden xl:block">
@@ -381,19 +364,17 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* ============================================================== */}
       {/* 2. MOBILE APP-LIKE COMPACT HEADER (< lg:hidden)                */}
       {/* ============================================================== */}
-      <header className="lg:hidden bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+      <header className="lg:hidden bg-white border-b border-orange-100/90 sticky top-0 z-30 shadow-sm">
         <div className="px-4 py-3 flex items-center justify-between">
           <Link to="/home" className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-brand-orange flex items-center justify-center text-white font-extrabold">
-              <UtensilsCrossed className="w-4 h-4" />
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white font-extrabold shadow-sm">
+              <Sparkles className="w-4 h-4" />
             </div>
             <div>
               <h1 className="font-extrabold text-slate-900 text-sm tracking-tight leading-tight">
                 {restaurant.name}
               </h1>
-              <p className="text-[10px] text-slate-500 font-medium">
-                {restaurant.city ? `${restaurant.city} • Dine-In` : 'Dine-In Ordering'}
-              </p>
+              <p className="text-[10px] text-amber-800 font-medium">Smart Dining Experience</p>
             </div>
           </Link>
 
@@ -438,16 +419,16 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
         {/* Mobile Verified Table Status Bar */}
         <div
           onClick={() => setIsTableModalOpen(true)}
-          className="bg-slate-900 text-white px-4 py-1.5 text-xs cursor-pointer flex items-center justify-between"
+          className="bg-gradient-to-r from-orange-600 to-amber-600 text-white px-4 py-1.5 text-xs cursor-pointer flex items-center justify-between"
         >
           <div className="flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${isVerified && table ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+            <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
             <span className="font-bold tracking-wide">
-              {isVerified && table ? `Table ${table.table_number}` : 'No Table Connected'}
+              {isVerified && table ? `Table ${table.table_number}` : 'Guest Preview Mode'}
             </span>
             {table && <span className="opacity-80">({table.floor_area})</span>}
           </div>
-          <span className="text-[10px] font-bold bg-white/15 px-2 py-0.5 rounded-full whitespace-nowrap">
+          <span className="text-[10px] font-bold bg-black/25 px-2 py-0.5 rounded-full">
             {isVerified ? 'Session Active' : 'Scan Table QR'}
           </span>
         </div>
@@ -459,11 +440,11 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8">
         {/* Realtime Waiter Call Live Status Banner */}
         {activeCall && (
-          <div className="mb-6 bg-white border border-orange-300 rounded-2xl p-4 sm:p-5 shadow-sm">
+          <div className="mb-6 bg-white border-2 border-orange-200 rounded-3xl p-4 sm:p-5 shadow-card transition-all">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-orange-100">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-orange-100 text-brand-orange flex items-center justify-center font-bold shrink-0">
-                  <PhoneCall className="w-5 h-5" />
+                <div className="w-10 h-10 rounded-2xl bg-orange-100 text-brand-orange flex items-center justify-center font-bold shrink-0">
+                  <PhoneCall className="w-5 h-5 animate-pulse" />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
@@ -580,10 +561,10 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                   <p className="text-[11px] font-semibold text-orange-100">
                     {itemCount} {itemCount === 1 ? 'Item' : 'Items'} selected
                   </p>
-                  <p className="text-base font-extrabold tabular-nums">{formatCurrency(cartTotal)}</p>
+                  <p className="text-base font-extrabold">{formatCurrency(cartTotal)}</p>
                 </div>
               </div>
-              <div className="flex items-center gap-1 font-bold text-xs bg-white/20 px-3.5 py-2 rounded-xl whitespace-nowrap shrink-0">
+              <div className="flex items-center gap-1 font-bold text-xs bg-white/20 px-3.5 py-2 rounded-xl">
                 <span>View Bag</span>
               </div>
             </Link>
@@ -593,7 +574,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* ============================================================== */}
       {/* 5. MOBILE BOTTOM NAVIGATION BAR (FIXED, 5 ITEMS)               */}
       {/* ============================================================== */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 shadow-lg safe-bottom">
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/80 shadow-lg safe-bottom">
         <div className="max-w-md mx-auto px-2 py-1.5 flex items-center justify-around">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -637,8 +618,8 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       >
         {assistanceSent ? (
           <div className="text-center py-6">
-            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2" />
-            <h4 className="font-bold text-slate-900 text-base">Request Dispatched</h4>
+            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2 animate-bounce" />
+            <h4 className="font-bold text-slate-900 text-base">Request Dispatched!</h4>
             <p className="text-xs text-slate-500 mt-1">
               Your server and front desk have been alerted for Table {table?.table_number}.
             </p>
@@ -646,7 +627,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
         ) : (
           <div className="space-y-4">
             <p className="text-xs text-slate-600">
-              Select the service you need and our floor team will be notified right away:
+              Select the service you require. Our team and smart voice announcements will alert the floor staff immediately:
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -792,19 +773,19 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           </div>
         ) : (
           <div className="space-y-4 text-center py-2">
-            <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto">
-              <QrCode className="w-7 h-7" />
+            <div className="w-16 h-16 rounded-3xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto shadow-inner">
+              <QrCode className="w-8 h-8" />
             </div>
             <div>
-              <h4 className="font-extrabold text-slate-900 text-base">Connect a Table to Order</h4>
+              <h4 className="font-extrabold text-slate-900 text-base">You are in Guest Preview Mode</h4>
               <p className="text-xs text-slate-600 mt-1 max-w-sm mx-auto leading-relaxed">
-                You can browse the complete menu right now. To place an order, call a waiter, or request the bill, scan the QR standee at your dining table.
+                You can browse the complete restaurant menu and explore dishes. To place an order, call a waiter, or request the bill, please scan the permanent QR standee located at your dining table.
               </p>
             </div>
 
-            <div className="p-3.5 bg-orange-50 rounded-xl border border-orange-200 text-left text-xs text-orange-950 space-y-1.5">
+            <div className="p-3.5 bg-orange-50 rounded-2xl border border-orange-200 text-left text-xs text-orange-950 space-y-1.5">
               <p className="font-bold flex items-center gap-1.5">
-                <QrCode className="w-4 h-4 text-brand-orange" />
+                <Sparkles className="w-4 h-4 text-brand-orange" />
                 <span>How to connect your table:</span>
               </p>
               <ol className="list-decimal list-inside space-y-1 text-[11px] text-orange-900 pl-1">

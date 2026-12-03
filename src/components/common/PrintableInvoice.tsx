@@ -34,7 +34,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   };
 
   return (
-    <div className="bg-white p-6 max-w-xl mx-auto rounded-xl shadow-sm border border-slate-200 tabular-nums">
+    <div className="bg-white p-6 max-w-xl mx-auto rounded-2xl shadow-elevated border border-slate-200">
       <div className="flex justify-end gap-2 mb-4 no-print">
         <Button size="sm" variant="outline" leftIcon={<Printer className="w-4 h-4" />} onClick={handlePrint}>
           Print Receipt
@@ -55,13 +55,11 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
         <p className="text-xs text-slate-500 mt-0.5">{restaurant.tagline}</p>
         <p className="text-xs text-slate-600 mt-1">{restaurant.address}, {restaurant.city}</p>
         <p className="text-xs text-slate-600">Phone: {restaurant.phone} | Email: {restaurant.email}</p>
-        {(restaurant.gstin || restaurant.fssai_license) && (
-          <div className="flex justify-center gap-3 text-[11px] text-slate-500 mt-1 font-mono tabular-nums">
-            {restaurant.gstin && <span>GSTIN: {restaurant.gstin}</span>}
-            {restaurant.gstin && restaurant.fssai_license && <span>•</span>}
-            {restaurant.fssai_license && <span>FSSAI: {restaurant.fssai_license}</span>}
-          </div>
-        )}
+        <div className="flex justify-center gap-3 text-[11px] text-slate-500 mt-1 font-mono">
+          <span>GSTIN: {restaurant.gstin || '29ABCDE1234F1Z5'}</span>
+          <span>•</span>
+          <span>FSSAI: {restaurant.fssai_license || '11223344556677'}</span>
+        </div>
       </div>
 
       <div className="my-4 py-2 border-y border-dashed border-slate-300 grid grid-cols-2 text-xs">

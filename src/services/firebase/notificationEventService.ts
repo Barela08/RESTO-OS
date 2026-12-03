@@ -13,6 +13,7 @@ import {
   onSnapshot,
   query,
   where,
+  limit,
   serverTimestamp,
   arrayUnion,
   increment,
@@ -257,6 +258,7 @@ export class NotificationEventService {
         case 'NEW_ORDER':
         case 'REQUEST_BILL':
         case 'PAYMENT_RECEIVED':
+        case 'ORDER_SERVED':
           return {
             notify: true,
             sound: 'COUNTER_CHIME',
@@ -267,7 +269,6 @@ export class NotificationEventService {
           };
         case 'ORDER_PREPARING':
         case 'ORDER_READY':
-        case 'CALL_WAITER':
         case 'TABLE_CLEANING':
         case 'TABLE_AVAILABLE':
           return {
@@ -278,6 +279,7 @@ export class NotificationEventService {
             voiceAnnounce: false,
             clickAction: '/counter',
           };
+        case 'CALL_WAITER':
         default:
           return {
             notify: false,
@@ -309,7 +311,10 @@ export class NotificationEventService {
         return ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'];
       case 'ORDER_READY':
         return ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'];
+      case 'ORDER_SERVED':
+        return ['counter', 'admin', 'owner'];
       case 'CALL_WAITER':
+        return ['waiter', 'admin', 'owner', 'customer'];
       case 'URGENT_ASSISTANCE':
         return ['waiter', 'counter', 'admin', 'owner', 'customer'];
       case 'REQUEST_BILL':
@@ -703,7 +708,8 @@ export class NotificationEventService {
         ? query(
             collection(db, 'notificationEvents'),
             where('restaurantId', '==', params.restaurantId),
-            where('tableSessionId', '==', params.tableSessionId)
+            where('tableSessionId', '==', params.tableSessionId),
+            limit(50)
           )
         : query(
             collection(db, 'notificationEvents'),

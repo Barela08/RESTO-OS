@@ -33,7 +33,7 @@ export class RouteErrorBoundary extends React.Component<
     if (this.state.hasError) {
       return (
         <div className="min-h-screen bg-[#F7F8FC] flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-white rounded-xl border border-slate-200 shadow-sm p-7 text-center space-y-4">
+          <div className="max-w-md w-full bg-white rounded-3xl border border-slate-200 shadow-lg p-7 text-center space-y-4">
             <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
               <AlertTriangle className="w-7 h-7" />
             </div>

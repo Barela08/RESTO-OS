@@ -7,8 +7,17 @@ import { Modal } from '../../components/ui/Modal';
 import { Input } from '../../components/ui/Input';
 import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
-import { DishImage } from '../../components/ui/DishImage';
-import { Plus, Clock } from 'lucide-react';
+import {
+  Utensils,
+  Plus,
+  Edit,
+  Trash2,
+  Clock,
+  Flame,
+  CheckCircle2,
+  XCircle,
+  Filter,
+} from 'lucide-react';
 
 export const AdminMenu: React.FC = () => {
   const [items, setItems] = useState<MenuItem[]>([]);
@@ -55,7 +64,7 @@ export const AdminMenu: React.FC = () => {
     setIsVeg(true);
     setSpicyLevel(0);
     setPrepTime(15);
-    setImageUrl('');
+    setImageUrl('https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=500');
     setDescription('');
     setIsModalOpen(true);
   };
@@ -157,7 +166,7 @@ export const AdminMenu: React.FC = () => {
         </div>
 
         {/* Dishes Table */}
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead>
@@ -180,11 +189,10 @@ export const AdminMenu: React.FC = () => {
                     <tr key={item.id} className="hover:bg-slate-50/50">
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-3">
-                          <DishImage
-                            src={item.image_url}
+                          <img
+                            src={item.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=100'}
                             alt={item.name}
-                            className="w-10 h-10 rounded-lg object-cover shrink-0"
-                            iconClassName="w-4 h-4"
+                            className="w-10 h-10 rounded-xl object-cover"
                           />
                           <div>
                             <div className="flex items-center gap-1.5">

@@ -84,19 +84,16 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
       {!isAudioUnlocked && (
         <div
           onClick={handleUnlockAudio}
-          className="bg-amber-500 text-slate-950 px-4 py-2.5 text-xs flex items-center justify-between gap-3 cursor-pointer hover:bg-amber-400 transition-colors border-b border-amber-600 sticky top-0 z-40"
+          className="bg-gradient-to-r from-brand-purple via-indigo-600 to-brand-orange text-white px-4 py-2.5 text-xs flex items-center justify-between cursor-pointer hover:opacity-95 transition-opacity shadow-md sticky top-0 z-40"
         >
           <div className="flex items-center gap-2 max-w-4xl mx-auto w-full">
-            <Volume2 className="w-4 h-4 text-slate-950 shrink-0" />
-            <span className="font-bold">
-              Audio alerts paused: Click to enable spoken order and service alerts on this {activeRole} terminal.
+            <Volume2 className="w-4 h-4 animate-bounce text-amber-300 shrink-0" />
+            <span className="font-extrabold tracking-wide">
+              Browser Autoplay Restriction: Click here to activate Real-Time Voice Announcements on this {activeRole} device.
             </span>
           </div>
-          <button
-            type="button"
-            className="px-3 py-1 bg-slate-950 text-white hover:bg-slate-900 rounded-lg text-xs font-bold shrink-0 whitespace-nowrap"
-          >
-            Enable Audio Alerts
+          <button className="px-3 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold shrink-0">
+            Enable Voice Alerts
           </button>
         </div>
       )}

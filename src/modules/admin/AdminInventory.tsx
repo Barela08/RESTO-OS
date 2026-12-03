@@ -3,7 +3,7 @@ import { dbAdapter } from '../../services/databaseAdapter';
 import { InventoryItem, Supplier } from '../../types';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { formatCurrency } from '../../utils/currency';
-import { AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Package, AlertTriangle, CheckCircle2, Truck } from 'lucide-react';
 
 export const AdminInventory: React.FC = () => {
   const [items, setItems] = useState<InventoryItem[]>([]);
@@ -22,7 +22,7 @@ export const AdminInventory: React.FC = () => {
           <p className="text-xs text-slate-500 mt-0.5">Ingredient quantities, stock thresholds and supplier relationships</p>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead>

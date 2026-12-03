@@ -20,6 +20,8 @@ import {
   CheckCircle2,
   AlertCircle,
   CreditCard,
+  ShoppingBag,
+  Sparkles,
 } from 'lucide-react';
 
 type FilterType = 'ALL' | 'COMPLETED' | 'PENDING' | 'CANCELLED' | 'PAID' | 'UNPAID';
@@ -110,11 +112,11 @@ export const CustomerOrdersPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 tabular-nums">
+    <div className="space-y-6">
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
             Order History & Active Tracking
           </h1>
           <p className="text-xs text-slate-500">
@@ -133,7 +135,7 @@ export const CustomerOrdersPage: React.FC = () => {
       </div>
 
       {reorderSuccessMsg && (
-        <div className="p-4 bg-green-50 border border-green-300 rounded-xl flex items-center gap-2.5 text-xs text-green-800 font-bold">
+        <div className="p-4 bg-green-50 border border-green-300 rounded-2xl flex items-center gap-2.5 text-xs text-green-800 font-bold animate-in fade-in">
           <CheckCircle2 className="w-5 h-5 text-green-600" />
           <span>{reorderSuccessMsg}</span>
         </div>
@@ -145,8 +147,8 @@ export const CustomerOrdersPage: React.FC = () => {
       {activeOrders.length > 0 && (
         <div className="space-y-3">
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-green-500" />
-            <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
+            <span className="w-2.5 h-2.5 rounded-full bg-green-500 animate-ping" />
+            <h2 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider">
               Active Orders In Progress ({activeOrders.length})
             </h2>
           </div>
@@ -155,7 +157,7 @@ export const CustomerOrdersPage: React.FC = () => {
             {activeOrders.map((order) => (
               <div
                 key={order.id}
-                className="bg-white rounded-2xl p-5 border border-amber-200 shadow-sm relative overflow-hidden flex flex-col justify-between"
+                className="bg-white rounded-3xl p-5 border border-amber-200 shadow-md relative overflow-hidden flex flex-col justify-between"
               >
                 <div className="flex items-start justify-between gap-2 mb-3">
                   <div>
@@ -225,7 +227,7 @@ export const CustomerOrdersPage: React.FC = () => {
         </div>
 
         {filteredOrders.length === 0 ? (
-          <div className="bg-white rounded-2xl p-10 text-center border border-slate-200 shadow-sm">
+          <div className="bg-white rounded-3xl p-10 text-center border border-slate-100 shadow-sm">
             <Receipt className="w-12 h-12 text-slate-300 mx-auto mb-2.5" />
             <h3 className="font-bold text-slate-900 text-base">No Orders Found</h3>
             <p className="text-xs text-slate-500 mt-1">
@@ -237,7 +239,7 @@ export const CustomerOrdersPage: React.FC = () => {
             {/* ============================================================== */}
             {/* DESKTOP TABLE VIEW (hidden on mobile, block on lg:table)       */}
             {/* ============================================================== */}
-            <div className="hidden lg:block bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="hidden lg:block bg-white rounded-3xl border border-slate-100 shadow-card overflow-hidden">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50/80 border-b border-slate-100 text-slate-500 font-extrabold uppercase tracking-wider text-[10px]">
@@ -325,7 +327,7 @@ export const CustomerOrdersPage: React.FC = () => {
                 return (
                   <div
                     key={order.id}
-                    className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3"
+                    className="bg-white rounded-3xl border border-slate-100 shadow-sm p-4 space-y-3"
                   >
                     <div className="flex items-start justify-between">
                       <div>

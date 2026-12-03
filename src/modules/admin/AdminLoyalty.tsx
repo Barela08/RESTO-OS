@@ -4,8 +4,8 @@ import { Customer, LoyaltyAccount, LoyaltyReward, RewardRedemption } from '../..
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
-import { formatDateTime } from '../../utils/date';
-import { Gift, CheckCircle2, Sliders, Save } from 'lucide-react';
+import { formatDate, formatDateTime } from '../../utils/date';
+import { Award, Users, Gift, Sparkles, CheckCircle2, Sliders, Save, Tag } from 'lucide-react';
 
 export const AdminLoyalty: React.FC = () => {
   const settings = dbAdapter.getSettings();
@@ -62,27 +62,27 @@ export const AdminLoyalty: React.FC = () => {
         </div>
 
         {/* Metric Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 tabular-nums">
-          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+          <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-card">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Registered Members</span>
             <p className="text-2xl font-extrabold text-slate-900 mt-1">{customers.length}</p>
           </div>
-          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-card">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Total Stamps Issued</span>
             <p className="text-2xl font-extrabold text-brand-orange mt-1">{totalStampsIssued}</p>
           </div>
-          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-card">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Unlocked Vouchers</span>
             <p className="text-2xl font-extrabold text-brand-purple mt-1">{rewards.length}</p>
           </div>
-          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-card">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Redeemed Rewards</span>
             <p className="text-2xl font-extrabold text-green-600 mt-1">{redemptions.length}</p>
           </div>
         </div>
 
         {/* Reward Program Configuration (Module 6.1) */}
-        <form onSubmit={handleSavePolicy} className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+        <form onSubmit={handleSavePolicy} className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-slate-100">
             <h3 className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
               <Sliders className="w-4 h-4 text-brand-orange" />
@@ -123,7 +123,7 @@ export const AdminLoyalty: React.FC = () => {
         </form>
 
         {/* Member Stamp Accounts */}
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
           <h3 className="font-extrabold text-slate-900 text-sm mb-4">Member Stamp Accounts</h3>
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
@@ -167,7 +167,7 @@ export const AdminLoyalty: React.FC = () => {
         </div>
 
         {/* Reward Redemptions Audit Log */}
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
           <h3 className="font-extrabold text-slate-900 text-sm mb-1 flex items-center gap-2">
             <Gift className="w-4 h-4 text-green-600" />
             <span>Reward Redemptions History</span>

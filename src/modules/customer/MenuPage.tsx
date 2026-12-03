@@ -4,17 +4,16 @@ import { useSessionStore } from '../../store/sessionStore';
 import { useCartStore } from '../../store/cartStore';
 import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { MenuItem, MenuAddon, MenuVariant, WaiterCall } from '../../types';
-import { WaiterCallRepository, mapFirestoreCallToWaiterCall } from '../../services/firebase/waiterCallRepository';
+import { MenuItem, MenuAddon, MenuVariant, WaiterCall, MenuCategory } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
-import { DishImage } from '../../components/ui/DishImage';
 import { Modal } from '../../components/ui/Modal';
 import {
   Search,
   Plus,
   Minus,
+  Sparkles,
   Flame,
   Clock,
   ShoppingBag,
@@ -23,6 +22,7 @@ import {
   AlertCircle,
   X,
   Check,
+  Receipt,
   UtensilsCrossed,
   PhoneCall,
 } from 'lucide-react';
@@ -31,7 +31,7 @@ export const MenuPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
-  const { isVerified, table, currentSession, verifyAndSetToken } = useSessionStore();
+  const { table, currentSession } = useSessionStore();
   const {
     items: cartItems,
     addItem,
@@ -45,11 +45,15 @@ export const MenuPage: React.FC = () => {
     getItemCount,
     specialInstructions,
     setSpecialInstructions,
+    getOrCreateCheckoutIdempotencyKey,
   } = useCartStore();
   const { customer } = useCustomerAuthStore();
 
-  const categories = dbAdapter.getCategories();
-  const allMenuItems = dbAdapter.getMenuItems();
+  const [categories, setCategories] = useState<MenuCategory[]>(() => dbAdapter.getCategories());
+  const [allMenuItems, setAllMenuItems] = useState<MenuItem[]>(() => dbAdapter.getMenuItems());
+  const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
+  const [settings, setSettings] = useState(() => dbAdapter.getSettings());
+  const [pageError, setPageError] = useState<string | null>(null);
 
   // Search & Filter state
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
@@ -65,19 +69,22 @@ export const MenuPage: React.FC = () => {
 
   // Cart Drawer modal state (for mobile)
   const isCartOpen = searchParams.get('cart') === 'open';
-  const customerName = customer?.full_name || currentSession?.customer_name || '';
-  const customerPhone = customer?.phone || currentSession?.customer_phone || '';
+  const [customerName, setCustomerName] = useState(customer?.full_name || currentSession?.customer_name || '');
+  const [customerPhone, setCustomerPhone] = useState(customer?.phone || currentSession?.customer_phone || '');
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [isCallingWaiter, setIsCallingWaiter] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
 
-  // Active waiter call state for current dining session
+  // Active waiter call state for current dining session (fed by session-scoped dbAdapter sync)
   const [activeWaiterCall, setActiveWaiterCall] = useState<WaiterCall | undefined>(() =>
     currentSession ? dbAdapter.getActiveWaiterCallForSession(currentSession.id) : undefined
   );
 
   useEffect(() => {
     const update = () => {
+      setCategories([...dbAdapter.getCategories()]);
+      setAllMenuItems([...dbAdapter.getMenuItems()]);
+      setRestaurant({ ...dbAdapter.getRestaurant() });
+      setSettings({ ...dbAdapter.getSettings() });
       if (currentSession) {
         setActiveWaiterCall(dbAdapter.getActiveWaiterCallForSession(currentSession.id));
       } else {
@@ -85,39 +92,13 @@ export const MenuPage: React.FC = () => {
       }
     };
     update();
-    const unsubLocal = dbAdapter.subscribe(update);
-
-    let unsubFirestore = () => {};
-    if (currentSession) {
-      const restaurantId = currentSession.restaurant_id || dbAdapter.getRestaurant().id || 'rest-001-main';
-      unsubFirestore = WaiterCallRepository.subscribeToCallForSession(
-        restaurantId,
-        currentSession.id,
-        (firestoreCall) => {
-          if (firestoreCall) {
-            const mapped = mapFirestoreCallToWaiterCall(firestoreCall);
-            dbAdapter.syncFirestoreWaiterCalls([mapped]);
-            setActiveWaiterCall(mapped);
-          } else {
-            setActiveWaiterCall(dbAdapter.getActiveWaiterCallForSession(currentSession.id));
-          }
-        },
-        (err) => {
-          console.warn('[MenuPage] Waiter call subscription notice:', err);
-        }
-      );
-    }
-
-    return () => {
-      unsubLocal();
-      unsubFirestore();
-    };
+    return dbAdapter.subscribe(update);
   }, [currentSession]);
 
   const handleCallWaiter = async () => {
-    setActionError(null);
+    setPageError(null);
     if (!currentSession) {
-      setActionError('Please select or scan a dining table first.');
+      setPageError('Please select or scan a dining table QR first.');
       return;
     }
     setIsCallingWaiter(true);
@@ -127,19 +108,11 @@ export const MenuPage: React.FC = () => {
         requestType: 'CALL_WAITER',
       });
     } catch (err: unknown) {
-      setActionError((err as Error).message || 'Unable to notify waitstaff. Please try again.');
+      setPageError((err as Error).message || 'Failed to call waiter. Please try again.');
     } finally {
       setIsCallingWaiter(false);
     }
   };
-
-  // Listen to QR Token in URL
-  useEffect(() => {
-    const token = searchParams.get('token');
-    if (token && !isVerified) {
-      verifyAndSetToken(token);
-    }
-  }, [searchParams, isVerified, verifyAndSetToken]);
 
   // Sync category param from URL
   useEffect(() => {
@@ -203,16 +176,16 @@ export const MenuPage: React.FC = () => {
   };
 
   const handlePlaceOrder = async () => {
-    setActionError(null);
+    setPageError(null);
     if (!currentSession) {
-      setActionError('Please select or scan a dining table first.');
+      setPageError('Please select or scan a dining table QR before placing an order.');
       return;
     }
     if (cartItems.length === 0) return;
 
     setIsSubmittingOrder(true);
     try {
-      const idempotencyKey = `idem-${currentSession.id}-${Date.now()}`;
+      const idempotencyKey = getOrCreateCheckoutIdempotencyKey(currentSession.id);
       const order = await dbAdapter.placeOrderAsync({
         tableSessionId: currentSession.id,
         items: cartItems.map((i) => ({
@@ -232,49 +205,45 @@ export const MenuPage: React.FC = () => {
       setSearchParams({});
       navigate(`/order/track/${order.id}`);
     } catch (err: unknown) {
-      setActionError((err as Error).message || 'Failed to place order');
+      setPageError((err as Error).message || 'Failed to place order. Please retry.');
     } finally {
       setIsSubmittingOrder(false);
     }
   };
 
   const subtotal = getSubtotal();
-  const cgst = getCGST();
-  const sgst = getSGST();
-  const total = getTotal();
+  const cgstRate = settings.cgst_rate ?? 2.5;
+  const sgstRate = settings.sgst_rate ?? 2.5;
+  const cgst = getCGST(cgstRate);
+  const sgst = getSGST(sgstRate);
+  const total = getTotal(cgstRate, sgstRate);
   const itemCount = getItemCount();
 
   return (
-    <div className="space-y-6 tabular-nums">
-      {actionError && (
-        <div className="px-4 py-3 rounded-xl border border-red-200 bg-red-50 text-red-800 text-xs font-semibold flex items-center justify-between">
-          <span className="flex items-center gap-2">
+    <div className="space-y-6">
+      {pageError && (
+        <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
-            <span>{actionError}</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setActionError(null)}
-            className="text-red-600 hover:text-red-800 ml-3"
-            aria-label="Dismiss message"
-          >
-            <X className="w-4 h-4" />
+            <span>{pageError}</span>
+          </div>
+          <button onClick={() => setPageError(null)} className="text-[11px] font-bold underline">
+            Dismiss
           </button>
         </div>
       )}
-
       {/* Table Service & Call Waiter Status Bar */}
       {table && (
-        <div className="bg-orange-50/70 border border-orange-200 rounded-2xl p-3.5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+        <div className="bg-gradient-to-r from-orange-50 via-amber-50 to-orange-50 border border-orange-200/80 rounded-2xl p-3.5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-brand-orange text-white flex items-center justify-center font-bold text-sm flex-shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-orange-500 text-white flex items-center justify-center font-extrabold text-sm shadow-md flex-shrink-0">
               {table.table_number}
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h4 className="font-bold text-slate-900 text-sm">Table {table.table_number}</h4>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-orange-100 text-brand-orange border border-orange-200">
-                  Active Session
+                <h4 className="font-extrabold text-slate-900 text-sm">Table {table.table_number}</h4>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-100 text-brand-orange border border-orange-200">
+                  Active Dining Session
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -284,23 +253,23 @@ export const MenuPage: React.FC = () => {
                     : ['ACCEPTED', 'ACKNOWLEDGED'].includes(activeWaiterCall.status)
                     ? `Request accepted by ${activeWaiterCall.assigned_waiter_name || 'Waiter'} • Attending soon`
                     : activeWaiterCall.status === 'ARRIVED'
-                    ? 'Waiter has arrived at your table'
-                    : 'Waiter is on the way to your table'
-                  : 'Need water, cutlery, or table assistance?'}
+                    ? 'Waiter has arrived at your table!'
+                    : 'Waiter is on the way to your table!'
+                  : 'Need napkins, water, or order help?'}
               </p>
             </div>
           </div>
 
           <div className="w-full sm:w-auto flex items-center gap-2">
             {activeWaiterCall ? (
-              <div className={`w-full sm:w-auto flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border ${
+              <div className={`w-full sm:w-auto flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-extrabold border ${
                 ['ARRIVED'].includes(activeWaiterCall.status)
                   ? 'bg-emerald-600 text-white border-emerald-700'
                   : ['ON_THE_WAY', 'IN_PROGRESS'].includes(activeWaiterCall.status)
-                  ? 'bg-purple-600 text-white border-purple-700'
+                  ? 'bg-purple-600 text-white border-purple-700 animate-pulse'
                   : ['ACCEPTED', 'ACKNOWLEDGED'].includes(activeWaiterCall.status)
                   ? 'bg-blue-600 text-white border-blue-700'
-                  : 'bg-amber-500 text-white border-amber-600'
+                  : 'bg-amber-500 text-white border-amber-600 animate-pulse'
               }`}>
                 <PhoneCall className="w-3.5 h-3.5 flex-shrink-0" />
                 <span>
@@ -317,7 +286,7 @@ export const MenuPage: React.FC = () => {
               <button
                 onClick={handleCallWaiter}
                 disabled={isCallingWaiter}
-                className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-brand-orange hover:bg-orange-600 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-colors"
+                className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-brand-orange hover:bg-orange-600 active:scale-95 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm transition-all"
               >
                 <PhoneCall className="w-3.5 h-3.5" />
                 <span>{isCallingWaiter ? 'Calling Floor Staff...' : 'Call Waiter'}</span>
@@ -328,7 +297,7 @@ export const MenuPage: React.FC = () => {
       )}
 
       {/* Search & Veg Filter Bar */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+      <div className="bg-white p-4 rounded-3xl border border-slate-100 shadow-sm space-y-3">
         <div className="relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
@@ -393,7 +362,7 @@ export const MenuPage: React.FC = () => {
         {/* Left Food Grid */}
         <div className="flex-1 min-w-0">
           {filteredItems.length === 0 ? (
-            <div className="bg-white rounded-2xl p-12 text-center border border-slate-200">
+            <div className="bg-white rounded-3xl p-12 text-center border border-slate-100">
               <UtensilsCrossed className="w-12 h-12 text-slate-300 mx-auto mb-3" />
               <h3 className="font-bold text-slate-900 text-base">No Dishes Found</h3>
               <p className="text-xs text-slate-500 mt-1">
@@ -420,29 +389,29 @@ export const MenuPage: React.FC = () => {
                 return (
                   <div
                     key={item.id}
-                    className="bg-white rounded-2xl border border-slate-200 shadow-sm hover:border-orange-200 transition-colors overflow-hidden flex flex-col justify-between group"
+                    className="bg-white rounded-3xl border border-slate-100 shadow-card hover:shadow-card-hover transition-all overflow-hidden flex flex-col justify-between group"
                   >
                     {/* Food Photo Header */}
                     <div
                       className="relative h-44 w-full overflow-hidden cursor-pointer bg-slate-100"
                       onClick={() => handleOpenCustomize(item)}
                     >
-                      <DishImage
+                      <img
                         src={item.image_url}
                         alt={item.name}
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         loading="lazy"
                         decoding="async"
                       />
                       <div className="absolute top-3 left-3 flex items-center gap-1.5">
                         <VegNonVegBadge isVeg={item.is_veg} />
                         {item.is_popular && (
-                          <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-bold uppercase tracking-wider flex items-center gap-0.5 shadow-sm">
-                            <Flame className="w-2.5 h-2.5" /> Popular
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-0.5 shadow-sm">
+                            <Sparkles className="w-2.5 h-2.5" /> Popular
                           </span>
                         )}
                       </div>
-                      <div className="absolute bottom-2 right-2 bg-slate-900/85 text-white px-2 py-0.5 rounded-lg text-[10px] font-semibold flex items-center gap-1">
+                      <div className="absolute bottom-2 right-2 bg-black/60 backdrop-blur-sm text-white px-2 py-0.5 rounded-lg text-[10px] font-semibold flex items-center gap-1">
                         <Clock className="w-3 h-3 text-amber-400" />
                         <span>{item.prep_time_minutes} min</span>
                       </div>
@@ -517,20 +486,20 @@ export const MenuPage: React.FC = () => {
         {/* DESKTOP STICKY SIDE CART PANEL (lg:block)                      */}
         {/* ============================================================== */}
         <aside className="hidden lg:block w-96 flex-shrink-0 sticky top-24 self-start">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+          <div className="bg-white rounded-3xl border border-orange-100 shadow-card p-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100 mb-4">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-orange-100 text-brand-orange flex items-center justify-center">
                   <ShoppingBag className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-slate-900 text-base leading-tight">My Dining Bag</h3>
+                  <h3 className="font-extrabold text-slate-900 text-base leading-tight">My Dining Bag</h3>
                   <p className="text-[11px] text-slate-500 font-medium">
                     {table ? `Table ${table.table_number}` : 'Select table to order'}
                   </p>
                 </div>
               </div>
-              <span className="px-2.5 py-1 rounded-md bg-orange-50 text-brand-orange font-bold text-xs">
+              <span className="px-2.5 py-1 rounded-full bg-orange-50 text-brand-orange font-black text-xs">
                 {itemCount} {itemCount === 1 ? 'item' : 'items'}
               </span>
             </div>
@@ -540,7 +509,7 @@ export const MenuPage: React.FC = () => {
                 <ShoppingBag className="w-12 h-12 text-slate-300 mx-auto mb-2.5" />
                 <p className="font-bold text-slate-700 text-sm">Your Bag is Empty</p>
                 <p className="text-xs text-slate-400 mt-1 max-w-[200px] mx-auto">
-                  Click 'Add' on any dish to begin building your order.
+                  Click 'Add' on any dish to begin building your meal.
                 </p>
               </div>
             ) : (
@@ -548,7 +517,7 @@ export const MenuPage: React.FC = () => {
                 {/* Cart Items List */}
                 <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
                   {cartItems.map((item) => (
-                    <div key={item.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 text-xs">
+                    <div key={item.id} className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs">
                       <div className="flex items-start justify-between gap-2 mb-1.5">
                         <div>
                           <p className="font-bold text-slate-900">{item.menu_item.name}</p>
@@ -563,7 +532,7 @@ export const MenuPage: React.FC = () => {
                             </p>
                           )}
                         </div>
-                        <span className="font-bold text-slate-900">
+                        <span className="font-extrabold text-slate-900">
                           {formatCurrency(item.total_price)}
                         </span>
                       </div>
@@ -620,14 +589,14 @@ export const MenuPage: React.FC = () => {
                     <span className="font-semibold text-slate-900">{formatCurrency(subtotal)}</span>
                   </div>
                   <div className="flex justify-between text-slate-500 text-[11px]">
-                    <span>CGST (2.5%)</span>
+                    <span>CGST ({cgstRate}%)</span>
                     <span>{formatCurrency(cgst)}</span>
                   </div>
                   <div className="flex justify-between text-slate-500 text-[11px]">
-                    <span>SGST (2.5%)</span>
+                    <span>SGST ({sgstRate}%)</span>
                     <span>{formatCurrency(sgst)}</span>
                   </div>
-                  <div className="flex justify-between text-slate-900 font-bold text-sm pt-2 border-t border-slate-200">
+                  <div className="flex justify-between text-slate-900 font-extrabold text-sm pt-2 border-t border-slate-200">
                     <span>Final Total</span>
                     <span className="text-brand-orange">{formatCurrency(total)}</span>
                   </div>
@@ -718,7 +687,7 @@ export const MenuPage: React.FC = () => {
                 <span className="font-semibold text-slate-900">{formatCurrency(subtotal)}</span>
               </div>
               <div className="flex justify-between text-slate-500 text-[11px]">
-                <span>Taxes (CGST 2.5% + SGST 2.5%)</span>
+                <span>Taxes (CGST {cgstRate}% + SGST {sgstRate}%)</span>
                 <span>{formatCurrency(cgst + sgst)}</span>
               </div>
               <div className="flex justify-between text-slate-900 font-extrabold text-sm pt-2 border-t border-slate-200">
@@ -750,8 +719,8 @@ export const MenuPage: React.FC = () => {
           description="Portions, add-ons and special cooking instructions"
         >
           <div className="space-y-4">
-            <div className="relative h-44 rounded-xl overflow-hidden bg-slate-100">
-              <DishImage
+            <div className="relative h-44 rounded-2xl overflow-hidden bg-slate-100">
+              <img
                 src={customizingItem.image_url}
                 alt={customizingItem.name}
                 className="w-full h-full object-cover"

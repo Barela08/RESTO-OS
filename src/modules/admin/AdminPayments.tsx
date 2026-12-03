@@ -9,6 +9,7 @@ import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import {
+  CreditCard,
   Printer,
   FileText,
   ShieldCheck,
@@ -16,6 +17,8 @@ import {
   XCircle,
   Clock,
   Volume2,
+  AlertTriangle,
+  QrCode,
 } from 'lucide-react';
 
 export const AdminPayments: React.FC = () => {
@@ -116,7 +119,7 @@ export const AdminPayments: React.FC = () => {
         {/* TAB 1: AUDITED PAYMENT & INVOICE LEDGER                        */}
         {/* ============================================================== */}
         {activeTab === 'LEDGER' && (
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead>
@@ -190,7 +193,7 @@ export const AdminPayments: React.FC = () => {
         {/* ============================================================== */}
         {activeTab === 'VERIFICATIONS' && (
           <div className="space-y-4">
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+            <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
               <h3 className="font-extrabold text-slate-900 text-sm mb-1 flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-brand-orange" />
                 <span>UPI Payment Verification Requests</span>
@@ -247,7 +250,7 @@ export const AdminPayments: React.FC = () => {
                                   ? 'bg-green-100 text-green-800'
                                   : req.status === 'REJECTED'
                                   ? 'bg-red-100 text-red-800'
-                                  : 'bg-amber-100 text-amber-800'
+                                  : 'bg-amber-100 text-amber-800 animate-pulse'
                               }`}
                             >
                               {req.status === 'APPROVED' && <CheckCircle2 className="w-3 h-3" />}
@@ -278,7 +281,7 @@ export const AdminPayments: React.FC = () => {
         {/* TAB 3: VOICE EVENT HISTORY (MODULE 1.7 / 6.1)                  */}
         {/* ============================================================== */}
         {activeTab === 'EVENTS' && (
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
+          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
             <h3 className="font-extrabold text-slate-900 text-sm mb-1 flex items-center gap-2">
               <Volume2 className="w-4 h-4 text-brand-purple" />
               <span>Voice Announcement Event Stream</span>

@@ -9,25 +9,26 @@ import {
   EyeOff,
   AlertCircle,
   ShieldCheck,
+  ShieldAlert,
+  Sparkles,
   HelpCircle,
   KeyRound,
-  ChevronDown,
-  ChevronUp,
 } from 'lucide-react';
 import { getDashboardForRole } from '../../app/guards/RoleBasedGuard';
 
 export const StaffLoginPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { loginAsync } = useAuthStore();
+  const { loginAsync, authError } = useAuthStore();
 
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const stateError = (location.state as { error?: string } | null)?.error || authError || null;
+  const [errorMessage, setErrorMessage] = useState<string | null>(stateError);
   const [lockedUntil, setLockedUntil] = useState<string | null>(null);
-  const [showDevGuide, setShowDevGuide] = useState(false);
+  const [showDemoAccounts, setShowDemoAccounts] = useState(false);
   const [forgotPasswordMsg, setForgotPasswordMsg] = useState(false);
 
   // If redirected from a guarded page, preserve intended destination if authorized
@@ -75,7 +76,7 @@ export const StaffLoginPage: React.FC = () => {
     }
   };
 
-  const handleFillCredentials = (username: string, pass: string) => {
+  const handleFillDemo = (username: string, pass: string) => {
     setLoginId(username);
     setPassword(pass);
     setErrorMessage(null);
@@ -83,21 +84,21 @@ export const StaffLoginPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#0B1220] flex items-center justify-center p-4 text-white font-sans select-none">
-      <div className="max-w-md w-full bg-[#111827] border border-slate-800 rounded-2xl p-8 shadow-elevated relative">
+      <div className="max-w-md w-full bg-[#111827] border border-slate-800 rounded-3xl p-8 shadow-2xl relative">
         {/* Brand Header */}
         <div className="text-center mb-6">
-          <div className="w-12 h-12 rounded-xl bg-brand-orange flex items-center justify-center text-white font-black text-lg mx-auto mb-3">
+          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-brand-orange via-amber-500 to-brand-purple flex items-center justify-center text-white font-black text-xl mx-auto mb-3 shadow-lg ring-4 ring-slate-800/80">
             R
           </div>
           <h1 className="text-2xl font-black tracking-wide text-white">RESTO OS</h1>
           <p className="text-xs text-slate-400 mt-1 font-medium">
-            Staff Terminal & Management Authentication
+            Unified Staff Terminal & Management Authentication
           </p>
         </div>
 
         {/* Error / Lockout Banner */}
         {errorMessage && (
-          <div className="mb-4 p-3.5 bg-red-950/80 border border-red-800 text-red-200 rounded-xl text-xs flex items-start gap-2.5">
+          <div className="mb-4 p-3.5 bg-red-950/80 border border-red-800 text-red-200 rounded-2xl text-xs flex items-start gap-2.5 shadow-sm animate-pulse-subtle">
             <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
             <div className="flex-1">
               <p className="font-bold">{errorMessage}</p>
@@ -198,31 +199,31 @@ export const StaffLoginPage: React.FC = () => {
           <span className="font-mono text-[10px]">Brute-Force Protected</span>
         </div>
 
-        {/* Development Environment Helper (excluded from production builds) */}
+        {/* Development Evaluator Helper Accordion (hidden in production) */}
         {import.meta.env.DEV && (
           <div className="mt-4 pt-3 border-t border-slate-800/60">
             <button
               type="button"
-              onClick={() => setShowDevGuide(!showDevGuide)}
+              onClick={() => setShowDemoAccounts(!showDemoAccounts)}
               className="w-full flex items-center justify-between text-[11px] text-slate-400 hover:text-slate-200 transition-colors py-1"
             >
               <span className="flex items-center gap-1.5 font-bold">
                 <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-                <span>Local Development Accounts</span>
+                <span>Development Credentials Guide</span>
               </span>
-              {showDevGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              <span className="text-xs">{showDemoAccounts ? '▲ Hide' : '▼ View'}</span>
             </button>
 
-            {showDevGuide && (
-              <div className="mt-2.5 p-3 bg-slate-900/90 border border-slate-800 rounded-xl space-y-2 text-[11px]">
+            {showDemoAccounts && (
+              <div className="mt-2.5 p-3 bg-slate-900/90 border border-slate-800 rounded-2xl space-y-2 text-[11px]">
                 <p className="text-slate-400 text-[10px] font-medium mb-1.5">
-                  Local test accounts (development build only):
+                  Development test credentials with automated terminal redirection:
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => handleFillCredentials('counter', 'Counter@2026!')}
+                    onClick={() => handleFillDemo('counter', 'Counter@2026!')}
                     className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700/80 text-left border border-slate-700/60 flex items-center justify-between transition-all"
                   >
                     <div>
@@ -234,7 +235,7 @@ export const StaffLoginPage: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => handleFillCredentials('waiter', 'Waiter@2026!')}
+                    onClick={() => handleFillDemo('waiter', 'Waiter@2026!')}
                     className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700/80 text-left border border-slate-700/60 flex items-center justify-between transition-all"
                   >
                     <div>
@@ -246,7 +247,7 @@ export const StaffLoginPage: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => handleFillCredentials('kitchen', 'Kitchen@2026!')}
+                    onClick={() => handleFillDemo('kitchen', 'Kitchen@2026!')}
                     className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700/80 text-left border border-slate-700/60 flex items-center justify-between transition-all"
                   >
                     <div>
@@ -258,7 +259,7 @@ export const StaffLoginPage: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => handleFillCredentials('admin', 'Admin@2026!')}
+                    onClick={() => handleFillDemo('admin', 'Admin@2026!')}
                     className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700/80 text-left border border-slate-700/60 flex items-center justify-between transition-all"
                   >
                     <div>
@@ -270,7 +271,7 @@ export const StaffLoginPage: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => handleFillCredentials('owner', 'Owner@2026!')}
+                    onClick={() => handleFillDemo('owner', 'Owner@2026!')}
                     className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700/80 text-left border border-slate-700/60 flex items-center justify-between transition-all col-span-1 sm:col-span-2"
                   >
                     <div>

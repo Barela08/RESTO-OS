@@ -10,6 +10,7 @@ import {
 } from '../../services/firebase/notificationEventService';
 import { fcmService } from '../../services/firebase/fcmService';
 import { deviceRegistrationService } from '../../services/firebase/deviceRegistrationService';
+import { getFirebaseRuntimeInfo } from '../../lib/firebase';
 import { FirestoreDeviceRegistration, FirestoreNotificationEvent } from '../../types/firestore';
 import { formatDateTime } from '../../utils/date';
 import {
@@ -37,6 +38,8 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
   const [recoveredPending, setRecoveredPending] = useState<FirestoreNotificationEvent[]>([]);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const runtimeInfo = getFirebaseRuntimeInfo();
+  const [syncDiag, setSyncDiag] = useState(() => dbAdapter.getSyncDiagnostics());
 
   const loadDevicesAndPending = useCallback(async () => {
     const [devList, pendingList] = await Promise.all([
@@ -50,6 +53,7 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
   useEffect(() => {
     let active = true;
     const unsub = notificationEventService.subscribeDiagnostics(setDiag);
+    const unsubDb = dbAdapter.subscribe(() => setSyncDiag(dbAdapter.getSyncDiagnostics()));
     Promise.all([
       deviceRegistrationService.getActiveDevicesForRestaurant(restaurantId),
       notificationEventService.recoverPendingEvents(restaurantId),
@@ -63,6 +67,7 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
     return () => {
       active = false;
       unsub();
+      unsubDb();
     };
   }, [restaurantId]);
 
@@ -105,16 +110,22 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
 
   const handleReconnectListeners = async () => {
     setBusyAction('reconnect');
-    dbAdapter.reinitializeFirestoreSync(restaurantId, true);
+    dbAdapter.startFirestoreSyncForContext({
+      role: currentProfile?.role_id || 'admin',
+      restaurantId,
+      staffId: currentProfile?.staff_id || currentProfile?.id,
+      force: true,
+    });
     notificationEventService.startListening({
       restaurantId,
       role: currentProfile?.role_id || 'admin',
       userId: currentProfile?.id || null,
       getVoiceSettings: () => dbAdapter.getVoiceSettings(),
     });
+    setSyncDiag(dbAdapter.getSyncDiagnostics());
     await loadDevicesAndPending();
     setBusyAction(null);
-    setFeedback({ type: 'success', text: 'Re-registered all Firestore and persistent notification listeners.' });
+    setFeedback({ type: 'success', text: 'Re-registered all role-scoped Firestore and notification listeners.' });
   };
 
   const handleRetryEvent = async (eventId: string) => {
@@ -185,8 +196,8 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
         )}
 
         {/* Top Diagnostics Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-1.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-1.5">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
               <span>Firestore Sync</span>
               {diag.firestoreConnected === 'CONNECTED' ? (
@@ -197,24 +208,27 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
             </div>
             <p className="text-lg font-black text-slate-900">{diag.firestoreConnected}</p>
             <p className="text-[11px] text-slate-500">
-              RTDB Presence: <strong className="text-slate-700">{diag.rtdbConnected}</strong>
+              Project: <strong className="font-mono text-slate-700">{runtimeInfo.projectId || 'Not configured'}</strong>
+            </p>
+            <p className="text-[11px] text-slate-500">
+              RTDB Presence: <strong className="text-slate-700">{runtimeInfo.hasRtdb ? diag.rtdbConnected : 'Disabled'}</strong>
             </p>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-1.5">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-1.5">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
               <span>Current Device Context</span>
               <Smartphone className="w-4 h-4 text-brand-purple" />
             </div>
             <p className="text-sm font-black text-slate-900 uppercase">
-              {diag.role || currentProfile?.role_id || 'Unassigned'} • {diag.deviceType}
+              {syncDiag.activeContext?.role || diag.role || currentProfile?.role_id || 'Unassigned'} • {diag.deviceType}
             </p>
             <p className="text-[11px] font-mono text-slate-500 truncate" title={diag.deviceId}>
-              ID: {diag.deviceId}
+              ID: {diag.deviceId} • {syncDiag.activeListeners.length} Listeners
             </p>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-1.5">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-1.5">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
               <span>Web Push (FCM)</span>
               <Bell className="w-4 h-4 text-brand-orange" />
@@ -227,7 +241,7 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
             </p>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-1.5">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-1.5">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
               <span>Event Delivery Queue</span>
               <Activity className="w-4 h-4 text-blue-600" />

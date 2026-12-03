@@ -3,6 +3,7 @@ import { RestaurantTable, TableQRToken } from '../../types';
 import { QRService } from '../../services/qrService';
 import { Button } from '../ui/Button';
 import { Download, RefreshCw, AlertTriangle } from 'lucide-react';
+import { formatDate } from '../../utils/date';
 
 interface QRCardProps {
   table: RestaurantTable;
@@ -23,10 +24,11 @@ export const QRCard: React.FC<QRCardProps> = ({
 
   useEffect(() => {
     if (token) {
-      const orderUrl = `${window.location.origin}/order?token=${token.token_hash}`;
+      const restId = table.restaurant_id || 'rest-001-main';
+      const orderUrl = `${window.location.origin}/order?restaurantId=${encodeURIComponent(restId)}&tableId=${encodeURIComponent(table.id)}&token=${encodeURIComponent(token.token_hash)}`;
       QRService.generateQRCodeDataUrl(orderUrl).then(setQrDataUrl);
     }
-  }, [token]);
+  }, [token, table.id, table.restaurant_id]);
 
   const handleDownload = () => {
     if (!qrDataUrl) return;
@@ -37,7 +39,7 @@ export const QRCard: React.FC<QRCardProps> = ({
   };
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 flex flex-col items-center text-center relative overflow-hidden transition-colors hover:border-slate-300 print:border-none print:shadow-none tabular-nums">
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-card p-5 flex flex-col items-center text-center relative overflow-hidden transition-all hover:shadow-card-hover print:border-none print:shadow-none">
       {/* Table Badge */}
       <div className="w-full flex items-center justify-between mb-3">
         <span className="px-2.5 py-1 bg-slate-900 text-white rounded-lg text-xs font-bold tracking-wider">
