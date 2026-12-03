@@ -1,0 +1,1393 @@
+CRITICAL BUG FIX: RESTO OS CROSS-DEVICE REAL-TIME SYNCHRONIZATION
+Repository: Barela08/RESTO-OS
+Production deployment: https://restoos-kohl.vercel.app
+Current critical problem
+The application works when Customer, Waiter, Kitchen and Counter are operated on the same device/browser.
+But when different roles use separate devices:
+Customer scans the table QR and places an order, but Kitchen/Waiter/Counter do not receive it.
+Customer presses Call Waiter, but the Waiter on another device receives nothing.
+Waiter logged in on a different mobile is not properly connected to the restaurant system.
+Cross-device real-time updates fail.
+Same-device testing gives a false impression that everything works.
+This is a production-critical synchronization bug.
+Do not apply superficial notification fixes. Find and fix the actual root cause.
+First investigate the complete architecture
+Inspect:
+Firebase initialization and configuration.
+Firestore repositories.
+Realtime Database integration.
+Authentication and role resolution.
+Restaurant and staff membership mapping.
+QR token verification.
+Table and active session management.
+Order creation.
+Kitchen ticket creation.
+Waiter call creation.
+Counter order register.
+Real-time listeners and cleanup.
+Notification delivery and acknowledgement.
+Firestore security rules and database indexes.
+Vercel environment configuration.
+Identify whether any critical functionality depends on:
+localStorage
+sessionStorage
+BroadcastChannel
+React Context/local state without backend persistence
+in-memory mock data
+local demo database
+same-browser event listeners
+These mechanisms must never be the source of truth for communication between separate devices.
+Correct backend architecture
+Use Firebase Firestore as the authoritative shared database.
+Use Firebase Realtime Database only for optional presence, connection status and lightweight live signals.
+Use Firestore foreground real-time listeners for active application screens.
+All business events must be persisted centrally and scoped by restaurantId.
+Required collections/entities:
+restaurants
+users
+staff
+restaurantTables
+tableSessions
+orders
+orderItems
+kitchenTickets
+waiterCalls
+payments
+notificationEvents
+orderStatusHistory
+auditLogs
+Reuse the existing schema where possible. Do not create duplicate collections or migrate production data unnecessarily.
+Customer QR ordering – must work across devices
+When a customer scans a QR:
+Validate the restaurantId, tableId and QR token.
+Verify that the restaurant and table are valid.
+Do not occupy the table just because the QR is scanned.
+Customer adds items to cart.
+On order submission, validate all items, quantities, availability and authoritative prices on the backend.
+Persist the order and its items.
+Create or attach to the correct active table session.
+Create the kitchen ticket.
+Persist corresponding notification events.
+Ensure all authorized devices can receive the same order.
+Use atomic Firestore transactions or batched writes where appropriate.
+Generate a unique orderId and idempotency key to prevent duplicate orders.
+Waiter call – must work across devices
+When Customer presses Call Waiter:
+Validate the QR and active table context.
+Persist a waiterCall document in Firestore.
+Include restaurantId, tableId, tableNumber, sessionId, callId, status and createdAt.
+Subscribe all authorized Waiter devices to the correct restaurant's pending waiter calls.
+Deliver the alert to the Waiter device, regardless of which mobile or computer is being used.
+Show table number and call reason.
+Allow the Waiter to accept, resolve or cancel the call.
+Synchronize call status across all authorized devices.
+Prevent duplicate calls from repeated clicks.
+Do not depend on the customer's device directly contacting the waiter's device.
+Waiter device connection
+A Waiter must be able to log in on a separate mobile device and receive restaurant events.
+Verify:
+Correct Firebase Auth identity.
+Correct staff profile.
+Correct restaurantId membership.
+Correct role and permissions.
+Correct Firestore query scope.
+Listener starts after authentication and role resolution.
+Listener remains active while the relevant screen is open.
+Listener is cleaned up on logout or restaurant switching.
+Reconnection automatically reloads pending calls and active orders.
+Do not identify a Waiter using a hardcoded demo user or local browser state.
+Support multiple authorized Waiter devices if the existing access policy permits it.
+Role-specific event routing
+Implement and verify this event matrix:
+Event Customer Waiter Kitchen Counter Owner
+New order Status update Alert New ticket New order Update
+Waiter call Status update Alert No alert No alert Optional
+Preparing Status No alert Update Update Update
+Ready for handover Status Alert Update Update Update
+Payment received Payment status Update if needed No alert Alert Update
+Table closed Session closed Update Update Billing history Update
+Do not send every event to every role.
+Firestore real-time listeners
+Use onSnapshot() for the relevant authorized queries.
+Requirements:
+Query by restaurantId.
+Filter by correct status and session where required.
+Never subscribe to every restaurant's data.
+Avoid duplicate subscriptions.
+Unsubscribe on component unmount and logout.
+Handle permission-denied errors visibly.
+Handle offline, reconnecting and listener failure states.
+On reconnect, fetch pending events and current active records.
+Deduplicate events using eventId.
+Do not depend only on a new-event listener; existing pending events must also be recovered.
+Verify that Firestore listeners are actually running on separate devices.
+Notification system
+Separate these three things:
+Database event persistence.
+Foreground real-time UI updates.
+Background push notifications.
+For the foreground:
+Use Firestore listeners.
+Display notifications in the correct role dashboard.
+Play sound/vibration only on the intended staff device.
+Do not play waiter/counter/kitchen alert sounds on Customer devices.
+For background:
+Review the existing FCM implementation.
+Do not claim that a notification was delivered merely because an event was written.
+Implement secure server-side push delivery only if supported by the current hosting and budget constraints.
+Never expose Firebase Admin credentials in frontend code.
+Do not send FCM messages directly from an untrusted client.
+Respect browser notification permissions and background execution limitations.
+IMPORTANT BUDGET CONSTRAINT:
+The project must remain compatible with Firebase Spark and ₹0 monthly infrastructure budget. Do not introduce a mandatory Cloud Functions Blaze dependency. Foreground Firestore synchronization must work independently of FCM background delivery.
+Security and tenant isolation
+Enforce restaurant membership and role authorization through Firestore Security Rules.
+Customer QR access must be limited to the authorized restaurant/table/session.
+A user must never access another restaurant by changing a URL, restaurantId or document ID.
+Do not trust client-supplied role, restaurantId, item price or payment status.
+Prevent unauthorized writes and cross-restaurant listeners.
+Preserve all existing security rules and strengthen them where required.
+Debugging and diagnostics
+Add structured development diagnostics for:
+Firebase projectId.
+Authentication state.
+Current user role.
+Authorized restaurantId.
+Device connection state.
+Firestore listener subscription state.
+Listener errors.
+Event creation and event acknowledgement.
+Order and waiterCall IDs.
+Never log passwords, tokens, service account credentials or sensitive customer data.
+Identify whether the failure is caused by:
+Different Firebase projects on different builds.
+Incorrect Vercel environment variables.
+Firestore writes failing.
+Security Rules rejecting listeners.
+Wrong restaurantId mapping.
+Missing Firestore indexes.
+Listeners not starting.
+Queries using incorrect filters.
+Local-only data sources.
+Incorrect session/table association.
+Do not hide or swallow Firebase errors.
+Mandatory separate-device testing
+Test using independent devices and browser sessions, not multiple tabs sharing one session.
+Test A:
+Device 1: Customer mobile.
+Device 2: Waiter mobile.
+Device 3: Kitchen tablet.
+Device 4: Counter computer.
+Place an order from Device 1.
+Verify that the same order appears on Devices 2, 3 and 4 with matching orderId and item details.
+Test B:
+Press Call Waiter from Device 1.
+Verify that Device 2 receives the correct table call.
+Test C:
+Change Kitchen status on Device 3.
+Verify Customer, Waiter and Counter receive the appropriate updates.
+Test D:
+Complete payment on Device 4.
+Verify the payment status updates across authorized devices.
+Test E:
+Disconnect Waiter internet temporarily.
+Generate a waiter call.
+Reconnect Waiter.
+Verify the pending call is recovered without creating duplicates.
+Test F:
+Log out and log in as another restaurant's staff.
+Verify that the previous restaurant's data is inaccessible.
+Test G:
+Refresh every device and verify that the current order/session state is restored from Firebase.
+Final acceptance criteria
+The bug is not fixed merely because all devices display the same static data.
+It is fixed only when:
+Each device independently authenticates and connects.
+Customer orders are persisted and appear on other authorized devices.
+Waiter calls arrive on separate Waiter devices.
+Kitchen status updates synchronize.
+Counter receives orders and payment updates.
+Reconnection recovers missed events.
+No same-device dependency remains.
+No cross-restaurant data leakage is possible.
+Existing features and production data remain intact.
+Run typecheck, lint, all unit tests and production build.
+Report the exact root cause, files changed, security-rule changes, tests performed and actual separate-device test results.
+Do not mark the issue resolved until separate-device testing passes.Confirmed. Use my existing Firebase project:
+Firebase Project ID: resto-os-99a43
+Proceed with Firebase setup and the complete RESTO OS cross-device architecture fixes.
+Configure Firebase Authentication and enable the required sign-in providers.
+Provision Firestore in the existing project, preserving existing production data.
+Create and verify the users/{uid} role and restaurant membership bindings.
+Implement hardened multi-tenant Firestore Security Rules and required indexes.
+Fix unauthenticated boot-time listeners and reinitializeFirestoreSync initialization issues.
+Replace local/in-memory QR, menu and catalog lookups with authorized shared Firestore queries.
+Fix unconditional cross-role snapshot queries and enforce role-specific subscriptions.
+Verify independent authentication and real-time synchronization across separate browsers, mobiles, tablets and computers.
+Preserve existing functionality and production data.
+Important:
+Do not create another Firebase project.
+Do not assume the old resto-os-3bf6c configuration is correct.
+Retrieve the actual Web App configuration and Realtime Database URL from resto-os-99a43.
+Do not expose service-account private keys or secrets.
+Keep Firebase Spark compatibility wherever possible.
+Do not deploy until security rules and separate-device tests pass.
+Report the exact Firebase resources provisioned, configuration changes, test results and any manual console steps still required.
+RESTO OS – CRITICAL MULTI-DEVICE & MULTI-BROWSER ARCHITECTURE FIX
+Repository: Barela08/RESTO-OS
+This is a system-wide production bug affecting ALL roles.
+CURRENT BUG
+The application works only when Admin, Owner, Waiter, Kitchen, Counter and Customer are operated within the same device/browser environment.
+When a role is opened in a different browser, incognito window, mobile device, tablet or computer, it does not properly communicate with the other roles or perform synchronized operations.
+This affects every role, not just Waiter.
+PRIMARY OBJECTIVE
+Make RESTO OS a genuinely independent multi-user, multi-browser and multi-device restaurant management system.
+Every device must independently authenticate, load authorized data, subscribe to shared backend updates and perform permitted operations.
+One device must never be required to keep the entire application operational.
+PHASE 1 – ROOT CAUSE AUDIT
+Inspect the complete repository before making changes.
+Search for:
+localStorage and sessionStorage used as application databases.
+In-memory demo arrays and mock repositories.
+React Context or local state acting as the source of truth.
+BroadcastChannel and window event dependencies.
+Hardcoded demo profiles.
+Static user IDs and restaurant IDs.
+Firebase initialization and environment configuration.
+Authentication persistence.
+Firestore queries and listeners.
+Realtime Database connections.
+Restaurant membership and role mapping.
+Subscription cleanup.
+Security Rules.
+Device-specific conditional logic.
+Create a report identifying the exact cause of the single-device dependency.
+Do not assume the cause without inspecting the code.
+PHASE 2 – INDEPENDENT AUTHENTICATION
+Every browser/device must have its own authentication session.
+Implement:
+Firebase Auth persistence appropriate for web devices.
+Independent login and logout.
+Correct role resolution after authentication.
+Correct restaurant membership resolution.
+Session restoration after page refresh.
+Loading state while authentication and role resolution complete.
+Secure logout and listener cleanup.
+Do not depend on another browser being logged in first.
+Do not use hardcoded demo user profiles as production identities.
+PHASE 3 – SHARED FIREBASE DATA
+Use Firestore as the central source of truth for all business data.
+All devices must read and write the same authorized records.
+Verify:
+Restaurant data.
+Staff accounts.
+Table data.
+Active table sessions.
+Customer orders.
+Kitchen tickets.
+Waiter calls.
+Billing records.
+Payments.
+Notifications.
+Order history.
+Remove local-only business data dependencies from production workflows.
+Preserve existing data and schemas wherever possible.
+Do not introduce a second competing database.
+PHASE 4 – ROLE-WISE REAL-TIME CONNECTION
+ADMIN:
+Changes made by Admin must reflect on other authorized devices.
+Staff and restaurant management must synchronize.
+Admin must see live operational data.
+OWNER:
+Live restaurant dashboard.
+Live orders, payments and tables.
+Correct staff and business data.
+WAITER:
+Receive customer orders from other devices.
+Receive waiter calls from customer devices.
+Receive kitchen-ready alerts.
+Update order and service status.
+Changes must reflect on Counter, Kitchen and Customer.
+KITCHEN:
+Receive new tickets from Customer devices.
+Update preparation status.
+Changes must reflect on Waiter, Counter and Customer.
+COUNTER:
+Receive new orders from other devices.
+View complete order and billing information.
+Synchronize payments and invoices.
+Never depend on a locally created order list.
+CUSTOMER:
+Scan QR on any mobile/browser.
+Place orders.
+Call Waiter.
+Track order status.
+See updates made by Kitchen and Waiter.
+PHASE 5 – REAL-TIME ENGINE
+Implement proper Firestore onSnapshot subscriptions.
+Requirements:
+Every device establishes its own subscriptions.
+Query by authenticated restaurantId and authorized role.
+Start listeners only after authentication and permissions are resolved.
+Use the same shared document IDs across all devices.
+Remove duplicate listeners.
+Unsubscribe correctly on logout and component unmount.
+Handle reconnect and offline states.
+Recover pending records after reconnect.
+Avoid local-only event delivery.
+Handle permission-denied and network errors visibly.
+Use Realtime Database for presence only if needed.
+PHASE 6 – SECURITY
+Implement proper Firestore Security Rules.
+Verify Firebase authenticated user.
+Verify actual restaurant membership.
+Verify role permissions.
+Prevent cross-restaurant access.
+Prevent users from changing restaurantId to access other tenants.
+Validate customer QR access.
+Prevent unauthorized payment and order status changes.
+Never trust client-side role or price values.
+Do not make the database publicly readable or writable to make synchronization work.
+PHASE 7 – MULTI-DEVICE SESSION MANAGEMENT
+Allow authorized staff to use separate devices according to the existing account policy.
+Do not make login on one browser automatically invalidate another authorized device unless the established security policy explicitly requires it.
+Maintain independent device sessions and proper logout.
+Do not share authentication tokens through localStorage, URL parameters or BroadcastChannel.
+PHASE 8 – MANDATORY TEST MATRIX
+Use genuinely independent browser/device sessions.
+Test:
+Admin on Chrome desktop.
+Owner on a different browser.
+Waiter on Android mobile Chrome.
+Kitchen on another tablet/browser.
+Counter on a separate computer.
+Customer on a separate mobile browser.
+Verify all of them operate simultaneously.
+Test these scenarios:
+A. Admin updates restaurant settings; Owner sees updated settings.
+B. Customer places an order; Kitchen, Waiter and Counter receive the same order.
+C. Customer calls Waiter; separate Waiter mobile receives the call.
+D. Kitchen marks an order READY; Waiter receives the alert and Customer sees the updated status.
+E. Waiter marks an order served; Counter and Owner see the change.
+F. Counter records payment; Owner and Customer see the correct payment state.
+G. Refresh every device; all current records must load from Firebase.
+H. Disconnect one device, perform operations on another, then reconnect the disconnected device; it must recover the latest state.
+I. Log in to another restaurant's account; no previous restaurant data may be accessible.
+J. Open separate incognito sessions; test independent login and authorization.
+PHASE 9 – PERFORMANCE AND CI
+Avoid unnecessary full collection reads.
+Use indexed, restaurant-scoped queries.
+Prevent duplicate subscriptions.
+Lazy-load role-specific modules.
+Keep UI responsive.
+Run TypeScript, lint, all unit tests and production build.
+Fix existing Firebase CI test configuration without using production credentials.
+FINAL ACCEPTANCE
+Do not declare this issue fixed simply because the same browser works.
+The issue is fixed only after every role works independently on separate devices and browsers with shared real-time Firebase data.
+Provide:
+Exact root cause.
+Files modified.
+Firestore Security Rules changes.
+Authentication changes.
+Real-time synchronization changes.
+Test results for every role.
+Evidence of separate-device testing.
+Remaining limitations.
+Preserve existing features, production data, business logic and UI. Do not replace working functionality with mock data.# RESTO OS – CRITICAL MULTI-DEVICE & MULTI-BROWSER ARCHITECTURE FIX
+Repository: Barela08/RESTO-OS
+This is a system-wide production bug affecting ALL roles.
+CURRENT BUG
+The application works only when Admin, Owner, Waiter, Kitchen, Counter and Customer are operated within the same device/browser environment.
+When a role is opened in a different browser, incognito window, mobile device, tablet or computer, it does not properly communicate with the other roles or perform synchronized operations.
+This affects every role, not just Waiter.
+PRIMARY OBJECTIVE
+Make RESTO OS a genuinely independent multi-user, multi-browser and multi-device restaurant management system.
+Every device must independently authenticate, load authorized data, subscribe to shared backend updates and perform permitted operations.
+One device must never be required to keep the entire application operational.
+PHASE 1 – ROOT CAUSE AUDIT
+Inspect the complete repository before making changes.
+Search for:
+localStorage and sessionStorage used as application databases.
+In-memory demo arrays and mock repositories.
+React Context or local state acting as the source of truth.
+BroadcastChannel and window event dependencies.
+Hardcoded demo profiles.
+Static user IDs and restaurant IDs.
+Firebase initialization and environment configuration.
+Authentication persistence.
+Firestore queries and listeners.
+Realtime Database connections.
+Restaurant membership and role mapping.
+Subscription cleanup.
+Security Rules.
+Device-specific conditional logic.
+Create a report identifying the exact cause of the single-device dependency.
+Do not assume the cause without inspecting the code.
+PHASE 2 – INDEPENDENT AUTHENTICATION
+Every browser/device must have its own authentication session.
+Implement:
+Firebase Auth persistence appropriate for web devices.
+Independent login and logout.
+Correct role resolution after authentication.
+Correct restaurant membership resolution.
+Session restoration after page refresh.
+Loading state while authentication and role resolution complete.
+Secure logout and listener cleanup.
+Do not depend on another browser being logged in first.
+Do not use hardcoded demo user profiles as production identities.
+PHASE 3 – SHARED FIREBASE DATA
+Use Firestore as the central source of truth for all business data.
+All devices must read and write the same authorized records.
+Verify:
+Restaurant data.
+Staff accounts.
+Table data.
+Active table sessions.
+Customer orders.
+Kitchen tickets.
+Waiter calls.
+Billing records.
+Payments.
+Notifications.
+Order history.
+Remove local-only business data dependencies from production workflows.
+Preserve existing data and schemas wherever possible.
+Do not introduce a second competing database.
+PHASE 4 – ROLE-WISE REAL-TIME CONNECTION
+ADMIN:
+Changes made by Admin must reflect on other authorized devices.
+Staff and restaurant management must synchronize.
+Admin must see live operational data.
+OWNER:
+Live restaurant dashboard.
+Live orders, payments and tables.
+Correct staff and business data.
+WAITER:
+Receive customer orders from other devices.
+Receive waiter calls from customer devices.
+Receive kitchen-ready alerts.
+Update order and service status.
+Changes must reflect on Counter, Kitchen and Customer.
+KITCHEN:
+Receive new tickets from Customer devices.
+Update preparation status.
+Changes must reflect on Waiter, Counter and Customer.
+COUNTER:
+Receive new orders from other devices.
+View complete order and billing information.
+Synchronize payments and invoices.
+Never depend on a locally created order list.
+CUSTOMER:
+Scan QR on any mobile/browser.
+Place orders.
+Call Waiter.
+Track order status.
+See updates made by Kitchen and Waiter.
+PHASE 5 – REAL-TIME ENGINE
+Implement proper Firestore onSnapshot subscriptions.
+Requirements:
+Every device establishes its own subscriptions.
+Query by authenticated restaurantId and authorized role.
+Start listeners only after authentication and permissions are resolved.
+Use the same shared document IDs across all devices.
+Remove duplicate listeners.
+Unsubscribe correctly on logout and component unmount.
+Handle reconnect and offline states.
+Recover pending records after reconnect.
+Avoid local-only event delivery.
+Handle permission-denied and network errors visibly.
+Use Realtime Database for presence only if needed.
+PHASE 6 – SECURITY
+Implement proper Firestore Security Rules.
+Verify Firebase authenticated user.
+Verify actual restaurant membership.
+Verify role permissions.
+Prevent cross-restaurant access.
+Prevent users from changing restaurantId to access other tenants.
+Validate customer QR access.
+Prevent unauthorized payment and order status changes.
+Never trust client-side role or price values.
+Do not make the database publicly readable or writable to make synchronization work.
+PHASE 7 – MULTI-DEVICE SESSION MANAGEMENT
+Allow authorized staff to use separate devices according to the existing account policy.
+Do not make login on one browser automatically invalidate another authorized device unless the established security policy explicitly requires it.
+Maintain independent device sessions and proper logout.
+Do not share authentication tokens through localStorage, URL parameters or BroadcastChannel.
+PHASE 8 – MANDATORY TEST MATRIX
+Use genuinely independent browser/device sessions.
+Test:
+Admin on Chrome desktop.
+Owner on a different browser.
+Waiter on Android mobile Chrome.
+Kitchen on another tablet/browser.
+Counter on a separate computer.
+Customer on a separate mobile browser.
+Verify all of them operate simultaneously.
+Test these scenarios:
+A. Admin updates restaurant settings; Owner sees updated settings.
+B. Customer places an order; Kitchen, Waiter and Counter receive the same order.
+C. Customer calls Waiter; separate Waiter mobile receives the call.
+D. Kitchen marks an order READY; Waiter receives the alert and Customer sees the updated status.
+E. Waiter marks an order served; Counter and Owner see the change.
+F. Counter records payment; Owner and Customer see the correct payment state.
+G. Refresh every device; all current records must load from Firebase.
+H. Disconnect one device, perform operations on another, then reconnect the disconnected device; it must recover the latest state.
+I. Log in to another restaurant's account; no previous restaurant data may be accessible.
+J. Open separate incognito sessions; test independent login and authorization.
+PHASE 9 – PERFORMANCE AND CI
+Avoid unnecessary full collection reads.
+Use indexed, restaurant-scoped queries.
+Prevent duplicate subscriptions.
+Lazy-load role-specific modules.
+Keep UI responsive.
+Run TypeScript, lint, all unit tests and production build.
+Fix existing Firebase CI test configuration without using production credentials.
+FINAL ACCEPTANCE
+Do not declare this issue fixed simply because the same browser works.
+The issue is fixed only after every role works independently on separate devices and browsers with shared real-time Firebase data.
+Provide:
+Exact root cause.
+Files modified.
+Firestore Security Rules changes.
+Authentication changes.
+Real-time synchronization changes.
+Test results for every role.
+Evidence of separate-device testing.
+Remaining limitations.
+Preserve existing features, production data, business logic and UI. Do not replace working functionality with mock data.
+Skip to main content
+RESTO-OS
+Gemini
+This app was imported from GitHub repository Barela08/RESTO-OS.
+Gemini 4 Hydrogen
+Ran for 1m 25s
+
+Action history
+Here are key actions taken for the app:
+
+Built
+✅ Migration complete! Here's what I verified and configured:
+Runtime: Web (Node.js)
+Framework: Detected React SPA (Vite)
+Package Manager: Already using npm (package.json verified, no conflicting lockfiles)
+Dependencies:
+All dependencies installed cleanly (pg is present only in devDependencies for offline migration scripts under scripts/, not imported by the Vite app, which falls back to in-memory/local storage when Firebase/Supabase credentials are unconfigured).
+Config: Verified vite.config.ts binds to 0.0.0.0:3000 with allowedHosts: true, and .env.example includes all VITE_* and server environment keys.
+Verification: Build (compile_applet), lint (lint_applet with 0 errors), and tests (22 files, 183 tests) all pass, and the dev server serves 200 OK on port 3000.
+Port: Dev server on port 3000 (0.0.0.0)
+To connect a real database, provision AI Studio Cloud SQL from the integrations menu or configure your Firebase/Supabase environment variables.
+CRITICAL BUG FIX: RESTO OS CROSS-DEVICE REAL-TIME SYNCHRONIZATION
+Repository: Barela08/RESTO-OS
+Production deployment: https://restoos-kohl.vercel.app
+Current critical problem
+The application works when Customer, Waiter, Kitchen and Counter are operated on the same device/browser.
+But when different roles use separate devices:
+Customer scans the table QR and places an order, but Kitchen/Waiter/Counter do not receive it.
+Customer presses Call Waiter, but the Waiter on another device receives nothing.
+Waiter logged in on a different mobile is not properly connected to the restaurant system.
+Cross-device real-time updates fail.
+Same-device testing gives a false impression that everything works.
+This is a production-critical synchronization bug.
+Do not apply superficial notification fixes. Find and fix the actual root cause.
+First investigate the complete architecture
+Inspect:
+Firebase initialization and configuration.
+Firestore repositories.
+Realtime Database integration.
+Authentication and role resolution.
+Restaurant and staff membership mapping.
+QR token verification.
+Table and active session management.
+Order creation.
+Kitchen ticket creation.
+Waiter call creation.
+Counter order register.
+Real-time listeners and cleanup.
+Notification delivery and acknowledgement.
+Firestore security rules and database indexes.
+Vercel environment configuration.
+Identify whether any critical functionality depends on:
+localStorage
+sessionStorage
+BroadcastChannel
+React Context/local state without backend persistence
+in-memory mock data
+local demo database
+same-browser event listeners
+These mechanisms must never be the source of truth for communication between separate devices.
+Correct backend architecture
+Use Firebase Firestore as the authoritative shared database.
+Use Firebase Realtime Database only for optional presence, connection status and lightweight live signals.
+Use Firestore foreground real-time listeners for active application screens.
+All business events must be persisted centrally and scoped by restaurantId.
+Required collections/entities:
+restaurants
+users
+staff
+restaurantTables
+tableSessions
+orders
+orderItems
+kitchenTickets
+waiterCalls
+payments
+notificationEvents
+orderStatusHistory
+auditLogs
+Reuse the existing schema where possible. Do not create duplicate collections or migrate production data unnecessarily.
+Customer QR ordering – must work across devices
+When a customer scans a QR:
+Validate the restaurantId, tableId and QR token.
+Verify that the restaurant and table are valid.
+Do not occupy the table just because the QR is scanned.
+Customer adds items to cart.
+On order submission, validate all items, quantities, availability and authoritative prices on the backend.
+Persist the order and its items.
+Create or attach to the correct active table session.
+Create the kitchen ticket.
+Persist corresponding notification events.
+Ensure all authorized devices can receive the same order.
+Use atomic Firestore transactions or batched writes where appropriate.
+Generate a unique orderId and idempotency key to prevent duplicate orders.
+Waiter call – must work across devices
+When Customer presses Call Waiter:
+Validate the QR and active table context.
+Persist a waiterCall document in Firestore.
+Include restaurantId, tableId, tableNumber, sessionId, callId, status and createdAt.
+Subscribe all authorized Waiter devices to the correct restaurant's pending waiter calls.
+Deliver the alert to the Waiter device, regardless of which mobile or computer is being used.
+Show table number and call reason.
+Allow the Waiter to accept, resolve or cancel the call.
+Synchronize call status across all authorized devices.
+Prevent duplicate calls from repeated clicks.
+Do not depend on the customer's device directly contacting the waiter's device.
+Waiter device connection
+A Waiter must be able to log in on a separate mobile device and receive restaurant events.
+Verify:
+Correct Firebase Auth identity.
+Correct staff profile.
+Correct restaurantId membership.
+Correct role and permissions.
+Correct Firestore query scope.
+Listener starts after authentication and role resolution.
+Listener remains active while the relevant screen is open.
+Listener is cleaned up on logout or restaurant switching.
+Reconnection automatically reloads pending calls and active orders.
+Do not identify a Waiter using a hardcoded demo user or local browser state.
+Support multiple authorized Waiter devices if the existing access policy permits it.
+Role-specific event routing
+Implement and verify this event matrix:
+Event Customer Waiter Kitchen Counter Owner
+New order Status update Alert New ticket New order Update
+Waiter call Status update Alert No alert No alert Optional
+Preparing Status No alert Update Update Update
+Ready for handover Status Alert Update Update Update
+Payment received Payment status Update if needed No alert Alert Update
+Table closed Session closed Update Update Billing history Update
+Do not send every event to every role.
+Firestore real-time listeners
+Use onSnapshot() for the relevant authorized queries.
+Requirements:
+Query by restaurantId.
+Filter by correct status and session where required.
+Never subscribe to every restaurant's data.
+Avoid duplicate subscriptions.
+Unsubscribe on component unmount and logout.
+Handle permission-denied errors visibly.
+Handle offline, reconnecting and listener failure states.
+On reconnect, fetch pending events and current active records.
+Deduplicate events using eventId.
+Do not depend only on a new-event listener; existing pending events must also be recovered.
+Verify that Firestore listeners are actually running on separate devices.
+Notification system
+Separate these three things:
+Database event persistence.
+Foreground real-time UI updates.
+Background push notifications.
+For the foreground:
+Use Firestore listeners.
+Display notifications in the correct role dashboard.
+Play sound/vibration only on the intended staff device.
+Do not play waiter/counter/kitchen alert sounds on Customer devices.
+For background:
+Review the existing FCM implementation.
+Do not claim that a notification was delivered merely because an event was written.
+Implement secure server-side push delivery only if supported by the current hosting and budget constraints.
+Never expose Firebase Admin credentials in frontend code.
+Do not send FCM messages directly from an untrusted client.
+Respect browser notification permissions and background execution limitations.
+IMPORTANT BUDGET CONSTRAINT:
+The project must remain compatible with Firebase Spark and ₹0 monthly infrastructure budget. Do not introduce a mandatory Cloud Functions Blaze dependency. Foreground Firestore synchronization must work independently of FCM background delivery.
+Security and tenant isolation
+Enforce restaurant membership and role authorization through Firestore Security Rules.
+Customer QR access must be limited to the authorized restaurant/table/session.
+A user must never access another restaurant by changing a URL, restaurantId or document ID.
+Do not trust client-supplied role, restaurantId, item price or payment status.
+Prevent unauthorized writes and cross-restaurant listeners.
+Preserve all existing security rules and strengthen them where required.
+Debugging and diagnostics
+Add structured development diagnostics for:
+Firebase projectId.
+Authentication state.
+Current user role.
+Authorized restaurantId.
+Device connection state.
+Firestore listener subscription state.
+Listener errors.
+Event creation and event acknowledgement.
+Order and waiterCall IDs.
+Never log passwords, tokens, service account credentials or sensitive customer data.
+Identify whether the failure is caused by:
+Different Firebase projects on different builds.
+Incorrect Vercel environment variables.
+Firestore writes failing.
+Security Rules rejecting listeners.
+Wrong restaurantId mapping.
+Missing Firestore indexes.
+Listeners not starting.
+Queries using incorrect filters.
+Local-only data sources.
+Incorrect session/table association.
+Do not hide or swallow Firebase errors.
+Mandatory separate-device testing
+Test using independent devices and browser sessions, not multiple tabs sharing one session.
+Test A:
+Device 1: Customer mobile.
+Device 2: Waiter mobile.
+Device 3: Kitchen tablet.
+Device 4: Counter computer.
+Place an order from Device 1.
+Verify that the same order appears on Devices 2, 3 and 4 with matching orderId and item details.
+Test B:
+Press Call Waiter from Device 1.
+Verify that Device 2 receives the correct table call.
+Test C:
+Change Kitchen status on Device 3.
+Verify Customer, Waiter and Counter receive the appropriate updates.
+Test D:
+Complete payment on Device 4.
+Verify the payment status updates across authorized devices.
+Test E:
+Disconnect Waiter internet temporarily.
+Generate a waiter call.
+Reconnect Waiter.
+Verify the pending call is recovered without creating duplicates.
+Test F:
+Log out and log in as another restaurant's staff.
+Verify that the previous restaurant's data is inaccessible.
+Test G:
+Refresh every device and verify that the current order/session state is restored from Firebase.
+Final acceptance criteria
+The bug is not fixed merely because all devices display the same static data.
+It is fixed only when:
+Each device independently authenticates and connects.
+Customer orders are persisted and appear on other authorized devices.
+Waiter calls arrive on separate Waiter devices.
+Kitchen status updates synchronize.
+Counter receives orders and payment updates.
+Reconnection recovers missed events.
+No same-device dependency remains.
+No cross-restaurant data leakage is possible.
+Existing features and production data remain intact.
+Run typecheck, lint, all unit tests and production build.
+Report the exact root cause, files changed, security-rule changes, tests performed and actual separate-device test results.
+Do not mark the issue resolved until separate-device testing passes.Confirmed. Use my existing Firebase project:
+Firebase Project ID: resto-os-99a43
+Proceed with Firebase setup and the complete RESTO OS cross-device architecture fixes.
+Configure Firebase Authentication and enable the required sign-in providers.
+Provision Firestore in the existing project, preserving existing production data.
+Create and verify the users/{uid} role and restaurant membership bindings.
+Implement hardened multi-tenant Firestore Security Rules and required indexes.
+Fix unauthenticated boot-time listeners and reinitializeFirestoreSync initialization issues.
+Replace local/in-memory QR, menu and catalog lookups with authorized shared Firestore queries.
+Fix unconditional cross-role snapshot queries and enforce role-specific subscriptions.
+Verify independent authentication and real-time synchronization across separate browsers, mobiles, tablets and computers.
+Preserve existing functionality and production data.
+Important:
+Do not create another Firebase project.
+Do not assume the old resto-os-3bf6c configuration is correct.
+Retrieve the actual Web App configuration and Realtime Database URL from resto-os-99a43.
+Do not expose service-account private keys or secrets.
+Keep Firebase Spark compatibility wherever possible.
+Do not deploy until security rules and separate-device tests pass.
+Report the exact Firebase resources provisioned, configuration changes, test results and any manual console steps still required.
+RESTO OS – CRITICAL MULTI-DEVICE & MULTI-BROWSER ARCHITECTURE FIX
+Repository: Barela08/RESTO-OS
+This is a system-wide production bug affecting ALL roles.
+CURRENT BUG
+The application works only when Admin, Owner, Waiter, Kitchen, Counter and Customer are operated within the same device/browser environment.
+When a role is opened in a different browser, incognito window, mobile device, tablet or computer, it does not properly communicate with the other roles or perform synchronized operations.
+This affects every role, not just Waiter.
+PRIMARY OBJECTIVE
+Make RESTO OS a genuinely independent multi-user, multi-browser and multi-device restaurant management system.
+Every device must independently authenticate, load authorized data, subscribe to shared backend updates and perform permitted operations.
+One device must never be required to keep the entire application operational.
+PHASE 1 – ROOT CAUSE AUDIT
+Inspect the complete repository before making changes.
+Search for:
+localStorage and sessionStorage used as application databases.
+In-memory demo arrays and mock repositories.
+React Context or local state acting as the source of truth.
+BroadcastChannel and window event dependencies.
+Hardcoded demo profiles.
+Static user IDs and restaurant IDs.
+Firebase initialization and environment configuration.
+Authentication persistence.
+Firestore queries and listeners.
+Realtime Database connections.
+Restaurant membership and role mapping.
+Subscription cleanup.
+Security Rules.
+Device-specific conditional logic.
+Create a report identifying the exact cause of the single-device dependency.
+Do not assume the cause without inspecting the code.
+PHASE 2 – INDEPENDENT AUTHENTICATION
+Every browser/device must have its own authentication session.
+Implement:
+Firebase Auth persistence appropriate for web devices.
+Independent login and logout.
+Correct role resolution after authentication.
+Correct restaurant membership resolution.
+Session restoration after page refresh.
+Loading state while authentication and role resolution complete.
+Secure logout and listener cleanup.
+Do not depend on another browser being logged in first.
+Do not use hardcoded demo user profiles as production identities.
+PHASE 3 – SHARED FIREBASE DATA
+Use Firestore as the central source of truth for all business data.
+All devices must read and write the same authorized records.
+Verify:
+Restaurant data.
+Staff accounts.
+Table data.
+Active table sessions.
+Customer orders.
+Kitchen tickets.
+Waiter calls.
+Billing records.
+Payments.
+Notifications.
+Order history.
+Remove local-only business data dependencies from production workflows.
+Preserve existing data and schemas wherever possible.
+Do not introduce a second competing database.
+PHASE 4 – ROLE-WISE REAL-TIME CONNECTION
+ADMIN:
+Changes made by Admin must reflect on other authorized devices.
+Staff and restaurant management must synchronize.
+Admin must see live operational data.
+OWNER:
+Live restaurant dashboard.
+Live orders, payments and tables.
+Correct staff and business data.
+WAITER:
+Receive customer orders from other devices.
+Receive waiter calls from customer devices.
+Receive kitchen-ready alerts.
+Update order and service status.
+Changes must reflect on Counter, Kitchen and Customer.
+KITCHEN:
+Receive new tickets from Customer devices.
+Update preparation status.
+Changes must reflect on Waiter, Counter and Customer.
+COUNTER:
+Receive new orders from other devices.
+View complete order and billing information.
+Synchronize payments and invoices.
+Never depend on a locally created order list.
+CUSTOMER:
+Scan QR on any mobile/browser.
+Place orders.
+Call Waiter.
+Track order status.
+See updates made by Kitchen and Waiter.
+PHASE 5 – REAL-TIME ENGINE
+Implement proper Firestore onSnapshot subscriptions.
+Requirements:
+Every device establishes its own subscriptions.
+Query by authenticated restaurantId and authorized role.
+Start listeners only after authentication and permissions are resolved.
+Use the same shared document IDs across all devices.
+Remove duplicate listeners.
+Unsubscribe correctly on logout and component unmount.
+Handle reconnect and offline states.
+Recover pending records after reconnect.
+Avoid local-only event delivery.
+Handle permission-denied and network errors visibly.
+Use Realtime Database for presence only if needed.
+PHASE 6 – SECURITY
+Implement proper Firestore Security Rules.
+Verify Firebase authenticated user.
+Verify actual restaurant membership.
+Verify role permissions.
+Prevent cross-restaurant access.
+Prevent users from changing restaurantId to access other tenants.
+Validate customer QR access.
+Prevent unauthorized payment and order status changes.
+Never trust client-side role or price values.
+Do not make the database publicly readable or writable to make synchronization work.
+PHASE 7 – MULTI-DEVICE SESSION MANAGEMENT
+Allow authorized staff to use separate devices according to the existing account policy.
+Do not make login on one browser automatically invalidate another authorized device unless the established security policy explicitly requires it.
+Maintain independent device sessions and proper logout.
+Do not share authentication tokens through localStorage, URL parameters or BroadcastChannel.
+PHASE 8 – MANDATORY TEST MATRIX
+Use genuinely independent browser/device sessions.
+Test:
+Admin on Chrome desktop.
+Owner on a different browser.
+Waiter on Android mobile Chrome.
+Kitchen on another tablet/browser.
+Counter on a separate computer.
+Customer on a separate mobile browser.
+Verify all of them operate simultaneously.
+Test these scenarios:
+A. Admin updates restaurant settings; Owner sees updated settings.
+B. Customer places an order; Kitchen, Waiter and Counter receive the same order.
+C. Customer calls Waiter; separate Waiter mobile receives the call.
+D. Kitchen marks an order READY; Waiter receives the alert and Customer sees the updated status.
+E. Waiter marks an order served; Counter and Owner see the change.
+F. Counter records payment; Owner and Customer see the correct payment state.
+G. Refresh every device; all current records must load from Firebase.
+H. Disconnect one device, perform operations on another, then reconnect the disconnected device; it must recover the latest state.
+I. Log in to another restaurant's account; no previous restaurant data may be accessible.
+J. Open separate incognito sessions; test independent login and authorization.
+PHASE 9 – PERFORMANCE AND CI
+Avoid unnecessary full collection reads.
+Use indexed, restaurant-scoped queries.
+Prevent duplicate subscriptions.
+Lazy-load role-specific modules.
+Keep UI responsive.
+Run TypeScript, lint, all unit tests and production build.
+Fix existing Firebase CI test configuration without using production credentials.
+FINAL ACCEPTANCE
+Do not declare this issue fixed simply because the same browser works.
+The issue is fixed only after every role works independently on separate devices and browsers with shared real-time Firebase data.
+Provide:
+Exact root cause.
+Files modified.
+Firestore Security Rules changes.
+Authentication changes.
+Real-time synchronization changes.
+Test results for every role.
+Evidence of separate-device testing.
+Remaining limitations.
+Preserve existing features, production data, business logic and UI. Do not replace working functionality with mock data.# RESTO OS – CRITICAL MULTI-DEVICE & MULTI-BROWSER ARCHITECTURE FIX
+Repository: Barela08/RESTO-OS
+This is a system-wide production bug affecting ALL roles.
+CURRENT BUG
+The application works only when Admin, Owner, Waiter, Kitchen, Counter and Customer are operated within the same device/browser environment.
+When a role is opened in a different browser, incognito window, mobile device, tablet or computer, it does not properly communicate with the other roles or perform synchronized operations.
+This affects every role, not just Waiter.
+PRIMARY OBJECTIVE
+Make RESTO OS a genuinely independent multi-user, multi-browser and multi-device restaurant management system.
+Every device must independently authenticate, load authorized data, subscribe to shared backend updates and perform permitted operations.
+One device must never be required to keep the entire application operational.
+PHASE 1 – ROOT CAUSE AUDIT
+Inspect the complete repository before making changes.
+Search for:
+localStorage and sessionStorage used as application databases.
+In-memory demo arrays and mock repositories.
+React Context or local state acting as the source of truth.
+BroadcastChannel and window event dependencies.
+Hardcoded demo profiles.
+Static user IDs and restaurant IDs.
+Firebase initialization and environment configuration.
+Authentication persistence.
+Firestore queries and listeners.
+Realtime Database connections.
+Restaurant membership and role mapping.
+Subscription cleanup.
+Security Rules.
+Device-specific conditional logic.
+Create a report identifying the exact cause of the single-device dependency.
+Do not assume the cause without inspecting the code.
+PHASE 2 – INDEPENDENT AUTHENTICATION
+Every browser/device must have its own authentication session.
+Implement:
+Firebase Auth persistence appropriate for web devices.
+Independent login and logout.
+Correct role resolution after authentication.
+Correct restaurant membership resolution.
+Session restoration after page refresh.
+Loading state while authentication and role resolution complete.
+Secure logout and listener cleanup.
+Do not depend on another browser being logged in first.
+Do not use hardcoded demo user profiles as production identities.
+PHASE 3 – SHARED FIREBASE DATA
+Use Firestore as the central source of truth for all business data.
+All devices must read and write the same authorized records.
+Verify:
+Restaurant data.
+Staff accounts.
+Table data.
+Active table sessions.
+Customer orders.
+Kitchen tickets.
+Waiter calls.
+Billing records.
+Payments.
+Notifications.
+Order history.
+Remove local-only business data dependencies from production workflows.
+Preserve existing data and schemas wherever possible.
+Do not introduce a second competing database.
+PHASE 4 – ROLE-WISE REAL-TIME CONNECTION
+ADMIN:
+Changes made by Admin must reflect on other authorized devices.
+Staff and restaurant management must synchronize.
+Admin must see live operational data.
+OWNER:
+Live restaurant dashboard.
+Live orders, payments and tables.
+Correct staff and business data.
+WAITER:
+Receive customer orders from other devices.
+Receive waiter calls from customer devices.
+Receive kitchen-ready alerts.
+Update order and service status.
+Changes must reflect on Counter, Kitchen and Customer.
+KITCHEN:
+Receive new tickets from Customer devices.
+Update preparation status.
+Changes must reflect on Waiter, Counter and Customer.
+COUNTER:
+Receive new orders from other devices.
+View complete order and billing information.
+Synchronize payments and invoices.
+Never depend on a locally created order list.
+CUSTOMER:
+Scan QR on any mobile/browser.
+Place orders.
+Call Waiter.
+Track order status.
+See updates made by Kitchen and Waiter.
+PHASE 5 – REAL-TIME ENGINE
+Implement proper Firestore onSnapshot subscriptions.
+Requirements:
+Every device establishes its own subscriptions.
+Query by authenticated restaurantId and authorized role.
+Start listeners only after authentication and permissions are resolved.
+Use the same shared document IDs across all devices.
+Remove duplicate listeners.
+Unsubscribe correctly on logout and component unmount.
+Handle reconnect and offline states.
+Recover pending records after reconnect.
+Avoid local-only event delivery.
+Handle permission-denied and network errors visibly.
+Use Realtime Database for presence only if needed.
+PHASE 6 – SECURITY
+Implement proper Firestore Security Rules.
+Verify Firebase authenticated user.
+Verify actual restaurant membership.
+Verify role permissions.
+Prevent cross-restaurant access.
+Prevent users from changing restaurantId to access other tenants.
+Validate customer QR access.
+Prevent unauthorized payment and order status changes.
+Never trust client-side role or price values.
+Do not make the database publicly readable or writable to make synchronization work.
+PHASE 7 – MULTI-DEVICE SESSION MANAGEMENT
+Allow authorized staff to use separate devices according to the existing account policy.
+Do not make login on one browser automatically invalidate another authorized device unless the established security policy explicitly requires it.
+Maintain independent device sessions and proper logout.
+Do not share authentication tokens through localStorage, URL parameters or BroadcastChannel.
+PHASE 8 – MANDATORY TEST MATRIX
+Use genuinely independent browser/device sessions.
+Test:
+Admin on Chrome desktop.
+Owner on a different browser.
+Waiter on Android mobile Chrome.
+Kitchen on another tablet/browser.
+Counter on a separate computer.
+Customer on a separate mobile browser.
+Verify all of them operate simultaneously.
+Test these scenarios:
+A. Admin updates restaurant settings; Owner sees updated settings.
+B. Customer places an order; Kitchen, Waiter and Counter receive the same order.
+C. Customer calls Waiter; separate Waiter mobile receives the call.
+D. Kitchen marks an order READY; Waiter receives the alert and Customer sees the updated status.
+E. Waiter marks an order served; Counter and Owner see the change.
+F. Counter records payment; Owner and Customer see the correct payment state.
+G. Refresh every device; all current records must load from Firebase.
+H. Disconnect one device, perform operations on another, then reconnect the disconnected device; it must recover the latest state.
+I. Log in to another restaurant's account; no previous restaurant data may be accessible.
+J. Open separate incognito sessions; test independent login and authorization.
+PHASE 9 – PERFORMANCE AND CI
+Avoid unnecessary full collection reads.
+Use indexed, restaurant-scoped queries.
+Prevent duplicate subscriptions.
+Lazy-load role-specific modules.
+Keep UI responsive.
+Run TypeScript, lint, all unit tests and production build.
+Fix existing Firebase CI test configuration without using production credentials.
+FINAL ACCEPTANCE
+Do not declare this issue fixed simply because the same browser works.
+The issue is fixed only after every role works independently on separate devices and browsers with shared real-time Firebase data.
+Provide:
+Exact root cause.
+Files modified.
+Firestore Security Rules changes.
+Authentication changes.
+Real-time synchronization changes.
+Test results for every role.
+Evidence of separate-device testing.
+Remaining limitations.
+Preserve existing features, production data, business logic and UI. Do not replace working functionality with mock data.
+Gemini 4 Hydrogen
+Ran for 32s
+
+Action history
+Please confirm the Firebase setup prompt in the UI so I can connect project resto-os-99a43 and proceed with the cross-device real-time synchronization fixes.
+User declined Firebase setup.
+Gemini 4 Hydrogen
+Ran for 18s
+Firebase setup was declined, so no Firebase resources were provisioned and no Firebase changes or rule deployments were made.
+Because cross-device real-time synchronization in RESTO OS requires a shared backend (when Firebase is unconfigured, the app falls back to per-browser local storage and in-memory state), devices cannot sync across separate browsers or mobiles without provisioning or configuring Firebase.
+Whenever you're ready to connect resto-os-99a43 and apply the cross-device architecture fixes, let me know and I will re-open the Firebase setup confirmation prompt—or let me know if you'd prefer a different backend setup.
+Paste December 04, 2026 - 2:40AM
+Gemini 4 Hydrogen
+Canceled
+Canceled
+Permission denied. Please check your account permissions and project settings.
+There was an unexpected error. Finish what you were doing.
+Gemini 4 Hydrogen
+Canceled
+Canceled
+# RESTO OS – Complete AI/Template/Temporary UI Removal & Professional Product Polish
+
+Repository: Barela08/RESTO-OS
+
+## PRIMARY OBJECTIVE
+
+Transform the entire RESTO OS application into a polished, production-grade commercial restaurant management platform that looks and feels like it was designed and engineered by an experienced professional software development team.
+
+Remove all unnecessary AI branding, AI-generated design patterns, temporary/demo indicators and unfinished template elements.
+
+IMPORTANT: This is a complete application-wide cleanup, not just a homepage redesign.
+
+## 1. REMOVE ALL AI REFERENCES
+
+Search the entire project, including:
+- Homepage
+- Login and registration
+- Admin dashboard
+- Owner dashboard
+- Waiter interface
+- Kitchen interface
+- Counter interface
+- Customer ordering interface
+- Settings
+- Navigation
+- Dialogs and modals
+- Notifications
+- Empty states
+- Loading screens
+- Error pages
+- Footer and metadata
+
+Remove unnecessary references such as:
+- AI Powered
+- AI Generated
+- Powered by AI
+- Smart AI Assistant
+- AI Dashboard
+- AI Automation
+- AI Magic
+- AI Insights
+- AI Copilot
+- AI Recommendations
+- AI Engine
+- AI Coming Soon
+- Any other promotional AI terminology
+
+Do not replace these phrases with different meaningless marketing slogans.
+
+Preserve legitimate technical functionality if any AI integration is actually required by an existing business feature.
+
+## 2. REMOVE TEMPORARY AND DEMO ELEMENTS
+
+Find and remove production-facing:
+- Demo Mode
+- Temporary Dashboard
+- Preview Version
+- Sample Data
+- Test Account
+- Dummy Records
+- Coming Soon placeholders
+- Under Development labels
+- Lorem Ipsum
+- Fake statistics
+- Fake notifications
+- Fake revenue charts
+- Placeholder customer records
+- Unnecessary demo banners
+- Mock operational activity
+
+Do not remove necessary development fixtures or test data from the test environment.
+
+Do not expose local demo credentials in production.
+
+Never display fake orders, payments, restaurant revenue or staff activity.
+
+If genuine data is unavailable, show a professionally designed empty state with a useful next action.
+
+## 3. PROFESSIONAL DESIGN SYSTEM
+
+Create a consistent visual system across every role.
+
+Requirements:
+- Clean typography.
+- Consistent spacing.
+- Professional iconography.
+- Consistent button sizes.
+- Proper border radii.
+- Balanced colors and contrast.
+- Clear information hierarchy.
+- Responsive layouts.
+- Consistent navigation.
+- Proper tables, forms and dialogs.
+- Professional status indicators.
+- No unnecessary decorative gradients.
+- No excessive shadows or glowing effects.
+- No random animations.
+- No oversized headings.
+- No generic AI-style dashboard cards.
+
+The UI must look like a serious commercial SaaS product.
+
+## 4. ROLE-SPECIFIC INTERFACE POLISH
+
+ADMIN:
+- Professional system administration interface.
+- Clear restaurant and staff management.
+- Real operational statistics only.
+- Proper permissions and audit history.
+
+OWNER:
+- Business-focused dashboard.
+- Revenue, orders, tables and payments using real data.
+- Useful reports and operational summaries.
+
+WAITER:
+- Fast mobile-first interface.
+- Large touch-friendly actions.
+- Clear table numbers.
+- Order and waiter-call management.
+- Simple service workflow.
+
+KITCHEN:
+- Clear kitchen display system.
+- High readability.
+- Ticket priority and status.
+- Fast status updates.
+- Minimal distractions.
+
+COUNTER:
+- Professional billing interface.
+- Clear order register.
+- Accurate totals and payment states.
+- Fast cashier workflow.
+
+CUSTOMER:
+- Clean restaurant menu.
+- Professional product cards.
+- Easy cart and checkout.
+- Clear order tracking.
+- Simple waiter-call interaction.
+
+## 5. REMOVE GENERIC AI DESIGN PATTERNS
+
+Inspect and improve:
+- Random purple/blue gradient backgrounds.
+- Excessive glowing borders.
+- Floating decorative blobs.
+- Unnecessary glassmorphism.
+- Repeated generic feature cards.
+- Artificial-looking dashboard statistics.
+- Excessive rounded cards everywhere.
+- Unnecessary emoji icons.
+- Decorative AI assistant buttons.
+- Repetitive marketing copy.
+
+Use a consistent, purposeful design language instead.
+
+## 6. REAL PRODUCT CONTENT
+
+Every screen should use accurate product terminology.
+
+Examples:
+- Restaurant Management
+- Order Management
+- Table Management
+- Kitchen Display
+- Staff Management
+- Billing & Payments
+- Reports
+- Settings
+- Customer Orders
+
+Use short, natural, professional language.
+
+No exaggerated promotional copy.
+
+## 7. PRODUCTION QUALITY
+
+- No visible console errors.
+- No broken buttons.
+- No placeholder links.
+- No unfinished navigation.
+- No duplicate menu items.
+- No inconsistent role-specific styling.
+- No fake success messages.
+- No misleading loading indicators.
+- No hardcoded operational statistics.
+
+Ensure responsive behavior on mobile, tablet, laptop and desktop.
+
+## 8. STRICT FUNCTIONALITY PRESERVATION
+
+Do not break or remove:
+- Firebase Authentication.
+- Firestore integration.
+- Cross-device real-time synchronization.
+- Restaurant isolation and role permissions.
+- QR menu and ordering.
+- Table sessions.
+- Kitchen tickets.
+- Waiter calls.
+- Counter billing.
+- Payment history.
+- Notifications.
+- Reports.
+- Security Rules.
+
+Do not replace real Firebase data with mock data.
+
+Do not delete working features merely to simplify the interface.
+
+## 9. FINAL QUALITY AUDIT
+
+Search the entire repository for AI-related labels, temporary labels, demo banners, placeholder content and unfinished UI.
+
+Check all six roles separately.
+
+Run:
+- TypeScript checks.
+- Lint.
+- Unit tests.
+- Production build.
+- Mobile responsiveness checks.
+- Cross-browser checks.
+- Authentication and role-permission checks.
+
+Deliver a report listing removed elements, redesigned screens, preserved functionality and any remaining limitations.
+
+FINAL EXPECTATION:
+
+RESTO OS must look like a mature, professionally designed restaurant management software product built by an experienced software engineering company.
+
+No unnecessary AI branding. No temporary/demo appearance. No unfinished template UI. No fake data. No loss of existing functionality.
+/
+

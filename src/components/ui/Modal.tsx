@@ -54,14 +54,14 @@ export const Modal: React.FC<ModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm transition-opacity"
+        className="fixed inset-0 bg-slate-900/60 transition-opacity"
         onClick={onClose}
       />
 
       {/* Modal Dialog */}
       <div
         className={cn(
-          'relative w-full bg-white rounded-2xl shadow-elevated border border-slate-100 overflow-hidden transform transition-all my-8 z-10',
+          'relative w-full bg-white rounded-xl shadow-elevated border border-slate-200 overflow-hidden my-8 z-10',
           maxWidths[maxWidth]
         )}
       >

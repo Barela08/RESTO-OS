@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { useAuthStore } from '../../store/authStore';
-import { KitchenStation, KitchenTicket } from '../../types';
+import { KitchenTicket } from '../../types';
 import { formatTime } from '../../utils/date';
 import { StaffLayout } from '../../components/layout/StaffLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { audioService } from '../../services/audioService';
 import { isFirebaseConfigured } from '../../lib/firebase';
+import {
+  OrderRepository,
+  mapFirestoreKitchenTicketToKitchenTicket,
+} from '../../services/firebase/orderRepository';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
 import {
   ChefHat,
@@ -18,12 +21,11 @@ import {
 } from 'lucide-react';
 
 export const KitchenDashboard: React.FC = () => {
-  const { currentProfile } = useAuthStore();
   const [tickets, setTickets] = useState<KitchenTicket[]>([]);
-  const [stations, setStations] = useState<KitchenStation[]>(() => dbAdapter.getKitchenStations());
   const [selectedStationId, setSelectedStationId] = useState<string>('all');
+  const stations = dbAdapter.getKitchenStations();
   const restaurant = dbAdapter.getRestaurant();
-  const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
+  const restaurantId = restaurant?.id || 'rest-001-main';
 
   // Rejection modal state
   const [rejectingTicketId, setRejectingTicketId] = useState<string | null>(null);
@@ -34,34 +36,48 @@ export const KitchenDashboard: React.FC = () => {
   const isInitialMountRef = useRef<boolean>(true);
 
   useEffect(() => {
-    const syncTicketsFromAdapter = () => {
-      const currentTickets = [...dbAdapter.getKitchenTickets()];
-      setTickets(currentTickets);
-      setStations([...dbAdapter.getKitchenStations()]);
-
-      const incomingNew = currentTickets.filter((t) => t.status === 'NEW');
-      if (isInitialMountRef.current) {
-        incomingNew.forEach((t) => notifiedTicketIdsRef.current.add(t.id));
-        isInitialMountRef.current = false;
-      } else {
-        let hasFreshNew = false;
-        incomingNew.forEach((t) => {
-          if (!notifiedTicketIdsRef.current.has(t.id)) {
-            notifiedTicketIdsRef.current.add(t.id);
-            hasFreshNew = true;
-          }
-        });
-        if (hasFreshNew && !isFirebaseConfigured()) {
-          audioService.playNewOrderChime();
-        }
-      }
+    // 1. Local adapter subscription
+    const updateTickets = () => {
+      setTickets([...dbAdapter.getKitchenTickets()]);
     };
+    updateTickets();
+    const unsubLocal = dbAdapter.subscribe(updateTickets);
 
-    syncTicketsFromAdapter();
-    const unsubLocal = dbAdapter.subscribe(syncTicketsFromAdapter);
+    // 2. Real-time Firestore onSnapshot subscription across all connected devices
+    const unsubFirestore = OrderRepository.subscribeToKitchenTickets(
+      restaurantId,
+      selectedStationId === 'all' ? undefined : selectedStationId,
+      (firestoreTickets) => {
+        if (!firestoreTickets) return;
+
+        // Check for new tickets to chime on kitchen terminal
+        const incomingNew = firestoreTickets.filter((t) => t.status === 'NEW');
+        if (isInitialMountRef.current) {
+          // On first load, seed notified IDs so initial render doesn't chime
+          incomingNew.forEach((t) => notifiedTicketIdsRef.current.add(t.ticketId));
+          isInitialMountRef.current = false;
+        } else {
+          let hasFreshNew = false;
+          incomingNew.forEach((t) => {
+            if (!notifiedTicketIdsRef.current.has(t.ticketId)) {
+              notifiedTicketIdsRef.current.add(t.ticketId);
+              hasFreshNew = true;
+            }
+          });
+          if (hasFreshNew && !isFirebaseConfigured()) {
+            audioService.playNewOrderChime();
+          }
+        }
+
+        const mapped = firestoreTickets.map(mapFirestoreKitchenTicketToKitchenTicket);
+        dbAdapter.syncFirestoreKitchenTickets(mapped);
+        setTickets([...dbAdapter.getKitchenTickets()]);
+      }
+    );
 
     return () => {
       unsubLocal();
+      unsubFirestore();
     };
   }, [restaurantId, selectedStationId]);
 
@@ -127,13 +143,13 @@ export const KitchenDashboard: React.FC = () => {
       }
     >
       {/* Three Main KDS Columns (NEW, PREPARING, READY) */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 tabular-nums">
         {/* COLUMN 1: NEW ORDERS */}
-        <div className="flex flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
+        <div className="flex flex-col bg-slate-900 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
           <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
             <div className="flex items-center gap-2">
-              <span className="w-3 h-3 rounded-full bg-amber-400 animate-ping" />
-              <h3 className="font-extrabold text-sm uppercase tracking-wider text-amber-400">
+              <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
+              <h3 className="font-bold text-sm uppercase tracking-wider text-amber-400">
                 New Tickets ({newTickets.length})
               </h3>
             </div>
@@ -211,11 +227,11 @@ export const KitchenDashboard: React.FC = () => {
         </div>
 
         {/* COLUMN 2: PREPARING */}
-        <div className="flex flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
+        <div className="flex flex-col bg-slate-900 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
           <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
             <div className="flex items-center gap-2">
-              <Flame className="w-4 h-4 text-orange-400 animate-pulse" />
-              <h3 className="font-extrabold text-sm uppercase tracking-wider text-orange-400">
+              <Flame className="w-4 h-4 text-orange-400" />
+              <h3 className="font-bold text-sm uppercase tracking-wider text-orange-400">
                 In Preparation ({preparingTickets.length})
               </h3>
             </div>
@@ -290,11 +306,11 @@ export const KitchenDashboard: React.FC = () => {
         </div>
 
         {/* COLUMN 3: READY FOR PASS */}
-        <div className="flex flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
+        <div className="flex flex-col bg-slate-900 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
           <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-green-400" />
-              <h3 className="font-extrabold text-sm uppercase tracking-wider text-green-400">
+              <h3 className="font-bold text-sm uppercase tracking-wider text-green-400">
                 Ready at Pass ({readyTickets.length})
               </h3>
             </div>
@@ -311,13 +327,13 @@ export const KitchenDashboard: React.FC = () => {
               readyTickets.map((ticket) => (
                 <div
                   key={ticket.id}
-                  className="bg-[#161F30] border border-green-500/50 rounded-xl p-3.5 shadow-md space-y-2.5 animate-pulse-subtle"
+                  className="bg-[#161F30] border border-green-500/40 rounded-xl p-3.5 shadow-sm space-y-2.5"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="px-2.5 py-1 rounded bg-green-500/20 text-green-300 font-extrabold text-xs">
+                    <span className="px-2.5 py-1 rounded bg-green-500/20 text-green-300 font-bold text-xs">
                       Table {ticket.table_number}
                     </span>
-                    <span className="text-[10px] bg-green-900/60 text-green-300 px-2 py-0.5 rounded-full font-bold">
+                    <span className="text-[10px] bg-green-900/60 text-green-300 px-2 py-0.5 rounded-md font-bold">
                       Waiter Notified
                     </span>
                   </div>

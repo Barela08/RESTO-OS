@@ -8,7 +8,7 @@ import { getDashboardForRole } from '../../app/guards/RoleBasedGuard';
 export const AdminLoginPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { loginAsync } = useAuthStore();
+  const { login } = useAuthStore();
 
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
@@ -18,18 +18,18 @@ export const AdminLoginPage: React.FC = () => {
 
   const from = (location.state as { from?: { pathname: string } })?.from?.pathname;
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    if (!loginId.trim() || !password) {
+    if (!loginId || !password) {
       setError('Please enter your login identifier and password.');
       return;
     }
 
     setIsLoading(true);
     try {
-      const res = await loginAsync(loginId.trim(), password);
+      const res = login(loginId.trim(), password);
       if (!res.success || !res.role) {
         setError(res.error || 'Invalid username or password.');
         setIsLoading(false);
@@ -51,10 +51,10 @@ export const AdminLoginPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#0B1220] flex items-center justify-center p-4 text-white font-sans select-none">
-      <div className="max-w-md w-full bg-[#111827] border border-slate-800 rounded-3xl p-8 shadow-elevated">
+      <div className="max-w-md w-full bg-[#111827] border border-slate-800 rounded-2xl p-8 shadow-elevated">
         {/* Brand Header */}
         <div className="text-center mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-brand-purple to-purple-500 flex items-center justify-center text-white font-extrabold mx-auto mb-3 shadow-lg">
+          <div className="w-12 h-12 rounded-xl bg-brand-purple flex items-center justify-center text-white font-extrabold mx-auto mb-3">
             <Shield className="w-6 h-6 text-white" />
           </div>
           <h1 className="text-xl font-extrabold tracking-wide">RESTO OS</h1>

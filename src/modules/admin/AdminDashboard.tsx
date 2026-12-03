@@ -10,15 +10,10 @@ import { WaiterCall } from '../../types';
 import { Link } from 'react-router-dom';
 import {
   TrendingUp,
-  ShoppingBag,
   UtensilsCrossed,
   ChefHat,
-  Banknote,
   QrCode,
-  AlertTriangle,
   ArrowRight,
-  Clock,
-  Sparkles,
   Bell,
   Users,
   CheckCircle2,
@@ -100,11 +95,11 @@ export const AdminDashboard: React.FC = () => {
         </div>
 
         {/* Top 4 KPI Metrics */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
             <div className="flex items-center justify-between text-slate-400 mb-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Today's Revenue</span>
-              <div className="w-8 h-8 rounded-xl bg-purple-50 text-brand-purple flex items-center justify-center">
+              <div className="w-8 h-8 rounded-lg bg-purple-50 text-brand-purple flex items-center justify-center">
                 <TrendingUp className="w-4 h-4" />
               </div>
             </div>
@@ -114,10 +109,10 @@ export const AdminDashboard: React.FC = () => {
             </p>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
             <div className="flex items-center justify-between text-slate-400 mb-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Active Tables</span>
-              <div className="w-8 h-8 rounded-xl bg-orange-50 text-brand-orange flex items-center justify-center">
+              <div className="w-8 h-8 rounded-lg bg-orange-50 text-brand-orange flex items-center justify-center">
                 <UtensilsCrossed className="w-4 h-4" />
               </div>
             </div>
@@ -127,10 +122,10 @@ export const AdminDashboard: React.FC = () => {
             </p>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
             <div className="flex items-center justify-between text-slate-400 mb-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Kitchen Tickets</span>
-              <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
                 <ChefHat className="w-4 h-4" />
               </div>
             </div>
@@ -140,10 +135,10 @@ export const AdminDashboard: React.FC = () => {
             </p>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
             <div className="flex items-center justify-between text-slate-400 mb-2">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Daily QR Status</span>
-              <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
                 <QrCode className="w-4 h-4" />
               </div>
             </div>
@@ -159,7 +154,7 @@ export const AdminDashboard: React.FC = () => {
         </div>
 
         {/* Live Restaurant Tables Floor Grid */}
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
           <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
             <div>
               <h3 className="font-extrabold text-slate-900 text-sm">Restaurant Floor Status</h3>
@@ -202,7 +197,7 @@ export const AdminDashboard: React.FC = () => {
         </div>
 
         {/* Recent Orders Overview */}
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
           <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
             <div>
               <h3 className="font-extrabold text-slate-900 text-sm">Recent Dining Orders</h3>
@@ -245,7 +240,7 @@ export const AdminDashboard: React.FC = () => {
         {/* ============================================================== */}
         {/* WAITER CALLING & SERVICE ASSISTANCE REALTIME MONITORING       */}
         {/* ============================================================== */}
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-6">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
             <div>
               <div className="flex items-center gap-2">
@@ -256,7 +251,7 @@ export const AdminDashboard: React.FC = () => {
                   Waiter Calling & Floor Service Monitor
                 </h3>
                 {activeCalls.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 animate-pulse">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 tabular-nums">
                     {activeCalls.length} Active
                   </span>
                 )}
@@ -375,7 +370,7 @@ export const AdminDashboard: React.FC = () => {
                                     ? 'bg-purple-100 text-purple-800'
                                     : call.status === 'ACCEPTED' || call.status === 'ACKNOWLEDGED'
                                     ? 'bg-blue-100 text-blue-800'
-                                    : 'bg-amber-100 text-amber-800 animate-pulse'
+                                    : 'bg-amber-100 text-amber-800'
                                 }`}
                               >
                                 {call.status.replace('_', ' ')}

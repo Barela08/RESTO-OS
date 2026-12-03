@@ -27,21 +27,9 @@ export const getDashboardForRole = (role?: StaffRoleType | null): string => {
 };
 
 export const RoleBasedGuard: React.FC<RoleBasedGuardProps> = ({ allowedRoles, children }) => {
-  const { currentProfile, role, isAuthenticated, isAuthReady, logout } = useAuthStore();
+  const { currentProfile, role, isAuthenticated, logout } = useAuthStore();
   const location = useLocation();
   const navigate = useNavigate();
-
-  // 0. Wait for Firebase Auth session restoration on reload
-  if (!isAuthReady) {
-    return (
-      <div className="min-h-screen bg-[#0B1220] flex items-center justify-center p-6 text-white font-sans">
-        <div className="text-center space-y-3">
-          <div className="w-10 h-10 border-4 border-brand-orange/30 border-t-brand-orange rounded-full animate-spin mx-auto" />
-          <p className="text-xs font-bold text-slate-300 tracking-wide">Verifying staff session...</p>
-        </div>
-      </div>
-    );
-  }
 
   // 1. Unauthenticated: Redirect strictly to login
   if (!isAuthenticated || !currentProfile || !role) {

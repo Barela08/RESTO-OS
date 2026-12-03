@@ -1,36 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { Profile, Staff, StaffRoleType, SecurityAuditEvent } from '../../types';
+import { Profile, StaffRoleType, SecurityAuditEvent } from '../../types';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import {
   Users,
-  UserCheck,
-  Shield,
-  Clock,
   Plus,
-  KeyRound,
   ShieldAlert,
-  ShieldCheck,
-  UserX,
   History,
   CheckCircle2,
-  Lock,
-  Search,
-  RefreshCw,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { formatDateTime } from '../../utils/date';
-import { auth, isFirebaseConfigured } from '../../lib/firebase';
-import { sendPasswordResetEmail } from 'firebase/auth';
-import { FirebaseAuthService } from '../../services/firebase/authService';
-import { AuditLogRepository } from '../../services/firebase/auditLogRepository';
 
 export const AdminStaff: React.FC = () => {
   const { role: currentRole, currentProfile } = useAuthStore();
   const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [staffList, setStaffList] = useState<Staff[]>([]);
   const [auditLogs, setAuditLogs] = useState<SecurityAuditEvent[]>([]);
   const [activeTab, setActiveTab] = useState<'staff' | 'audit'>('staff');
 
@@ -52,58 +38,31 @@ export const AdminStaff: React.FC = () => {
   const [newPassword, setNewPassword] = useState('');
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  const firebaseMode = isFirebaseConfigured();
-  const restaurantId = currentProfile?.restaurant_id || dbAdapter.getRestaurant().id || 'rest-001-main';
 
   useEffect(() => {
     const update = () => {
       setProfiles([...dbAdapter.getProfiles()]);
-      setStaffList([...dbAdapter.getStaff()]);
       setAuditLogs([...dbAdapter.getSecurityAuditEvents()]);
     };
     update();
     return dbAdapter.subscribe(update);
   }, []);
 
-  const handleCreateStaff = async (e: React.FormEvent) => {
+  const handleCreateStaff = (e: React.FormEvent) => {
     e.preventDefault();
     setActionError(null);
     setActionMessage(null);
-    setIsSubmitting(true);
 
     try {
-      if (firebaseMode) {
-        await FirebaseAuthService.provisionStaffAccount({
-          restaurantId,
-          fullName,
-          username,
-          email,
-          password,
-          role: selectedRole,
-          phone,
-          designation,
-        });
-        await AuditLogRepository.recordEvent({
-          restaurantId,
-          eventType: 'STAFF_ACCOUNT_CREATED',
-          userId: currentProfile?.id,
-          username: currentProfile?.username,
-          role: currentRole || 'admin',
-          details: { createdUsername: username, createdRole: selectedRole, email },
-        });
-      } else {
-        dbAdapter.createStaffAccount(currentRole || 'admin', {
-          fullName,
-          loginId: username,
-          password,
-          role: selectedRole,
-          email,
-          phone,
-          designation,
-        });
-      }
+      dbAdapter.createStaffAccount(currentRole || 'admin', {
+        fullName,
+        loginId: username,
+        password,
+        role: selectedRole,
+        email,
+        phone,
+        designation,
+      });
 
       setActionMessage(`Staff account created successfully for ${fullName} (${selectedRole}).`);
       setIsAddModalOpen(false);
@@ -115,107 +74,46 @@ export const AdminStaff: React.FC = () => {
       setDesignation('');
     } catch (err: any) {
       setActionError(err.message || 'Failed to create staff account.');
-    } finally {
-      setIsSubmitting(false);
     }
   };
 
-  const handleUpdateRole = async () => {
+  const handleUpdateRole = () => {
     if (!selectedProfile) return;
     setActionError(null);
-    setIsSubmitting(true);
     try {
-      if (firebaseMode) {
-        await FirebaseAuthService.updateStaffRoleInFirestore({
-          restaurantId,
-          userId: selectedProfile.id,
-          newRole: newRoleSelection,
-        });
-        await AuditLogRepository.recordEvent({
-          restaurantId,
-          eventType: 'STAFF_ROLE_UPDATED',
-          userId: currentProfile?.id,
-          username: currentProfile?.username,
-          role: currentRole || 'admin',
-          details: { targetUserId: selectedProfile.id, newRole: newRoleSelection },
-        });
-      } else {
-        dbAdapter.updateStaffRole(currentRole || 'admin', selectedProfile.id, newRoleSelection);
-      }
+      dbAdapter.updateStaffRole(currentRole || 'admin', selectedProfile.id, newRoleSelection);
       setActionMessage(`Role for ${selectedProfile.full_name} updated to ${newRoleSelection}.`);
       setIsRoleModalOpen(false);
     } catch (err: any) {
       setActionError(err.message || 'Failed to update role.');
-    } finally {
-      setIsSubmitting(false);
     }
   };
 
-  const handleResetPassword = async () => {
+  const handleResetPassword = () => {
     if (!selectedProfile || !currentProfile) return;
     setActionError(null);
-    setIsSubmitting(true);
     try {
-      if (firebaseMode) {
-        if (!auth || !selectedProfile.email) {
-          throw new Error('Staff account must have a valid email address for Firebase password reset.');
-        }
-        await sendPasswordResetEmail(auth, selectedProfile.email);
-        await AuditLogRepository.recordEvent({
-          restaurantId,
-          eventType: 'STAFF_PASSWORD_RESET_EMAIL_SENT',
-          userId: currentProfile.id,
-          username: currentProfile.username,
-          role: currentRole || 'admin',
-          details: { targetUserId: selectedProfile.id, targetEmail: selectedProfile.email },
-        });
-        setActionMessage(`Password reset email sent to ${selectedProfile.email}.`);
-      } else {
-        dbAdapter.adminResetStaffPassword(currentProfile.id, selectedProfile.id, newPassword);
-        setActionMessage(`Password reset successfully for ${selectedProfile.full_name}.`);
-      }
+      dbAdapter.adminResetStaffPassword(currentProfile.id, selectedProfile.id, newPassword);
+      setActionMessage(`Password reset successfully for ${selectedProfile.full_name}.`);
       setIsResetPassModalOpen(false);
       setNewPassword('');
     } catch (err: any) {
       setActionError(err.message || 'Failed to reset password.');
-    } finally {
-      setIsSubmitting(false);
     }
   };
 
-  const handleToggleActive = async (profile: Profile) => {
+  const handleToggleActive = (profile: Profile) => {
     setActionError(null);
-    setIsSubmitting(true);
-    const nextActive = !profile.is_active;
     try {
-      if (firebaseMode) {
-        await FirebaseAuthService.updateStaffStatusInFirestore({
-          restaurantId,
-          userId: profile.id,
-          isActive: nextActive,
-        });
-        await AuditLogRepository.recordEvent({
-          restaurantId,
-          eventType: nextActive ? 'STAFF_ACCOUNT_ACTIVATED' : 'STAFF_ACCOUNT_DEACTIVATED',
-          userId: currentProfile?.id,
-          username: currentProfile?.username,
-          role: currentRole || 'admin',
-          details: { targetUserId: profile.id, isActive: nextActive },
-        });
-        setActionMessage(`Account ${profile.full_name} is now ${nextActive ? 'ACTIVE' : 'DEACTIVATED'}.`);
-      } else {
-        const updated = dbAdapter.updateStaffStatus(
-          currentRole || 'admin',
-          profile.id,
-          nextActive,
-          profile.is_active ? 'Deactivated by administrator' : 'Reactivated by administrator'
-        );
-        setActionMessage(`Account ${profile.full_name} is now ${updated.is_active ? 'ACTIVE' : 'DEACTIVATED'}.`);
-      }
+      const updated = dbAdapter.updateStaffStatus(
+        currentRole || 'admin',
+        profile.id,
+        !profile.is_active,
+        profile.is_active ? 'Deactivated by administrator' : 'Reactivated by administrator'
+      );
+      setActionMessage(`Account ${profile.full_name} is now ${updated.is_active ? 'ACTIVE' : 'DEACTIVATED'}.`);
     } catch (err: any) {
       setActionError(err.message || 'Failed to toggle account status.');
-    } finally {
-      setIsSubmitting(false);
     }
   };
 
@@ -295,7 +193,7 @@ export const AdminStaff: React.FC = () => {
 
         {/* TAB 1: STAFF DIRECTORY */}
         {activeTab === 'staff' && (
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead>
@@ -405,7 +303,7 @@ export const AdminStaff: React.FC = () => {
 
         {/* TAB 2: SECURITY AUDIT & ACTIVITY LOGS */}
         {activeTab === 'audit' && (
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
               <div>
                 <h3 className="font-extrabold text-sm text-slate-900">Security Audit Trail</h3>
@@ -567,7 +465,7 @@ export const AdminStaff: React.FC = () => {
               </div>
             </div>
 
-            <Button type="submit" variant="orange" className="w-full mt-2 font-bold" isLoading={isSubmitting}>
+            <Button type="submit" variant="orange" className="w-full mt-2 font-bold">
               Create Staff Account
             </Button>
           </form>
@@ -596,7 +494,7 @@ export const AdminStaff: React.FC = () => {
               </select>
             </div>
 
-            <Button variant="orange" className="w-full font-bold" isLoading={isSubmitting} onClick={handleUpdateRole}>
+            <Button variant="orange" className="w-full font-bold" onClick={handleUpdateRole}>
               Confirm Role Change
             </Button>
           </div>
@@ -607,33 +505,22 @@ export const AdminStaff: React.FC = () => {
           isOpen={isResetPassModalOpen}
           onClose={() => setIsResetPassModalOpen(false)}
           title="Reset Staff Password"
-          description={
-            firebaseMode
-              ? `Send a Firebase Auth password reset link to ${selectedProfile?.email || selectedProfile?.full_name}`
-              : `Set a new secure password for ${selectedProfile?.full_name}`
-          }
+          description={`Set a new secure password for ${selectedProfile?.full_name}`}
         >
           <div className="space-y-4 text-xs text-left">
-            {firebaseMode ? (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-                Firebase Authentication will send a secure password reset link directly to{' '}
-                <strong className="font-mono">{selectedProfile?.email || 'the staff email'}</strong>.
-              </div>
-            ) : (
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">New Password (min 6 chars):</label>
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Enter new password"
-                  className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange font-mono"
-                />
-              </div>
-            )}
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">New Password (min 6 chars):</label>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Enter new password"
+                className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange font-mono"
+              />
+            </div>
 
-            <Button variant="orange" className="w-full font-bold" isLoading={isSubmitting} onClick={handleResetPassword}>
-              {firebaseMode ? 'Send Password Reset Email' : 'Apply New Password'}
+            <Button variant="orange" className="w-full font-bold" onClick={handleResetPassword}>
+              Apply New Password
             </Button>
           </div>
         </Modal>

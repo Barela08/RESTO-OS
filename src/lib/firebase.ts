@@ -5,7 +5,7 @@
 
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth, Auth } from 'firebase/auth';
-import { getFirestore, Firestore, doc, getDocFromServer } from 'firebase/firestore';
+import { getFirestore, Firestore } from 'firebase/firestore';
 import { getDatabase, Database } from 'firebase/database';
 import { getMessaging, Messaging, isSupported } from 'firebase/messaging';
 
@@ -21,53 +21,24 @@ export interface FirebaseConfigOptions {
   vapidKey?: string;
 }
 
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string;
-    email?: string | null;
-    emailVerified?: boolean;
-    isAnonymous?: boolean;
-    tenantId?: string | null;
-    providerInfo: Array<{
-      providerId: string;
-      displayName: string | null;
-      email: string | null;
-      photoUrl: string | null;
-    }>;
-  };
-}
-
-// Read strictly from Vite import.meta.env (zero hardcoded legacy project fallbacks)
-const apiKey: string = ((import.meta.env.VITE_FIREBASE_API_KEY as string) || '').trim();
-const authDomain: string = ((import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string) || '').trim();
-const projectId: string = ((import.meta.env.VITE_FIREBASE_PROJECT_ID as string) || '').trim();
-const storageBucket: string = ((import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string) || '').trim();
-const messagingSenderId: string = ((import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string) || '').trim();
-const appId: string = ((import.meta.env.VITE_FIREBASE_APP_ID as string) || '').trim();
-const measurementId: string = ((import.meta.env.VITE_FIREBASE_MEASUREMENT_ID as string) || '').trim();
-const explicitDatabaseUrl: string = ((import.meta.env.VITE_FIREBASE_DATABASE_URL as string) || '').trim();
+// Read from Vite import.meta.env
+const apiKey: string = (import.meta.env.VITE_FIREBASE_API_KEY as string) || '';
+const authDomain: string = (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string) || '';
+const projectId: string = (import.meta.env.VITE_FIREBASE_PROJECT_ID as string) || '';
+const storageBucket: string = (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string) || '';
+const messagingSenderId: string = (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string) || '';
+const appId: string = (import.meta.env.VITE_FIREBASE_APP_ID as string) || '';
+const measurementId: string = (import.meta.env.VITE_FIREBASE_MEASUREMENT_ID as string) || '';
 const databaseURL: string =
-  explicitDatabaseUrl ||
-  (projectId ? `https://${projectId}-default-rtdb.firebaseio.com` : '');
-const vapidKey: string = ((import.meta.env.VITE_FIREBASE_VAPID_KEY as string) || '').trim();
+  (import.meta.env.VITE_FIREBASE_DATABASE_URL as string) ||
+  (projectId ? `https://${projectId}-default-rtdb.asia-southeast1.firebasedatabase.app` : '');
+const vapidKey: string = (import.meta.env.VITE_FIREBASE_VAPID_KEY as string) || '';
 
 export const firebaseConfig: FirebaseConfigOptions = {
   apiKey,
-  authDomain: authDomain || (projectId ? `${projectId}.firebaseapp.com` : ''),
+  authDomain,
   projectId,
-  storageBucket: storageBucket || (projectId ? `${projectId}.firebasestorage.app` : ''),
+  storageBucket,
   messagingSenderId,
   appId,
   measurementId: measurementId || undefined,
@@ -82,18 +53,14 @@ export const isFirebaseConfigured = (): boolean => {
   return (
     !!apiKey &&
     !apiKey.includes('placeholder') &&
-    !apiKey.includes('your-') &&
     !!projectId &&
     !projectId.includes('your-project') &&
-    !projectId.includes('placeholder') &&
-    !!appId &&
-    !appId.includes('placeholder')
+    !!appId
   );
 };
 
 export const getFirebaseConfig = () => ({
   ...firebaseConfig,
-  hasExplicitDatabaseUrl: Boolean(explicitDatabaseUrl),
   isLive: isFirebaseConfigured(),
 });
 
@@ -113,84 +80,27 @@ const hasEmulatorHost =
 
 if (isFirebaseConfigured()) {
   try {
-    app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig as Record<string, unknown>);
+    app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig as any);
     if (!isTestEnvironment || hasEmulatorHost) {
       auth = getAuth(app);
       db = getFirestore(app);
       if (databaseURL) {
-        try {
-          rtdb = getDatabase(app, databaseURL);
-        } catch (rtdbErr) {
-          rtdb = null;
-          console.warn('[Firebase RTDB] Optional Realtime Database skipped:', rtdbErr);
-        }
+        rtdb = getDatabase(app, databaseURL);
+      } else {
+        rtdb = getDatabase(app);
       }
     }
   } catch (err) {
     console.warn('[Firebase] Initialization error:', err);
   }
-} else if (typeof window !== 'undefined' && !isTestEnvironment) {
-  console.warn(
-    '[Firebase] Configuration missing: set VITE_FIREBASE_* environment variables for cross-device Firestore synchronization.'
-  );
-}
-
-export function handleFirestoreError(
-  error: unknown,
-  operationType: OperationType,
-  path: string | null
-): FirestoreErrorInfo {
-  const currentUser = auth?.currentUser;
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    operationType,
-    path,
-    authInfo: {
-      userId: currentUser?.uid,
-      email: currentUser?.email,
-      emailVerified: currentUser?.emailVerified,
-      isAnonymous: currentUser?.isAnonymous,
-      tenantId: currentUser?.tenantId,
-      providerInfo:
-        currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          displayName: provider.displayName,
-          email: provider.email,
-          photoUrl: provider.photoURL,
-        })) || [],
-    },
-  };
-  console.error('[Firestore Error]', JSON.stringify(errInfo));
-  return errInfo;
-}
-
-export async function testConnection(): Promise<{ ok: boolean; error?: string }> {
-  if (!db) {
-    return { ok: false, error: 'Firestore client is not initialized.' };
-  }
-  try {
-    await getDocFromServer(doc(db, 'restaurants', '_healthcheck_'));
-    return { ok: true };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (message.includes('the client is offline')) {
-      return { ok: false, error: 'Firestore client is offline or unreachable.' };
-    }
-    // permission-denied or not-found still confirms live server connectivity
-    return { ok: true };
+} else {
+  // If required values are missing, log a clear setup guide
+  if (typeof window !== 'undefined') {
+    console.info(
+      '[Firebase] Notice: Firebase client is not fully configured in .env. Falling back to local storage adapter.'
+    );
   }
 }
-
-export const getFirebaseRuntimeInfo = () => ({
-  configured: isFirebaseConfigured(),
-  projectId: firebaseConfig.projectId || null,
-  authDomain: firebaseConfig.authDomain || null,
-  hasDatabaseUrl: Boolean(explicitDatabaseUrl),
-  hasAuth: Boolean(auth),
-  hasFirestore: Boolean(db),
-  hasRtdb: Boolean(rtdb),
-  currentAuthUid: auth?.currentUser?.uid || null,
-});
 
 /**
  * Safe FCM Messaging instance resolver with browser support detection

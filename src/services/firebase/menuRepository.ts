@@ -8,7 +8,6 @@ import {
   collection,
   doc,
   getDocs,
-  setDoc,
   updateDoc,
   query,
   where,
@@ -21,9 +20,7 @@ import {
   FirestoreMenuCategory,
   FirestoreMenuItem,
   FirestoreMenuAddon,
-  FirestoreKitchenStation,
 } from '../../types/firestore';
-import { notificationEventService } from './notificationEventService';
 
 export class MenuRepository {
   /**
@@ -136,76 +133,9 @@ export class MenuRepository {
   ): Promise<void> {
     if (!db) return;
     const itemRef = doc(db, 'menuItems', itemId);
-    await setDoc(
-      itemRef,
-      {
-        itemId,
-        restaurantId,
-        isAvailable,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
-
-  /**
-   * Create or update a menu item in Firestore
-   */
-  public static async upsertMenuItem(item: FirestoreMenuItem): Promise<void> {
-    if (!db) return;
-    const itemRef = doc(db, 'menuItems', item.itemId);
-    await setDoc(
-      itemRef,
-      {
-        ...item,
-        createdAt: item.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
-
-  /**
-   * Create or update a menu category in Firestore
-   */
-  public static async upsertMenuCategory(category: FirestoreMenuCategory): Promise<void> {
-    if (!db) return;
-    const catRef = doc(db, 'menuCategories', category.categoryId);
-    await setDoc(
-      catRef,
-      {
-        ...category,
-        createdAt: category.createdAt || serverTimestamp(),
-      },
-      { merge: true }
-    );
-  }
-
-  /**
-   * Subscribe to active kitchen stations
-   */
-  public static subscribeToKitchenStations(
-    restaurantId: string,
-    callback: (stations: FirestoreKitchenStation[]) => void,
-    onError?: (err: Error) => void
-  ): Unsubscribe {
-    if (!db) return () => {};
-    const q = query(
-      collection(db, 'kitchenStations'),
-      where('restaurantId', '==', restaurantId)
-    );
-    return onSnapshot(
-      q,
-      (snap) => {
-        const stations = snap.docs
-          .map((d) => ({ ...d.data(), stationId: d.id } as FirestoreKitchenStation))
-          .sort((a, b) => (a.displayOrder || 0) - (b.displayOrder || 0));
-        callback(stations);
-      },
-      (err) => {
-        notificationEventService.reportSyncError('subscribeToKitchenStations', err);
-        if (onError) onError(err);
-      }
-    );
+    await updateDoc(itemRef, {
+      isAvailable,
+      updatedAt: serverTimestamp(),
+    });
   }
 }

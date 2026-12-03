@@ -12,7 +12,7 @@ import {
   CheckCircle2,
   ChefHat,
   CreditCard,
-  Sparkles,
+  Clock,
 } from 'lucide-react';
 
 export const OrderTrackingPage: React.FC = () => {
@@ -97,7 +97,7 @@ export const OrderTrackingPage: React.FC = () => {
 
   if (!order) {
     return (
-      <div className="text-center py-12 bg-white rounded-3xl p-8 border border-slate-100">
+      <div className="text-center py-12 bg-white rounded-2xl p-8 border border-slate-200 shadow-sm">
         <h3 className="font-bold text-slate-900 text-base">Order Not Found</h3>
         <p className="text-xs text-slate-500 mt-1 mb-4">The requested order ticket could not be located.</p>
         <Link to="/order">
@@ -111,9 +111,9 @@ export const OrderTrackingPage: React.FC = () => {
   const stages = [
     { key: 'PLACED', label: 'Order Placed', desc: 'Sent to kitchen stations' },
     { key: 'ACCEPTED', label: 'Accepted by Kitchen', desc: 'Chef acknowledged ticket' },
-    { key: 'PREPARING', label: 'Cooking & Preparing', desc: 'Dishes in the pan & oven' },
-    { key: 'READY', label: 'Ready for Service', desc: 'Plated and hot at the pass' },
-    { key: 'SERVED', label: 'Served to Table', desc: 'Enjoy your delicious meal!' },
+    { key: 'PREPARING', label: 'Cooking & Preparing', desc: 'Dishes in preparation' },
+    { key: 'READY', label: 'Ready for Service', desc: 'Plated and ready at the pass' },
+    { key: 'SERVED', label: 'Served to Table', desc: 'Delivered to your table' },
   ];
 
   const getStageIndex = (status: string) => {
@@ -133,16 +133,16 @@ export const OrderTrackingPage: React.FC = () => {
   const currentStageIdx = getStageIndex(order.status);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 tabular-nums">
       {/* Top Status Card */}
-      <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6 text-center relative overflow-hidden">
-        <div className="w-14 h-14 rounded-2xl bg-orange-50 text-brand-orange flex items-center justify-center mx-auto mb-3 shadow-inner">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 text-center relative overflow-hidden">
+        <div className="w-14 h-14 rounded-2xl bg-orange-50 text-brand-orange flex items-center justify-center mx-auto mb-3 border border-orange-100">
           <ChefHat className="w-7 h-7" />
         </div>
         <div className="flex justify-center mb-1">
           <OrderStatusBadge status={order.status} />
         </div>
-        <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">
+        <h2 className="text-xl font-bold text-slate-900 tracking-tight">
           Table {order.table?.table_number || 'T-01'}
         </h2>
         <p className="text-xs text-slate-500 font-mono mt-0.5">
@@ -166,9 +166,9 @@ export const OrderTrackingPage: React.FC = () => {
       </div>
 
       {/* Progress Timeline */}
-      <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
         <h3 className="font-bold text-slate-900 text-sm mb-4 flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-brand-orange" />
+          <Clock className="w-4 h-4 text-brand-orange" />
           <span>Live Kitchen Progress</span>
         </h3>
 
@@ -210,7 +210,7 @@ export const OrderTrackingPage: React.FC = () => {
       </div>
 
       {/* Items Summary Card */}
-      <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
         <h3 className="font-bold text-slate-900 text-sm mb-3">Order Summary</h3>
         <div className="divide-y divide-slate-100 text-xs">
           {order.items.map((item) => (
@@ -232,9 +232,7 @@ export const OrderTrackingPage: React.FC = () => {
             <span>{formatCurrency(order.subtotal_amount)}</span>
           </div>
           <div className="flex justify-between text-slate-600">
-            <span>
-              GST ({order.subtotal_amount > 0 ? Math.round(((order.cgst_amount + order.sgst_amount) / order.subtotal_amount) * 1000) / 10 : dbAdapter.getSettings().cgst_rate + dbAdapter.getSettings().sgst_rate}%):
-            </span>
+            <span>GST (5%):</span>
             <span>{formatCurrency(order.cgst_amount + order.sgst_amount)}</span>
           </div>
           <div className="flex justify-between font-extrabold text-slate-900 text-sm pt-2 border-t border-slate-100">

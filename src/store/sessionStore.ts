@@ -23,19 +23,13 @@ interface SessionState {
   customerName: string;
   customerPhone: string;
   setCustomerInfo: (name: string, phone: string) => void;
-  verifyAndSetToken: (
-    tokenHash: string,
-    expected?: { restaurantId?: string; tableId?: string }
-  ) => {
+  verifyAndSetToken: (tokenHash: string) => {
     valid: boolean;
     errorCode?: string;
     message: string;
     isRepeatScan?: boolean;
   };
-  verifyAndSetTokenAsync: (
-    tokenHash: string,
-    expected?: { restaurantId?: string; tableId?: string }
-  ) => Promise<{
+  verifyAndSetTokenAsync: (tokenHash: string) => Promise<{
     valid: boolean;
     errorCode?: string;
     message: string;
@@ -76,12 +70,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     if (isFirebaseConfigured()) {
       const restaurantId = table.restaurant_id || 'rest-001-main';
-      dbAdapter.startFirestoreSyncForContext({
-        role: 'customer',
-        restaurantId,
-        tableSessionId: session.id,
-        force: true,
-      });
+      dbAdapter.reinitializeFirestoreSync(restaurantId);
 
       // Customer listens silently (notificationEventService strictly disables bells & vibration for 'customer')
       notificationEventService.startListening({
@@ -141,22 +130,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
   if (restoredSession && restoredTable && typeof window !== 'undefined') {
     const s = restoredSession;
     const t = restoredTable;
-    setTimeout(async () => {
-      if (isFirebaseConfigured()) {
-        try {
-          const remote = await TableRepository.getTableSession(s.id);
-          if (!remote || remote.status === 'COMPLETED' || remote.status === 'CLOSED') {
-            get().clearSession();
-            return;
-          }
-        } catch {
-          // If session validation fails temporarily, still allow subscription check
-        }
-      }
-      if (get().currentSession?.id === s.id) {
-        activateCustomerSessionRuntime(t, s);
-      }
-    }, 0);
+    setTimeout(() => activateCustomerSessionRuntime(t, s), 0);
   }
 
   return {
@@ -179,12 +153,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
     },
 
     // Production-ready server-side async verification (Firestore primary)
-    verifyAndSetTokenAsync: async (
-      tokenHash: string,
-      expected?: { restaurantId?: string; tableId?: string }
-    ) => {
+    verifyAndSetTokenAsync: async (tokenHash: string) => {
       if (isFirebaseConfigured()) {
-        const fbRes = await TableRepository.verifyQRToken(tokenHash, expected);
+        const fbRes = await TableRepository.verifyQRToken(tokenHash);
         if (fbRes.valid && fbRes.table && fbRes.session) {
           const ft = fbRes.table;
           const fs = fbRes.session;
@@ -317,14 +288,11 @@ export const useSessionStore = create<SessionState>((set, get) => {
       }
 
       // Fallback to synchronous adapter (offline/unit-test mode)
-      return get().verifyAndSetToken(tokenHash, expected);
+      return get().verifyAndSetToken(tokenHash);
     },
 
-    verifyAndSetToken: (
-      tokenHash: string,
-      expected?: { restaurantId?: string; tableId?: string }
-    ) => {
-      const result = dbAdapter.verifyQRToken(tokenHash, expected);
+    verifyAndSetToken: (tokenHash: string) => {
+      const result = dbAdapter.verifyQRToken(tokenHash);
 
       if (!result.valid) {
         return {
@@ -379,7 +347,6 @@ export const useSessionStore = create<SessionState>((set, get) => {
         activeSessionUnsub = null;
       }
       notificationEventService.cleanup();
-      dbAdapter.resetOperationalState();
       dbAdapter.cleanupFirestoreSync();
       safeSessionStorage.remove('resto_customer_session');
       set({

@@ -2,21 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { QRService } from '../../services/qrService';
-import { isFirebaseConfigured } from '../../lib/firebase';
-import { OrderRepository } from '../../services/firebase/orderRepository';
-import { BillingRepository } from '../../services/firebase/billingRepository';
 import { Order, Payment, Invoice, PaymentSettings, PaymentVerificationRequest } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { Button } from '../../components/ui/Button';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import {
-  CreditCard,
   Banknote,
   QrCode,
   CheckCircle2,
   AlertTriangle,
-  Receipt,
-  Sparkles,
+  Award,
   ArrowLeft,
   Clock,
   Copy,
@@ -24,7 +19,6 @@ import {
   ExternalLink,
   ShieldCheck,
   XCircle,
-  HelpCircle,
 } from 'lucide-react';
 
 export const CustomerPaymentPage: React.FC = () => {
@@ -43,16 +37,16 @@ export const CustomerPaymentPage: React.FC = () => {
   const [dynamicQrUrl, setDynamicQrUrl] = useState<string>('');
   const [stampWon, setStampWon] = useState(false);
 
-  const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
+  const restaurant = dbAdapter.getRestaurant();
 
   useEffect(() => {
     const updateData = () => {
-      setRestaurant(dbAdapter.getRestaurant());
-      setPaymentSettings(dbAdapter.getPaymentSettings());
       const ord = dbAdapter.getOrders().find(o => o.id === id);
       if (ord) {
         setOrder({ ...ord });
+        setPaymentSettings(dbAdapter.getPaymentSettings());
 
+        // Check for existing payment
         const existingPay = dbAdapter.getPayments().find(
           p => p.table_session_id === ord.table_session_id || p.order_id === ord.id
         );
@@ -61,12 +55,14 @@ export const CustomerPaymentPage: React.FC = () => {
           const inv = dbAdapter.getInvoices().find(i => i.payment_id === existingPay.id || i.table_session_id === ord.table_session_id);
           if (inv) {
             setInvoice({ ...inv });
+            // Check if loyalty stamp was earned
             if (ord.total_amount >= dbAdapter.getSettings().loyalty_min_order_amount) {
               setStampWon(true);
             }
           }
         }
 
+        // Check for existing verification request
         const req = dbAdapter.getPaymentVerificationRequests().find(
           r => r.order_id === ord.id || (existingPay && r.payment_id === existingPay.id)
         );
@@ -77,66 +73,7 @@ export const CustomerPaymentPage: React.FC = () => {
     };
 
     updateData();
-    const unsubLocal = dbAdapter.subscribe(updateData);
-
-    let unsubOrder = () => {};
-    let unsubSessionSync = false;
-    if (isFirebaseConfigured() && id) {
-      unsubOrder = OrderRepository.subscribeToOrderById(id, (fo) => {
-        if (!fo) return;
-        const tableRef = dbAdapter.getTables().find((t) => t.id === fo.tableId || t.table_number === fo.tableNumber);
-        const mappedOrder: Order = {
-          id: fo.orderId,
-          restaurant_id: fo.restaurantId,
-          order_number: fo.orderNumber || fo.orderId,
-          table_id: fo.tableId,
-          table: tableRef || ({ table_number: fo.tableNumber } as any),
-          table_session_id: fo.tableSessionId,
-          customer_name: fo.customerName || undefined,
-          customer_phone: fo.customerPhone || undefined,
-          subtotal_amount: fo.subtotalAmount ?? 0,
-          cgst_amount: fo.cgstAmount ?? 0,
-          sgst_amount: fo.sgstAmount ?? 0,
-          service_charge_amount: 0,
-          discount_amount: fo.discountAmount ?? 0,
-          total_amount: fo.totalAmount ?? 0,
-          status: ((fo.status as string) === 'READY_FOR_HANDOVER' ? 'READY' : fo.status) as any,
-          payment_status: fo.paymentStatus || 'UNPAID',
-          special_notes: fo.specialNotes || undefined,
-          items: (fo.items || []).map((it) => ({
-            id: it.orderItemId,
-            order_id: fo.orderId,
-            menu_item_id: it.menuItemId,
-            variant_id: it.variantId || undefined,
-            item_name: it.itemName,
-            unit_price: it.unitPrice,
-            quantity: it.quantity,
-            total_price: it.totalPrice,
-            special_instructions: it.specialInstructions,
-            status: 'NEW' as const,
-            kitchen_station_id: it.kitchenStationId || 'stn-1',
-            addons: (it.addons || []).map((a) => ({ addon_name: a.name, unit_price: a.price })),
-          })),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        };
-        setOrder(mappedOrder);
-
-        if (!unsubSessionSync && fo.restaurantId && fo.tableSessionId) {
-          unsubSessionSync = true;
-          dbAdapter.startFirestoreSyncForContext({
-            role: 'customer',
-            restaurantId: fo.restaurantId,
-            tableSessionId: fo.tableSessionId,
-          });
-        }
-      });
-    }
-
-    return () => {
-      unsubLocal();
-      unsubOrder();
-    };
+    return dbAdapter.subscribe(updateData);
   }, [id]);
 
   // Generate dynamic UPI URI and QR code
@@ -155,7 +92,7 @@ export const CustomerPaymentPage: React.FC = () => {
 
   if (!order) {
     return (
-      <div className="text-center py-12 bg-white rounded-3xl p-8 border border-slate-100">
+      <div className="text-center py-12 bg-white rounded-2xl p-8 border border-slate-200 shadow-sm">
         <h3 className="font-bold text-slate-900 text-base">Order Not Found</h3>
         <Link to="/order">
           <Button variant="orange" size="sm" className="mt-4">
@@ -179,7 +116,7 @@ export const CustomerPaymentPage: React.FC = () => {
   };
 
   // Submit UPI Payment for Counter Verification (Manual QR Workflow)
-  const handleSubmitUpiVerification = async (e: React.FormEvent) => {
+  const handleSubmitUpiVerification = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
@@ -191,6 +128,7 @@ export const CustomerPaymentPage: React.FC = () => {
 
     setIsSubmitting(true);
     try {
+      // Find logged in customer ID if present
       let customerId: string | undefined;
       if (typeof window !== 'undefined') {
         const storedCustomer = localStorage.getItem('resto_customer_auth');
@@ -204,7 +142,7 @@ export const CustomerPaymentPage: React.FC = () => {
         }
       }
 
-      const result = await dbAdapter.submitUpiPaymentVerificationAsync({
+      const result = dbAdapter.submitUpiPaymentVerification({
         tableSessionId: order.table_session_id,
         transactionReference: cleanRef,
         submittedAmount: order.total_amount,
@@ -213,19 +151,19 @@ export const CustomerPaymentPage: React.FC = () => {
 
       setVerificationReq(result.request);
       setPayment(result.payment);
+      setIsSubmitting(false);
     } catch (err: unknown) {
       setErrorMessage((err as Error).message || 'Failed to submit payment verification request.');
-    } finally {
       setIsSubmitting(false);
     }
   };
 
   // Handle Pay at Cash Counter
-  const handlePayAtCounter = async () => {
+  const handlePayAtCounter = () => {
     setIsSubmitting(true);
     setErrorMessage(null);
     try {
-      const pay = await dbAdapter.initiateCustomerPaymentAsync({
+      const pay = dbAdapter.initiateCustomerPayment({
         tableSessionId: order.table_session_id,
         method: 'CASH',
         customerName: order.customer_name,
@@ -233,14 +171,14 @@ export const CustomerPaymentPage: React.FC = () => {
       });
       setPayment(pay);
     } catch (err: unknown) {
-      setErrorMessage((err as Error).message || 'Unable to initiate cash settlement.');
+      setErrorMessage((err as Error).message);
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 tabular-nums">
       <Link
         to={`/order/track/${order.id}`}
         className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800"
@@ -254,17 +192,17 @@ export const CustomerPaymentPage: React.FC = () => {
       {/* ============================================================== */}
       {invoice && payment?.payment_status === 'PAID' ? (
         <div className="space-y-4">
-          <div className="p-6 bg-green-50 border border-green-200 rounded-3xl text-center">
-            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2 animate-bounce" />
-            <h3 className="text-lg font-extrabold text-green-950">Payment Confirmed & Verified!</h3>
+          <div className="p-6 bg-green-50 border border-green-200 rounded-2xl text-center">
+            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2" />
+            <h3 className="text-lg font-bold text-green-950">Payment Confirmed & Verified</h3>
             <p className="text-xs text-green-800 mt-0.5">
               Thank you for dining at {restaurant.name}. Your tax invoice has been officially generated.
             </p>
 
             {stampWon && (
-              <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-100 border border-amber-300 rounded-full text-xs font-bold text-amber-900 shadow-sm animate-pulse">
-                <Sparkles className="w-4 h-4 text-brand-orange" />
-                <span>+1 Digital Loyalty Stamp Earned!</span>
+              <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-100 border border-amber-300 rounded-md text-xs font-bold text-amber-900">
+                <Award className="w-4 h-4 text-brand-orange" />
+                <span>+1 Digital Loyalty Stamp Earned</span>
               </div>
             )}
           </div>
@@ -283,16 +221,16 @@ export const CustomerPaymentPage: React.FC = () => {
         /* ============================================================== */
         /* 2. UPI VERIFICATION PENDING AT CASH COUNTER                   */
         /* ============================================================== */
-        <div className="bg-white rounded-3xl border border-amber-200 shadow-card p-6 text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto shadow-inner">
-            <Clock className="w-7 h-7 animate-pulse text-amber-600" />
+        <div className="bg-white rounded-2xl border border-amber-200 shadow-sm p-6 text-center space-y-4">
+          <div className="w-14 h-14 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto border border-amber-200">
+            <Clock className="w-7 h-7 text-amber-600" />
           </div>
 
           <div>
-            <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-bold uppercase tracking-wider">
+            <span className="px-3 py-1 rounded-md bg-amber-100 text-amber-900 text-xs font-bold uppercase tracking-wider">
               UPI Verification in Progress
             </span>
-            <h2 className="text-xl font-extrabold text-slate-900 mt-2">
+            <h2 className="text-xl font-bold text-slate-900 mt-2">
               Waiting for Counter Approval
             </h2>
             <p className="text-xs text-slate-600 mt-1 max-w-sm mx-auto">
@@ -344,13 +282,13 @@ export const CustomerPaymentPage: React.FC = () => {
         /* ============================================================== */
         /* 3. UPI VERIFICATION REJECTED REASON                           */
         /* ============================================================== */
-        <div className="bg-white rounded-3xl border border-red-200 shadow-card p-6 text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center mx-auto shadow-inner">
+        <div className="bg-white rounded-2xl border border-red-200 shadow-sm p-6 text-center space-y-4">
+          <div className="w-14 h-14 rounded-xl bg-red-100 text-red-600 flex items-center justify-center mx-auto border border-red-200">
             <XCircle className="w-7 h-7" />
           </div>
 
           <div>
-            <span className="px-3 py-1 rounded-full bg-red-100 text-red-800 text-xs font-bold uppercase tracking-wider">
+            <span className="px-3 py-1 rounded-md bg-red-100 text-red-800 text-xs font-bold uppercase tracking-wider">
               Verification Unsuccessful
             </span>
             <h2 className="text-xl font-extrabold text-slate-900 mt-2">
@@ -387,16 +325,16 @@ export const CustomerPaymentPage: React.FC = () => {
         /* ============================================================== */
         /* 4. CASH PAYMENT PENDING AT REGISTER                           */
         /* ============================================================== */
-        <div className="bg-white rounded-3xl border border-amber-200 shadow-card p-6 text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto shadow-inner">
-            <Banknote className="w-7 h-7 animate-pulse text-amber-600" />
+        <div className="bg-white rounded-2xl border border-amber-200 shadow-sm p-6 text-center space-y-4">
+          <div className="w-14 h-14 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto border border-amber-200">
+            <Banknote className="w-7 h-7 text-amber-600" />
           </div>
 
           <div>
-            <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-bold uppercase tracking-wider">
+            <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 text-xs font-bold uppercase tracking-wider">
               Payment Pending at Cash Counter
             </span>
-            <h2 className="text-xl font-extrabold text-slate-900 mt-2">
+            <h2 className="text-xl font-bold text-slate-900 mt-2">
               Please Pay at the Front Desk
             </h2>
             <p className="text-xs text-slate-600 mt-1 max-w-xs mx-auto">
@@ -437,8 +375,8 @@ export const CustomerPaymentPage: React.FC = () => {
         /* 5. PAYMENT METHOD SELECTION & UPI DETAILS                     */
         /* ============================================================== */
         <div className="space-y-4">
-          <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6">
-            <h2 className="text-lg font-extrabold text-slate-900 tracking-tight mb-1">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
+            <h2 className="text-lg font-bold text-slate-900 tracking-tight mb-1">
               Final Bill Settlement
             </h2>
             <p className="text-xs text-slate-500">
@@ -452,11 +390,11 @@ export const CustomerPaymentPage: React.FC = () => {
                 <span>{formatCurrency(order.subtotal_amount)}</span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>CGST ({dbAdapter.getSettings().cgst_rate}%):</span>
+                <span>CGST (2.5%):</span>
                 <span>{formatCurrency(order.cgst_amount)}</span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>SGST ({dbAdapter.getSettings().sgst_rate}%):</span>
+                <span>SGST (2.5%):</span>
                 <span>{formatCurrency(order.sgst_amount)}</span>
               </div>
               <div className="flex justify-between text-lg font-extrabold text-slate-900 pt-2 border-t border-slate-200">
@@ -547,18 +485,18 @@ export const CustomerPaymentPage: React.FC = () => {
                 </div>
 
                 {/* QR Code Presentation */}
-                <div className="p-5 bg-gradient-to-b from-slate-50 to-orange-50/30 border border-orange-100 rounded-3xl text-center space-y-3">
-                  <span className="text-xs font-extrabold text-slate-800 block">
+                <div className="p-5 bg-slate-50 border border-slate-200 rounded-2xl text-center space-y-3">
+                  <span className="text-xs font-bold text-slate-800 block">
                     Scan with any UPI Application
                   </span>
 
-                  <div className="w-48 h-48 mx-auto bg-white p-3 rounded-2xl shadow-sm border border-slate-200 flex items-center justify-center">
+                  <div className="w-48 h-48 mx-auto bg-white p-3 rounded-xl shadow-sm border border-slate-200 flex items-center justify-center">
                     {dynamicQrUrl ? (
                       <img src={dynamicQrUrl} alt="UPI Payment QR" className="w-full h-full object-contain" />
                     ) : paymentSettings.qr_image_url ? (
-                      <img src={paymentSettings.qr_image_url} alt="Merchant UPI QR" className="w-full h-full object-contain" />
+                      <img src={paymentSettings.qr_image_url} alt="Merchant UPI QR" referrerPolicy="no-referrer" className="w-full h-full object-contain" />
                     ) : (
-                      <QrCode className="w-24 h-24 text-slate-400 animate-pulse" />
+                      <QrCode className="w-24 h-24 text-slate-400" />
                     )}
                   </div>
 

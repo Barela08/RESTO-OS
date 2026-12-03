@@ -1,19 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import {
-  Settings,
   Save,
   CheckCircle2,
   Volume2,
-  VolumeX,
   CreditCard,
   QrCode,
   Mic,
-  Sliders,
   Bell,
   Building,
   Upload,
@@ -26,13 +23,7 @@ export const AdminSettings: React.FC = () => {
   const settings = dbAdapter.getSettings();
   const voice = dbAdapter.getVoiceSettings();
   const payment = dbAdapter.getPaymentSettings();
-  const [staff, setStaff] = useState(() => dbAdapter.getStaff());
-
-  useEffect(() => {
-    return dbAdapter.subscribe(() => {
-      setStaff([...dbAdapter.getStaff()]);
-    });
-  }, []);
+  const staff = dbAdapter.getStaff();
 
   const [activeTab, setActiveTab] = useState<'GENERAL' | 'VOICE' | 'PAYMENT'>('GENERAL');
 
@@ -94,11 +85,10 @@ export const AdminSettings: React.FC = () => {
 
   const [isSaved, setIsSaved] = useState(false);
   const [saveMessage, setSaveMessage] = useState('Settings Saved Successfully');
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   const handleSaveGeneral = (e: React.FormEvent) => {
     e.preventDefault();
-    setSaveError(null);
     dbAdapter.updateRestaurant({
       name,
       tagline,
@@ -119,7 +109,6 @@ export const AdminSettings: React.FC = () => {
 
   const handleSaveVoice = (e: React.FormEvent) => {
     e.preventDefault();
-    setSaveError(null);
     dbAdapter.updateVoiceSettings({
       voice_enabled: voiceEnabled,
       sound_enabled: soundEnabled,
@@ -141,9 +130,9 @@ export const AdminSettings: React.FC = () => {
 
   const handleSavePayment = (e: React.FormEvent) => {
     e.preventDefault();
-    setSaveError(null);
+    setSettingsError(null);
     if (upiEnabled && (!upiId.includes('@') || upiId.trim().length < 5)) {
-      setSaveError('Please enter a valid Merchant UPI ID / VPA (e.g. restaurant@okaxis).');
+      setSettingsError('Please enter a valid Merchant UPI ID / VPA (e.g. restaurant@okaxis).');
       return;
     }
     dbAdapter.updatePaymentSettings({
@@ -161,7 +150,7 @@ export const AdminSettings: React.FC = () => {
   };
 
   const triggerSaved = (msg: string) => {
-    setSaveError(null);
+    setSettingsError(null);
     setSaveMessage(msg);
     setIsSaved(true);
     setTimeout(() => setIsSaved(false), 2500);
@@ -171,10 +160,10 @@ export const AdminSettings: React.FC = () => {
     const file = e.target.files?.[0];
     if (file) {
       if (!file.type.startsWith('image/')) {
-        setSaveError('Please select a valid image file (PNG/JPG).');
+        setSettingsError('Please select a valid image file (PNG or JPG).');
         return;
       }
-      setSaveError(null);
+      setSettingsError(null);
       const reader = new FileReader();
       reader.onload = (uploadEvent) => {
         const result = uploadEvent.target?.result as string;
@@ -200,23 +189,23 @@ export const AdminSettings: React.FC = () => {
           <div>
             <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">System Settings</h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Establishment info, Smart Voice Announcement Engine & UPI QR Configuration
+              Establishment info, Voice Announcement System & UPI QR Configuration
             </p>
           </div>
           {isSaved && (
-            <span className="px-3 py-1 bg-green-100 text-green-800 rounded-full text-xs font-bold flex items-center gap-1.5 shadow-sm animate-pulse">
+            <span className="px-3 py-1 bg-green-100 text-green-800 rounded-full text-xs font-bold flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-green-600" /> {saveMessage}
             </span>
           )}
         </div>
 
-        {saveError && (
-          <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-red-600" />
-              <span>{saveError}</span>
+        {settingsError && (
+          <div className="p-3.5 bg-red-50 border border-red-200 text-red-800 rounded-xl text-xs flex items-center justify-between">
+            <div className="flex items-center gap-2 font-semibold">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+              <span>{settingsError}</span>
             </div>
-            <button onClick={() => setSaveError(null)} className="underline font-bold">
+            <button type="button" onClick={() => setSettingsError(null)} className="text-red-700 font-bold hover:underline">
               Dismiss
             </button>
           </div>
@@ -352,17 +341,17 @@ export const AdminSettings: React.FC = () => {
         )}
 
         {/* ============================================================== */}
-        {/* TAB 2: SMART VOICE ANNOUNCEMENT SYSTEM SETTINGS               */}
+        {/* TAB 2: VOICE ANNOUNCEMENT SYSTEM SETTINGS                      */}
         {/* ============================================================== */}
         {activeTab === 'VOICE' && (
           <form onSubmit={handleSaveVoice} className="space-y-6">
             {/* Core Audio & Voice Toggles */}
-            <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div>
                   <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
                     <Volume2 className="w-4 h-4 text-brand-purple" />
-                    <span>Smart Voice Announcement System</span>
+                    <span>Voice Announcement System</span>
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Centralized speech announcements automatically spoken through staff terminals

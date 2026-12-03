@@ -9,22 +9,15 @@ import { TableStatusBadge } from '../../components/ui/Badge';
 import { QRCard } from '../../components/common/QRCard';
 import { TableDetailModal } from '../../components/common/TableDetailModal';
 import {
-  UtensilsCrossed,
   Plus,
   QrCode,
-  Users,
-  Sparkles,
   Edit,
-  Trash2,
-  CheckCircle2,
-  Filter,
   Eye,
 } from 'lucide-react';
 
 export const AdminTables: React.FC = () => {
   const [tables, setTables] = useState<RestaurantTable[]>([]);
   const [qrTokens, setQrTokens] = useState(dbAdapter.getQRTokens());
-  const [staff, setStaff] = useState(dbAdapter.getStaff());
   const [selectedArea, setSelectedArea] = useState<string>('all');
   const [selectedDetailTable, setSelectedDetailTable] = useState<RestaurantTable | null>(null);
 
@@ -46,7 +39,6 @@ export const AdminTables: React.FC = () => {
     const update = () => {
       setTables([...dbAdapter.getTables()]);
       setQrTokens([...dbAdapter.getQRTokens()]);
-      setStaff([...dbAdapter.getStaff()]);
     };
     update();
     return dbAdapter.subscribe(update);
@@ -61,7 +53,6 @@ export const AdminTables: React.FC = () => {
 
   const availableCount = tables.filter(t => t.status === 'AVAILABLE').length;
   const occupiedCount = tables.filter(t => t.status === 'OCCUPIED').length;
-  const pendingCount = tables.filter(t => t.status === 'PAYMENT_PENDING').length;
   const cleaningCount = tables.filter(t => t.status === 'CLEANING').length;
 
   const handleOpenAdd = () => {
@@ -130,20 +121,20 @@ export const AdminTables: React.FC = () => {
         </div>
 
         {/* Floor KPI Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-          <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-card">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 tabular-nums">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Total Tables</span>
             <p className="text-xl font-extrabold text-slate-900 mt-0.5">{tables.length}</p>
           </div>
-          <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-card">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Available</span>
             <p className="text-xl font-extrabold text-green-600 mt-0.5">{availableCount}</p>
           </div>
-          <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-card">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Occupied</span>
             <p className="text-xl font-extrabold text-brand-purple mt-0.5">{occupiedCount}</p>
           </div>
-          <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-card">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Needs Cleaning</span>
             <p className="text-xl font-extrabold text-orange-500 mt-0.5">{cleaningCount}</p>
           </div>
@@ -184,7 +175,7 @@ export const AdminTables: React.FC = () => {
             return (
               <div
                 key={tbl.id}
-                className="bg-white rounded-2xl border border-slate-200 shadow-card p-5 flex flex-col justify-between hover:shadow-card-hover transition-all"
+                className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 flex flex-col justify-between hover:border-slate-300 transition-colors"
               >
                 <div
                   onClick={() => setSelectedDetailTable(tbl)}

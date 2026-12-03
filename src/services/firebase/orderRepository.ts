@@ -12,7 +12,6 @@ import {
   query,
   where,
   orderBy,
-  limit,
   onSnapshot,
   updateDoc,
   writeBatch,
@@ -53,7 +52,6 @@ export interface CreateOrderInput {
   customerPhone?: string;
   customerName?: string;
   specialNotes?: string;
-  discountAmount?: number;
   idempotencyKey?: string;
 }
 
@@ -95,47 +93,16 @@ export class OrderRepository {
       }
     }
 
-    // 2. Fetch referenced menu items, addons, restaurant settings, table & session from Firestore
+    // 2. Fetch all referenced menu items from Firestore to calculate trusted prices
     const itemIds = [...new Set(input.items.map((i) => i.menuItemId))];
-    const allAddonIds = [...new Set(input.items.flatMap((i) => i.addonIds || []))];
-
-    const [itemDocs, addonDocs, restaurantSnap, tableSnap, sessionSnap] = await Promise.all([
-      Promise.all(itemIds.map((id) => getDoc(doc(firestore, 'menuItems', id)).catch(() => null))),
-      Promise.all(allAddonIds.map((id) => getDoc(doc(firestore, 'menuAddons', id)).catch(() => null))),
-      getDoc(doc(firestore, 'restaurants', input.restaurantId)).catch(() => null),
-      input.tableId ? getDoc(doc(firestore, 'restaurantTables', input.tableId)).catch(() => null) : Promise.resolve(null),
-      input.tableSessionId ? getDoc(doc(firestore, 'tableSessions', input.tableSessionId)).catch(() => null) : Promise.resolve(null),
-    ]);
-
-    if (sessionSnap && sessionSnap.exists()) {
-      const sData = sessionSnap.data();
-      if (sData?.restaurantId && sData.restaurantId !== input.restaurantId) {
-        throw new Error('Table session does not belong to this restaurant.');
-      }
-      if (sData?.tableId && sData.tableId !== input.tableId) {
-        throw new Error('Table session mismatch.');
-      }
-      if (sData?.status && !['ACTIVE', 'PAYMENT_PENDING'].includes(sData.status)) {
-        throw new Error('This dining session is closed. Please re-scan the table QR code.');
-      }
-    }
+    const itemDocs = await Promise.all(
+      itemIds.map((id) => getDoc(doc(firestore, 'menuItems', id)).catch(() => null))
+    );
 
     const itemMap = new Map<string, any>();
     itemDocs.forEach((docSnap) => {
       if (docSnap && docSnap.exists()) {
         itemMap.set(docSnap.id, docSnap.data());
-      }
-    });
-
-    const addonMap = new Map<string, { id: string; name: string; price: number }>();
-    addonDocs.forEach((docSnap) => {
-      if (docSnap && docSnap.exists()) {
-        const d = docSnap.data();
-        addonMap.set(docSnap.id, {
-          id: d.addonId || docSnap.id,
-          name: d.name || 'Add-on',
-          price: Number(d.price || 0),
-        });
       }
     });
 
@@ -158,7 +125,7 @@ export class OrderRepository {
           name: entry.name,
           basePrice: entry.basePrice,
           isAvailable: entry.isAvailable ?? true,
-          kitchenStationId: entry.kitchenStationId || 'stn-1',
+          kitchenStationId: entry.kitchenStationId || 'sta-main',
         };
       }
       if (!menuItem) {
@@ -174,28 +141,25 @@ export class OrderRepository {
       if (entry.variantId && menuItem.variants) {
         const variant = menuItem.variants.find((v: any) => v.id === entry.variantId);
         if (variant) {
-          variantDelta = Number(variant.priceDelta ?? variant.price_delta ?? 0);
+          variantDelta = variant.priceDelta || 0;
           variantName = variant.name;
         }
       }
 
-      const appliedAddons: { id: string; name: string; price: number }[] = (entry.addonIds || [])
-        .map((aid) => addonMap.get(aid))
-        .filter((a): a is { id: string; name: string; price: number } => Boolean(a));
-      const addonsTotal = appliedAddons.reduce((sum, a) => sum + a.price, 0);
+      const addonsTotal = 0;
+      const appliedAddons: { id: string; name: string; price: number }[] = [];
 
-      const unitPrice = (Number(menuItem.basePrice) || 0) + variantDelta + addonsTotal;
+      const unitPrice = (menuItem.basePrice || 0) + variantDelta + addonsTotal;
       const itemTotal = unitPrice * entry.quantity;
       subtotal += itemTotal;
 
       const orderItemId = `oi-${orderId}-${idx + 1}`;
-      const stationId = menuItem.kitchenStationId || entry.kitchenStationId || 'stn-1';
+      const stationId = menuItem.kitchenStationId || entry.kitchenStationId || 'sta-main';
 
       const orderItem: FirestoreOrderItem = {
         orderItemId,
         orderId,
         restaurantId: input.restaurantId,
-        tableSessionId: input.tableSessionId,
         menuItemId: menuItem.itemId || entry.menuItemId,
         itemName: menuItem.name,
         variantId: entry.variantId || null,
@@ -216,16 +180,11 @@ export class OrderRepository {
       stationItemsMap[stationId].push(orderItem);
     }
 
-    // 4. Calculate Taxes from restaurant settings (fallback 2.5% CGST + 2.5% SGST)
-    const rawSettings = restaurantSnap?.exists() ? restaurantSnap.data()?.settings : undefined;
-    const rawCgst = Number(rawSettings?.cgstRate ?? 0.025);
-    const rawSgst = Number(rawSettings?.sgstRate ?? 0.025);
-    const cgstDecimal = rawCgst > 1 ? rawCgst / 100 : rawCgst;
-    const sgstDecimal = rawSgst > 1 ? rawSgst / 100 : rawSgst;
-    const cgstAmount = Math.round(subtotal * cgstDecimal * 100) / 100;
-    const sgstAmount = Math.round(subtotal * sgstDecimal * 100) / 100;
-    const discountAmount = Math.max(0, Number(input.discountAmount || 0));
-    const totalAmount = Math.max(0, Math.round((subtotal + cgstAmount + sgstAmount - discountAmount) * 100) / 100);
+    // 4. Calculate Taxes (2.5% CGST + 2.5% SGST)
+    const cgstAmount = Math.round(subtotal * 0.025 * 100) / 100;
+    const sgstAmount = Math.round(subtotal * 0.025 * 100) / 100;
+    const discountAmount = 0;
+    const totalAmount = Math.round((subtotal + cgstAmount + sgstAmount - discountAmount) * 100) / 100;
 
     const embeddedItems = orderItems.map((oi) => ({
       orderItemId: oi.orderItemId,
@@ -264,6 +223,12 @@ export class OrderRepository {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+
+    // Check optional existing table/session documents before updating in batch
+    const [tableSnap, sessionSnap] = await Promise.all([
+      input.tableId ? getDoc(doc(firestore, 'restaurantTables', input.tableId)).catch(() => null) : Promise.resolve(null),
+      input.tableSessionId ? getDoc(doc(firestore, 'tableSessions', input.tableSessionId)).catch(() => null) : Promise.resolve(null),
+    ]);
 
     // 5. Execute atomic write batch
     const batch = writeBatch(firestore);
@@ -487,20 +452,6 @@ export class OrderRepository {
         tableNumber,
         payload: { orderId, newStatus },
       });
-    } else if (newStatus === 'SERVED') {
-      await notificationEventService.emitPersistentEvent({
-        eventId: `evt_ORDER_SERVED_${orderId}`,
-        restaurantId,
-        eventType: 'ORDER_SERVED',
-        recipientRoles: ['counter', 'admin', 'owner'],
-        tableSessionId,
-        orderId,
-        tableId,
-        tableNumber,
-        title: `Food Served — Table ${tableNumber}`,
-        body: `Order ${orderData.orderNumber || orderId} has been served to Table ${tableNumber}.`,
-        clickAction: '/counter',
-      });
     }
   }
 
@@ -515,40 +466,7 @@ export class OrderRepository {
     if (!db) return () => {};
     const q = query(
       collection(db, 'orders'),
-      where('restaurantId', '==', restaurantId),
-      limit(200)
-    );
-    return onSnapshot(
-      q,
-      (snap) => {
-        const orders = snap.docs
-          .map((d) => ({ ...d.data(), orderId: d.id } as FirestoreOrder))
-          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-        notificationEventService.updateListenerHealth('orders', 'ACTIVE');
-        callback(orders);
-      },
-      (err) => {
-        notificationEventService.updateListenerHealth('orders', 'ERROR', err.message);
-        if (onError) onError(err);
-      }
-    );
-  }
-
-  /**
-   * Subscribe to orders strictly scoped to a customer table session
-   */
-  public static subscribeToOrdersBySession(
-    restaurantId: string,
-    tableSessionId: string,
-    callback: (orders: FirestoreOrder[]) => void,
-    onError?: (err: Error) => void
-  ): Unsubscribe {
-    if (!db || !restaurantId || !tableSessionId) return () => {};
-    const q = query(
-      collection(db, 'orders'),
-      where('restaurantId', '==', restaurantId),
-      where('tableSessionId', '==', tableSessionId),
-      limit(100)
+      where('restaurantId', '==', restaurantId)
     );
     return onSnapshot(
       q,
@@ -577,40 +495,7 @@ export class OrderRepository {
     if (!db) return () => {};
     const q = query(
       collection(db, 'orderItems'),
-      where('restaurantId', '==', restaurantId),
-      limit(500)
-    );
-    return onSnapshot(
-      q,
-      (snap) => {
-        const items = snap.docs.map(
-          (d) => ({ ...d.data(), orderItemId: d.id } as FirestoreOrderItem)
-        );
-        notificationEventService.updateListenerHealth('orderItems', 'ACTIVE');
-        callback(items);
-      },
-      (err) => {
-        notificationEventService.updateListenerHealth('orderItems', 'ERROR', err.message);
-        if (onError) onError(err);
-      }
-    );
-  }
-
-  /**
-   * Subscribe to orderItems scoped to a single customer dining session
-   */
-  public static subscribeToOrderItemsBySession(
-    restaurantId: string,
-    tableSessionId: string,
-    callback: (items: FirestoreOrderItem[]) => void,
-    onError?: (err: Error) => void
-  ): Unsubscribe {
-    if (!db || !restaurantId || !tableSessionId) return () => {};
-    const q = query(
-      collection(db, 'orderItems'),
-      where('restaurantId', '==', restaurantId),
-      where('tableSessionId', '==', tableSessionId),
-      limit(200)
+      where('restaurantId', '==', restaurantId)
     );
     return onSnapshot(
       q,
@@ -807,7 +692,6 @@ export function mapFirestoreKitchenTicketToKitchenTicket(ft: FirestoreKitchenTic
       quantity: i.quantity,
       special_instructions: i.specialInstructions,
       status: 'PENDING',
-      item_name: i.itemName,
       name: i.itemName,
     } as any)),
     created_at: typeof ft.createdAt === 'string' ? ft.createdAt : new Date(toMillis(ft.createdAt) || Date.now()).toISOString(),

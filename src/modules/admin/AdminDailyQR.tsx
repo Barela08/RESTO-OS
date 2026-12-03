@@ -6,16 +6,13 @@ import { QRCard } from '../../components/common/QRCard';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { QRService } from '../../services/qrService';
-import { formatDate, formatTime } from '../../utils/date';
+import { formatTime } from '../../utils/date';
 import {
-  QrCode,
   Printer,
   RefreshCw,
   AlertTriangle,
   Clock,
-  ShieldAlert,
   CheckCircle2,
-  Calendar,
 } from 'lucide-react';
 
 export const AdminDailyQR: React.FC = () => {
@@ -26,9 +23,9 @@ export const AdminDailyQR: React.FC = () => {
   const [revokeReason, setRevokeReason] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [qrMode, setQrMode] = useState<'permanent' | 'daily'>('permanent');
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
+  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
+  const restaurant = dbAdapter.getRestaurant();
   const timeRemaining = QRService.getTimeUntilMidnight();
 
   useEffect(() => {
@@ -36,7 +33,6 @@ export const AdminDailyQR: React.FC = () => {
       setTables([...dbAdapter.getTables()]);
       setQrTokens([...dbAdapter.getQRTokens()]);
       setRepeatScans([...dbAdapter.getRepeatScanRequests()]);
-      setRestaurant({ ...dbAdapter.getRestaurant() });
     };
     update();
     return dbAdapter.subscribe(update);
@@ -48,12 +44,12 @@ export const AdminDailyQR: React.FC = () => {
 
   const handleForceRegenerateDailyQRs = () => {
     setIsGenerating(true);
-    setStatusMessage(null);
+    setNoticeMessage(null);
     dbAdapter.ensureTodayQRs();
     setTimeout(() => {
       setIsGenerating(false);
-      setStatusMessage('Today’s daily cryptographic QR tokens validated and synced for all active tables.');
-    }, 350);
+      setNoticeMessage('Today’s daily QR tokens have been verified and generated for all active tables.');
+    }, 450);
   };
 
   const handleConfirmRevoke = () => {
@@ -61,11 +57,9 @@ export const AdminDailyQR: React.FC = () => {
     dbAdapter.revokeQRToken(revokingToken.id, revokeReason);
     setRevokingToken(null);
     setRevokeReason('');
-    setStatusMessage('QR token revoked across all terminals.');
   };
 
   const activeTokens = qrTokens.filter(t => !t.is_revoked);
-  const revokedTokens = qrTokens.filter(t => t.is_revoked);
 
   return (
     <AdminLayout>
@@ -95,27 +89,27 @@ export const AdminDailyQR: React.FC = () => {
           </div>
         </div>
 
-        {statusMessage && (
-          <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-center justify-between no-print">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-              <span>{statusMessage}</span>
+        {noticeMessage && (
+          <div className="p-3.5 bg-green-50 border border-green-200 text-green-800 rounded-xl text-xs flex items-center justify-between no-print">
+            <div className="flex items-center gap-2 font-semibold">
+              <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0" />
+              <span>{noticeMessage}</span>
             </div>
-            <button onClick={() => setStatusMessage(null)} className="underline font-bold">
+            <button onClick={() => setNoticeMessage(null)} className="text-green-700 font-bold hover:underline">
               Dismiss
             </button>
           </div>
         )}
 
         {/* Daily Schedule Banner */}
-        <div className="bg-gradient-to-r from-slate-900 to-[#111827] text-white p-5 rounded-2xl border border-slate-800 shadow-md flex flex-col sm:flex-row items-center justify-between gap-4 no-print">
+        <div className="bg-[#0B1220] text-white p-5 rounded-xl border border-slate-800 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4 no-print tabular-nums">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-brand-purple/20 border border-brand-purple/40 text-brand-purple flex items-center justify-center font-bold">
-              <Clock className="w-6 h-6" />
+            <div className="w-11 h-11 rounded-xl bg-brand-purple/20 border border-brand-purple/40 text-brand-purple flex items-center justify-center font-bold">
+              <Clock className="w-5 h-5" />
             </div>
             <div>
               <span className="px-2 py-0.5 bg-green-900/60 text-green-300 text-[10px] font-bold uppercase rounded-full">
-                Scheduler Active • Idempotent
+                Automated Nightly Expiry
               </span>
               <h3 className="font-extrabold text-base text-white mt-0.5">
                 Daily Expiry Countdown: <span className="text-amber-400 font-mono">{timeRemaining}</span>
@@ -138,7 +132,7 @@ export const AdminDailyQR: React.FC = () => {
 
         {/* Repeat Scan Alert Section */}
         {repeatScans.length > 0 && (
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5 no-print">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 no-print">
             <h3 className="font-extrabold text-slate-900 text-sm mb-3 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-500" />
               <span>Repeat QR Scan Logs & Activity</span>

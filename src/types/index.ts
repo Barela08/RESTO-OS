@@ -120,7 +120,6 @@ export interface Profile {
   role_id: StaffRoleType;
   avatar_url?: string;
   employee_id?: string;
-  staff_id?: string;
   is_active: boolean;
   created_at: string;
   last_login_at?: string;

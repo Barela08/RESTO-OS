@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { formatCurrency } from '../../utils/currency';
-import { ArrowUpRight } from 'lucide-react';
+import { UtensilsCrossed } from 'lucide-react';
 
 const OwnerRevenueChart = React.lazy(() => import('./OwnerRevenueChart'));
 
@@ -21,37 +21,38 @@ const HOURLY_SLOTS = [
 export const OwnerDashboard: React.FC = () => {
   const [payments, setPayments] = useState(dbAdapter.getPayments());
   const [orders, setOrders] = useState(dbAdapter.getOrders());
-  const [items, setItems] = useState(dbAdapter.getMenuItems());
-  const [settings, setSettings] = useState(dbAdapter.getSettings());
+  const [tickets, setTickets] = useState(dbAdapter.getKitchenTickets());
+  const [tables, setTables] = useState(dbAdapter.getTables());
 
   useEffect(() => {
     const updateMetrics = () => {
       setPayments([...dbAdapter.getPayments()]);
       setOrders([...dbAdapter.getOrders()]);
-      setItems([...dbAdapter.getMenuItems()]);
-      setSettings(dbAdapter.getSettings());
+      setTickets([...dbAdapter.getKitchenTickets()]);
+      setTables([...dbAdapter.getTables()]);
     };
     updateMetrics();
     return dbAdapter.subscribe(updateMetrics);
   }, []);
 
-  const totalTaxPct = Number(settings.cgst_rate || 0) + Number(settings.sgst_rate || 0);
-
-  const { grossSales, totalTax, netProfit, aov } = useMemo(() => {
+  const { grossSales, netSales, totalTax, aov, paidCount } = useMemo(() => {
     const paidPayments = payments.filter((p) => p.payment_status === 'PAID');
     const gross = paidPayments.reduce((sum, p) => sum + p.amount, 0);
-    const taxMultiplier = 1 + totalTaxPct / 100;
-    const tax = taxMultiplier > 1 ? gross - gross / taxMultiplier : 0;
+    const tax = gross - gross / 1.05;
     const net = gross - tax;
-    const expenses = net * 0.42; // standard F&B COGS + labor ratio
-    const profit = net - expenses;
     const completed = orders.filter((o) => o.status === 'COMPLETED' || o.status === 'SERVED').length;
     const avg = completed > 0 ? gross / completed : gross > 0 && orders.length > 0 ? gross / orders.length : 0;
-    return { grossSales: gross, totalTax: tax, netProfit: profit, aov: avg };
-  }, [payments, orders, totalTaxPct]);
+    return {
+      grossSales: gross,
+      netSales: net,
+      totalTax: tax,
+      aov: avg,
+      paidCount: paidPayments.length,
+    };
+  }, [payments, orders]);
 
   // Authoritative hourly ordering data derived from live orders (single-pass O(N))
-  const hourlyData = useMemo(() => {
+  const { hourlyData, peakSlot } = useMemo(() => {
     const hourBuckets = new Map<number, { orders: number; sales: number }>();
     orders.forEach((o) => {
       const hour = new Date(o.created_at).getHours();
@@ -60,7 +61,7 @@ export const OwnerDashboard: React.FC = () => {
       bucket.sales += o.total_amount;
       hourBuckets.set(hour, bucket);
     });
-    return HOURLY_SLOTS.map((slot) => {
+    const series = HOURLY_SLOTS.map((slot) => {
       const bucket = hourBuckets.get(slot.hour) || { orders: 0, sales: 0 };
       return {
         time: slot.label,
@@ -68,9 +69,14 @@ export const OwnerDashboard: React.FC = () => {
         sales: Math.round(bucket.sales),
       };
     });
+    const peak = series.reduce(
+      (best, cur) => (cur.sales > best.sales ? cur : best),
+      { time: '', orders: 0, sales: 0 }
+    );
+    return { hourlyData: series, peakSlot: peak.sales > 0 ? peak : null };
   }, [orders]);
 
-  // Authoritative top selling dishes derived from actual order items
+  // Authoritative top selling dishes derived strictly from actual order items
   const topDishes = useMemo(() => {
     const dishSalesMap = new Map<string, { name: string; sales: number; revenue: number }>();
     orders.forEach((order) => {
@@ -82,65 +88,97 @@ export const OwnerDashboard: React.FC = () => {
       });
     });
 
-    const sorted = Array.from(dishSalesMap.values())
+    return Array.from(dishSalesMap.values())
       .sort((a, b) => b.revenue - a.revenue)
       .slice(0, 5);
+  }, [orders]);
 
-    if (sorted.length === 0) {
-      items.slice(0, 5).forEach((m) => {
-        sorted.push({ name: m.name, sales: 0, revenue: 0 });
-      });
-    }
-    return sorted;
-  }, [orders, items]);
+  // Real operational turnaround & utilization computed from live tickets, waiter calls, and tables
+  const operationalMetrics = useMemo(() => {
+    const totalTickets = tickets.length;
+    const completedTickets = tickets.filter((t) =>
+      ['READY', 'READY_FOR_HANDOVER', 'PICKED_UP'].includes(t.status)
+    ).length;
+    const ticketCompletionPct = totalTickets > 0 ? Math.round((completedTickets / totalTickets) * 100) : 0;
+
+    const waiterAnalytics = dbAdapter.getWaiterCallAnalytics();
+    const callCompletionPct =
+      waiterAnalytics.totalCallsToday > 0
+        ? Math.round((waiterAnalytics.completedCalls / waiterAnalytics.totalCallsToday) * 100)
+        : 0;
+
+    const activeTables = tables.filter((t) => t.status === 'OCCUPIED' || t.status === 'PAYMENT_PENDING').length;
+    const tableUtilizationPct = tables.length > 0 ? Math.round((activeTables / tables.length) * 100) : 0;
+
+    return {
+      totalTickets,
+      completedTickets,
+      ticketCompletionPct,
+      waiterAnalytics,
+      callCompletionPct,
+      activeTables,
+      totalTables: tables.length,
+      tableUtilizationPct,
+    };
+  }, [tickets, tables]);
 
   return (
     <AdminLayout>
       <div className="space-y-6">
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Executive Business Analytics</h1>
-          <p className="text-xs text-slate-500 mt-0.5">Authoritative revenue, net profit, peak dining hours and performance metrics</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Live revenue, taxation, ordering volume, and floor service performance
+          </p>
         </div>
 
         {/* Financial KPI Matrix */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Gross Sales</span>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Gross Sales (Paid)</span>
             <p className="text-2xl font-extrabold text-slate-900 mt-1">{formatCurrency(grossSales)}</p>
-            <span className="text-[11px] text-green-600 font-semibold flex items-center gap-0.5 mt-1">
-              <ArrowUpRight className="w-3.5 h-3.5" /> +14.2% vs last week
+            <span className="text-[11px] text-slate-500 mt-1 block">
+              {paidCount} {paidCount === 1 ? 'settled payment' : 'settled payments'}
             </span>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Estimated Net Profit</span>
-            <p className="text-2xl font-extrabold text-brand-purple mt-1">{formatCurrency(netProfit)}</p>
-            <span className="text-[11px] text-slate-500 mt-1 block">Margin: ~58% Net Sales</span>
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Net Sales (Excl. GST)</span>
+            <p className="text-2xl font-extrabold text-brand-purple mt-1">{formatCurrency(netSales)}</p>
+            <span className="text-[11px] text-slate-500 mt-1 block">Pre-tax dining revenue</span>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">GST Collected ({totalTaxPct}%)</span>
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">GST Collected (5%)</span>
             <p className="text-2xl font-extrabold text-slate-900 mt-1">{formatCurrency(totalTax)}</p>
-            <span className="text-[11px] text-slate-500 mt-1 block">CGST + SGST breakdown</span>
+            <span className="text-[11px] text-slate-500 mt-1 block">CGST 2.5% + SGST 2.5%</span>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Average Order Value (AOV)</span>
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Average Order Value</span>
             <p className="text-2xl font-extrabold text-brand-orange mt-1">{formatCurrency(aov)}</p>
-            <span className="text-[11px] text-slate-500 mt-1 block">Across dine-in sessions</span>
+            <span className="text-[11px] text-slate-500 mt-1 block">
+              {orders.length > 0 ? `Across ${orders.length} dine-in orders` : 'No orders recorded yet'}
+            </span>
           </div>
         </div>
 
         {/* Peak Ordering Hours Chart */}
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
           <div className="flex items-center justify-between mb-6 pb-2 border-b border-slate-100">
             <div>
-              <h3 className="font-extrabold text-slate-900 text-sm">Peak Ordering & Revenue Hours</h3>
-              <p className="text-xs text-slate-500">Hourly sales volume across lunch and dinner services</p>
+              <h3 className="font-extrabold text-slate-900 text-sm">Hourly Ordering & Revenue</h3>
+              <p className="text-xs text-slate-500">Order volume across lunch and dinner services</p>
             </div>
-            <span className="px-2.5 py-1 bg-purple-50 text-brand-purple rounded-full text-xs font-bold">
-              Peak: 8:00 PM - 9:30 PM
-            </span>
+            {peakSlot ? (
+              <span className="px-2.5 py-1 bg-purple-50 text-brand-purple border border-purple-200 rounded-full text-xs font-bold tabular-nums">
+                Peak Slot: {peakSlot.time} ({formatCurrency(peakSlot.sales)})
+              </span>
+            ) : (
+              <span className="px-2.5 py-1 bg-slate-100 text-slate-500 rounded-full text-xs font-semibold">
+                No sales recorded today
+              </span>
+            )}
           </div>
 
           <div className="h-64 w-full">
@@ -156,69 +194,102 @@ export const OwnerDashboard: React.FC = () => {
           </div>
         </div>
 
-        {/* Top Selling Items & Waiter Performance */}
+        {/* Top Selling Items & Operational Metrics */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Top Selling Dishes */}
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 tabular-nums">
             <h3 className="font-extrabold text-slate-900 text-sm mb-4">Top Revenue Generating Dishes</h3>
-            <div className="space-y-3">
-              {topDishes.map((dish, idx) => (
-                <div key={dish.name} className="flex items-center justify-between text-xs p-2 rounded-xl hover:bg-slate-50">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-600 font-extrabold flex items-center justify-center text-[10px]">
-                      {idx + 1}
-                    </span>
-                    <div>
-                      <p className="font-bold text-slate-900">{dish.name}</p>
-                      <p className="text-[10px] text-slate-400">{dish.sales} portions served</p>
+            {topDishes.length === 0 ? (
+              <div className="py-10 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                <UtensilsCrossed className="w-7 h-7 text-slate-300 mx-auto mb-2" />
+                <p className="text-xs font-bold text-slate-700">No dish sales recorded yet</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Rankings update automatically once dine-in orders are placed.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {topDishes.map((dish, idx) => (
+                  <div key={dish.name} className="flex items-center justify-between text-xs p-2 rounded-xl hover:bg-slate-50">
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-600 font-extrabold flex items-center justify-center text-[10px]">
+                        {idx + 1}
+                      </span>
+                      <div>
+                        <p className="font-bold text-slate-900">{dish.name}</p>
+                        <p className="text-[10px] text-slate-400">{dish.sales} portions ordered</p>
+                      </div>
                     </div>
+                    <strong className="text-slate-900 font-extrabold">{formatCurrency(dish.revenue)}</strong>
                   </div>
-                  <strong className="text-slate-900 font-extrabold">{formatCurrency(dish.revenue)}</strong>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* Service & Operational Speed */}
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-4">
-            <h3 className="font-extrabold text-slate-900 text-sm">Kitchen & Service Turnaround</h3>
+          {/* Live Kitchen, Floor & Table Summary */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4 tabular-nums">
+            <h3 className="font-extrabold text-slate-900 text-sm">Kitchen & Floor Service Summary</h3>
 
             <div className="space-y-3 text-xs">
               <div>
                 <div className="flex justify-between mb-1">
-                  <span className="font-semibold text-slate-700">Average Kitchen Ticket Prep Time</span>
-                  <strong className="text-green-600">14.2 min (Target: 18 min)</strong>
+                  <span className="font-semibold text-slate-700">Kitchen Ticket Completion</span>
+                  <strong className="text-green-700">
+                    {operationalMetrics.totalTickets > 0
+                      ? `${operationalMetrics.completedTickets} / ${operationalMetrics.totalTickets} (${operationalMetrics.ticketCompletionPct}%)`
+                      : 'No tickets yet'}
+                  </strong>
                 </div>
                 <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-green-500 rounded-full w-[78%]" />
+                  <div
+                    className="h-full bg-green-600 rounded-full transition-all"
+                    style={{ width: `${operationalMetrics.ticketCompletionPct}%` }}
+                  />
                 </div>
               </div>
 
               <div>
                 <div className="flex justify-between mb-1">
-                  <span className="font-semibold text-slate-700">Waiter Ready-to-Serve Delivery Speed</span>
-                  <strong className="text-brand-purple">2.4 min (Target: 3 min)</strong>
+                  <span className="font-semibold text-slate-700">Waiter Assistance Resolution</span>
+                  <strong className="text-brand-purple">
+                    {operationalMetrics.waiterAnalytics.totalCallsToday > 0
+                      ? `${operationalMetrics.waiterAnalytics.completedCalls} / ${operationalMetrics.waiterAnalytics.totalCallsToday}${
+                          operationalMetrics.waiterAnalytics.avgResponseTimeSeconds > 0
+                            ? ` • Avg ${operationalMetrics.waiterAnalytics.avgResponseTimeSeconds}s`
+                            : ''
+                        }`
+                      : 'No calls today'}
+                  </strong>
                 </div>
                 <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-brand-purple rounded-full w-[85%]" />
+                  <div
+                    className="h-full bg-brand-purple rounded-full transition-all"
+                    style={{ width: `${operationalMetrics.callCompletionPct}%` }}
+                  />
                 </div>
               </div>
 
               <div>
                 <div className="flex justify-between mb-1">
-                  <span className="font-semibold text-slate-700">Table Dining Session Turnover</span>
-                  <strong className="text-brand-orange">52 min (Target: 60 min)</strong>
+                  <span className="font-semibold text-slate-700">Current Table Utilization</span>
+                  <strong className="text-brand-orange">
+                    {operationalMetrics.activeTables} / {operationalMetrics.totalTables} tables ({operationalMetrics.tableUtilizationPct}%)
+                  </strong>
                 </div>
                 <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-brand-orange rounded-full w-[70%]" />
+                  <div
+                    className="h-full bg-brand-orange rounded-full transition-all"
+                    style={{ width: `${operationalMetrics.tableUtilizationPct}%` }}
+                  />
                 </div>
               </div>
             </div>
 
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-100 text-xs text-slate-600 space-y-1">
-              <p className="font-bold text-slate-900">Owner Audit Statement:</p>
+            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600 space-y-1">
+              <p className="font-bold text-slate-900">Ledger Data Integrity</p>
               <p className="text-[11px] leading-relaxed text-slate-500">
-                All metrics are derived directly from verified Cloud Firestore transactional records without artificial inflation.
+                All figures above are calculated directly from live orders, kitchen tickets, assistance calls, and settled payment records.
               </p>
             </div>
           </div>

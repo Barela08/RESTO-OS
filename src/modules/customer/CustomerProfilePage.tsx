@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { useSessionStore } from '../../store/sessionStore';
 import { dbAdapter } from '../../services/databaseAdapter';
@@ -15,12 +15,9 @@ import {
   Award,
   Clock,
   CreditCard,
-  Heart,
   MessageSquare,
   LogOut,
-  Sparkles,
   CheckCircle2,
-  Lock,
   ChevronRight,
   ShieldCheck,
   Edit2,
@@ -30,7 +27,6 @@ import {
   Star,
   PhoneCall,
   AlertCircle,
-  FileText,
   Copy,
   Check,
 } from 'lucide-react';
@@ -38,7 +34,6 @@ import {
 type ProfileTab = 'PROFILE' | 'ORDERS' | 'REWARDS' | 'PAYMENTS' | 'FEEDBACK' | 'SUPPORT';
 
 export const CustomerProfilePage: React.FC = () => {
-  const navigate = useNavigate();
   const { currentSession, table } = useSessionStore();
   const {
     customer,
@@ -73,12 +68,7 @@ export const CustomerProfilePage: React.FC = () => {
   // Edit Profile Name Modal state
   const [isEditNameModalOpen, setIsEditNameModalOpen] = useState(false);
   const [editedName, setEditedName] = useState(customer?.full_name || '');
-
-  // Change Phone Modal state (requires OTP)
-  const [isChangePhoneModalOpen, setIsChangePhoneModalOpen] = useState(false);
-  const [newPhone, setNewPhone] = useState('');
-  const [changePhoneOtp, setChangePhoneOtp] = useState('');
-  const [isChangePhoneOtpSent, setIsChangePhoneOtpSent] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Claim Reward Modal state
   const [selectedRewardToClaim, setSelectedRewardToClaim] = useState<any>(null);
@@ -92,7 +82,6 @@ export const CustomerProfilePage: React.FC = () => {
   const [ambienceRating, setAmbienceRating] = useState(5);
   const [feedbackComments, setFeedbackComments] = useState('');
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
-  const [profileFeedback, setProfileFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Load customer orders and payments
   const allOrders = dbAdapter.getOrders();
@@ -217,6 +206,7 @@ export const CustomerProfilePage: React.FC = () => {
   // Handle Claim Reward (Supports milestone claims & unlocked vouchers)
   const handleClaimReward = async (reward?: any) => {
     if (!customer) return;
+    setProfileFeedback(null);
     try {
       const res = dbAdapter.claimLoyaltyReward({
         customerId: customer.id,
@@ -230,10 +220,7 @@ export const CustomerProfilePage: React.FC = () => {
       }
       refreshLoyaltyData();
     } catch (err: unknown) {
-      setProfileFeedback({
-        type: 'error',
-        message: (err as Error).message || 'Failed to claim reward.',
-      });
+      setProfileFeedback({ type: 'error', message: (err as Error).message || 'Failed to claim reward.' });
     }
   };
 
@@ -270,9 +257,9 @@ export const CustomerProfilePage: React.FC = () => {
   // ==================================================================
   if (!isLoggedIn || !customer) {
     return (
-      <div className="max-w-md mx-auto py-8">
-        <div className="bg-white rounded-3xl p-6 sm:p-8 border border-orange-100 shadow-card text-center space-y-6">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-brand-orange to-amber-500 text-white flex items-center justify-center mx-auto shadow-md">
+      <div className="max-w-md mx-auto py-8 tabular-nums">
+        <div className="bg-white rounded-2xl p-6 sm:p-8 border border-slate-200 shadow-sm text-center space-y-6">
+          <div className="w-16 h-16 rounded-2xl bg-brand-orange text-white flex items-center justify-center mx-auto shadow-sm">
             <User className="w-8 h-8" />
           </div>
 
@@ -322,24 +309,9 @@ export const CustomerProfilePage: React.FC = () => {
                 </p>
               </div>
 
-              <Button type="submit" variant="orange" className="w-full py-3 font-extrabold text-sm">
+              <Button type="submit" variant="orange" className="w-full py-3 font-bold text-sm">
                 Send OTP Code
               </Button>
-
-              <div className="pt-4 border-t border-slate-100 text-center">
-                <p className="text-xs text-slate-500">Quick Test / Demo Customer:</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLoginPhone('+91 98888 77665');
-                    requestOtp('+91 98888 77665');
-                    setIsOtpStep(true);
-                  }}
-                  className="mt-1.5 px-3 py-1.5 rounded-xl bg-orange-50 text-brand-orange text-xs font-bold border border-orange-200 hover:bg-orange-100 transition-colors"
-                >
-                  Sign In as Aditya Verma (Existing VIP Customer)
-                </button>
-              </div>
             </form>
           )}
 
@@ -363,17 +335,17 @@ export const CustomerProfilePage: React.FC = () => {
                   value={loginOtp}
                   onChange={(e) => setLoginOtp(e.target.value)}
                   placeholder="e.g. 123456"
-                  className="w-full text-center tracking-widest text-lg font-black py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-brand-orange"
+                  className="w-full text-center tracking-widest text-lg font-bold py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-brand-orange"
                   required
                 />
                 {activeOtpCode && (
                   <p className="text-[11px] text-amber-700 font-semibold mt-1">
-                    Demo OTP code: <span className="underline font-mono">{activeOtpCode}</span>
+                    On-screen verification code: <span className="underline font-mono">{activeOtpCode}</span>
                   </p>
                 )}
               </div>
 
-              <Button type="submit" variant="orange" className="w-full py-3 font-extrabold text-sm">
+              <Button type="submit" variant="orange" className="w-full py-3 font-bold text-sm">
                 Verify & Continue
               </Button>
             </form>
@@ -411,22 +383,40 @@ export const CustomerProfilePage: React.FC = () => {
   // ==================================================================
   const stampsCount = loyaltyAccount?.current_active_stamps || 0;
   const targetStamps = settings.loyalty_stamps_for_reward || 8;
-  const progressPercent = Math.min(100, Math.round((stampsCount / targetStamps) * 100));
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 tabular-nums">
+      {profileFeedback && (
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-semibold flex items-center justify-between ${
+            profileFeedback.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-800'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}
+        >
+          <span>{profileFeedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setProfileFeedback(null)}
+            className="text-[11px] underline ml-4"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Profile Header Card */}
-      <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="flex items-center gap-4">
-          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-3xl bg-gradient-to-tr from-brand-orange to-amber-500 text-white font-black text-2xl flex items-center justify-center shadow-md">
+          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-brand-orange text-white font-bold text-2xl flex items-center justify-center shadow-sm">
             {customer.full_name.charAt(0).toUpperCase()}
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+              <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
                 {customer.full_name}
               </h1>
-              <span className="p-1 rounded-full bg-green-100 text-green-700" title="Verified Customer">
+              <span className="p-1 rounded-md bg-green-100 text-green-700" title="Verified Customer">
                 <ShieldCheck className="w-4 h-4" />
               </span>
             </div>
@@ -678,13 +668,13 @@ export const CustomerProfilePage: React.FC = () => {
 
           {/* TAB 3: LOYALTY STAMPS & REWARDS */}
           {activeTab === 'REWARDS' && (
-            <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-6">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div>
-                  <h3 className="text-base font-extrabold text-slate-900">
-                    Bistro Epicure Loyalty Card
+                  <h3 className="text-base font-bold text-slate-900">
+                    Loyalty Stamp Card
                   </h3>
-                  <p className="text-xs text-slate-500">Earn 1 stamp on every dining order above ₹250</p>
+                  <p className="text-xs text-slate-500">Earn 1 stamp on every qualifying dining order</p>
                 </div>
                 <Link to="/my-rewards">
                   <Button variant="orange" size="sm">
@@ -694,7 +684,7 @@ export const CustomerProfilePage: React.FC = () => {
               </div>
 
               {/* Stamp Grid */}
-              <div className="p-6 rounded-3xl bg-gradient-to-br from-amber-50 to-orange-50 border border-amber-200 text-center space-y-4">
+              <div className="p-6 rounded-2xl bg-amber-50 border border-amber-200 text-center space-y-4">
                 <div className="flex items-center justify-between text-xs font-bold text-amber-900">
                   <span>Stamp Collection Progress</span>
                   <span>{stampsCount} of {targetStamps} Stamps</span>
@@ -706,9 +696,9 @@ export const CustomerProfilePage: React.FC = () => {
                     return (
                       <div
                         key={idx}
-                        className={`aspect-square rounded-2xl flex flex-col items-center justify-center p-2 border transition-all ${
+                        className={`aspect-square rounded-xl flex flex-col items-center justify-center p-2 border transition-colors ${
                           isEarned
-                            ? 'bg-amber-400 border-amber-500 text-slate-950 font-black shadow-md'
+                            ? 'bg-amber-400 border-amber-500 text-slate-950 font-bold shadow-sm'
                             : 'bg-white/80 border-dashed border-amber-300 text-amber-300'
                         }`}
                       >
@@ -720,14 +710,14 @@ export const CustomerProfilePage: React.FC = () => {
                 </div>
 
                 {stampsCount >= targetStamps ? (
-                  <div className="p-4 bg-white rounded-2xl border border-brand-orange text-xs font-bold text-slate-900 space-y-2.5">
+                  <div className="p-4 bg-white rounded-xl border border-brand-orange text-xs font-bold text-slate-900 space-y-2.5">
                     <p className="text-green-700">
-                      🎉 Milestone Reached ({stampsCount}/{targetStamps} Stamps)! You have unlocked a Complimentary Chef Special Delight.
+                      Milestone Reached ({stampsCount}/{targetStamps} Stamps): You have unlocked a complimentary chef special.
                     </p>
                     <Button
                       size="sm"
                       variant="orange"
-                      className="w-full text-xs font-black shadow-md py-2.5"
+                      className="w-full text-xs font-bold py-2.5"
                       onClick={() => handleClaimReward()}
                     >
                       Claim Reward Voucher Now
@@ -929,21 +919,6 @@ export const CustomerProfilePage: React.FC = () => {
                 Help & Table Support
               </h3>
 
-              {profileFeedback && (
-                <div
-                  className={`p-3 rounded-2xl border text-xs font-semibold flex items-center justify-between ${
-                    profileFeedback.type === 'error'
-                      ? 'bg-red-50 border-red-200 text-red-700'
-                      : 'bg-green-50 border-green-200 text-green-800'
-                  }`}
-                >
-                  <span>{profileFeedback.message}</span>
-                  <button onClick={() => setProfileFeedback(null)} className="underline text-[11px] ml-3">
-                    Dismiss
-                  </button>
-                </div>
-              )}
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
                 <div className="p-4 rounded-2xl bg-orange-50/70 border border-orange-200">
                   <PhoneCall className="w-6 h-6 text-brand-orange mb-2" />
@@ -954,22 +929,15 @@ export const CustomerProfilePage: React.FC = () => {
                   <Button
                     variant="orange"
                     size="sm"
-                    onClick={async () => {
-                      if (!currentSession) {
-                        setProfileFeedback({ type: 'error', message: 'Please connect to a dining table first.' });
-                        return;
-                      }
-                      try {
-                        await dbAdapter.createServiceRequestAsync({
+                    onClick={() => {
+                      if (currentSession) {
+                        dbAdapter.createServiceRequest({
                           tableSessionId: currentSession.id,
                           requestType: 'CALL_WAITER',
                         });
-                        setProfileFeedback({ type: 'success', message: 'Waiter has been alerted for your table!' });
-                      } catch (err: unknown) {
-                        setProfileFeedback({
-                          type: 'error',
-                          message: (err as Error).message || 'Unable to alert waiter right now.',
-                        });
+                        setProfileFeedback({ type: 'success', message: 'Waiter has been notified for your table.' });
+                      } else {
+                        setProfileFeedback({ type: 'error', message: 'Please connect to a dining table first.' });
                       }
                     }}
                   >
@@ -977,7 +945,7 @@ export const CustomerProfilePage: React.FC = () => {
                   </Button>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200">
+                <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200">
                   <Receipt className="w-6 h-6 text-amber-800 mb-2" />
                   <h4 className="font-bold text-slate-900">Ready to Settle Bill?</h4>
                   <p className="text-[11px] text-slate-600 mt-1 mb-3">
@@ -986,22 +954,14 @@ export const CustomerProfilePage: React.FC = () => {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={async () => {
-                      if (!currentSession) {
-                        setProfileFeedback({ type: 'error', message: 'Please connect to a dining table first.' });
-                        return;
-                      }
-                      try {
-                        await dbAdapter.createServiceRequestAsync({
+                    onClick={() => {
+                      if (currentSession) {
+                        dbAdapter.createBillRequest({
                           tableSessionId: currentSession.id,
-                          requestType: 'REQUEST_BILL',
                         });
-                        setProfileFeedback({ type: 'success', message: 'Bill request sent to front counter!' });
-                      } catch (err: unknown) {
-                        setProfileFeedback({
-                          type: 'error',
-                          message: (err as Error).message || 'Unable to request bill right now.',
-                        });
+                        setProfileFeedback({ type: 'success', message: 'Bill request sent to front counter.' });
+                      } else {
+                        setProfileFeedback({ type: 'error', message: 'Please connect to a dining table first.' });
                       }
                     }}
                   >

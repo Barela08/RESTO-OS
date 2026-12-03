@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { audioService } from '../../services/audioService';
+import { OrderRepository } from '../../services/firebase/orderRepository';
 import { useAuthStore } from '../../store/authStore';
 import { isFirebaseConfigured } from '../../lib/firebase';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
@@ -24,10 +25,8 @@ import { PaymentStatusBadge, OrderStatusBadge, TableStatusBadge } from '../../co
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import { TableDetailModal } from '../../components/common/TableDetailModal';
 import {
-  CreditCard,
   Banknote,
   Receipt,
-  QrCode,
   CheckCircle2,
   AlertTriangle,
   Printer,
@@ -35,18 +34,12 @@ import {
   Search,
   Check,
   X,
-  FileText,
   ShieldCheck,
   Gift,
-  Sparkles,
-  Tag,
   Users,
   Calendar,
   Eye,
-  UtensilsCrossed,
-  ChefHat,
   Flame,
-  ArrowRight,
   ShoppingBag,
 } from 'lucide-react';
 
@@ -66,7 +59,6 @@ export const CashCounterDashboard: React.FC = () => {
   // Cash Confirmation Modal State
   const [confirmingPayment, setConfirmingPayment] = useState<Payment | null>(null);
   const [cashReceived, setCashReceived] = useState<number>(0);
-  const [cashNotes, setCashNotes] = useState<string>('');
   const [confirmedResult, setConfirmedResult] = useState<{ invoice: Invoice; stampAwarded: boolean } | null>(null);
 
   // UPI Rejection Modal State
@@ -95,7 +87,7 @@ export const CashCounterDashboard: React.FC = () => {
   const [counterFeedback, setCounterFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const { currentProfile } = useAuthStore();
-  const activeCounterId = currentProfile?.staff_id || currentProfile?.id || 'st-ctr-1';
+  const activeCounterId = currentProfile?.id || 'st-ctr-1';
   const restaurant = dbAdapter.getRestaurant();
   const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
 
@@ -104,22 +96,26 @@ export const CashCounterDashboard: React.FC = () => {
 
   useEffect(() => {
     const updateData = () => {
-      const currentOrders = [...dbAdapter.getOrders()];
       setPayments([...dbAdapter.getPayments()]);
-      setOrders(currentOrders);
+      setOrders([...dbAdapter.getOrders()]);
       setInvoices([...dbAdapter.getInvoices()]);
       setTables([...dbAdapter.getTables()]);
       setRepeatScanRequests([...dbAdapter.getRepeatScanRequests()]);
       setVerificationRequests([...dbAdapter.getPaymentVerificationRequests()]);
+    };
+    updateData();
+    const unsubLocal = dbAdapter.subscribe(updateData);
 
+    const unsubFirestore = OrderRepository.subscribeToOrders(restaurantId, (firestoreOrders) => {
+      if (!firestoreOrders) return;
       if (isInitialCounterMountRef.current) {
-        currentOrders.forEach((o) => notifiedCounterOrderIdsRef.current.add(o.id));
+        firestoreOrders.forEach((o) => notifiedCounterOrderIdsRef.current.add(o.orderId));
         isInitialCounterMountRef.current = false;
       } else {
         let hasNewOrder = false;
-        currentOrders.forEach((o) => {
-          if (!notifiedCounterOrderIdsRef.current.has(o.id)) {
-            notifiedCounterOrderIdsRef.current.add(o.id);
+        firestoreOrders.forEach((o) => {
+          if (!notifiedCounterOrderIdsRef.current.has(o.orderId)) {
+            notifiedCounterOrderIdsRef.current.add(o.orderId);
             hasNewOrder = true;
           }
         });
@@ -127,12 +123,11 @@ export const CashCounterDashboard: React.FC = () => {
           audioService.playCounterChime();
         }
       }
-    };
-    updateData();
-    const unsubLocal = dbAdapter.subscribe(updateData);
+    });
 
     return () => {
       unsubLocal();
+      unsubFirestore();
     };
   }, [restaurantId]);
 
@@ -181,17 +176,14 @@ export const CashCounterDashboard: React.FC = () => {
     pendingCashPayments,
     totalCashCollected,
     totalOnlineCollected,
-    totalPendingAmount,
   } = useMemo(() => {
     const pendingCash: Payment[] = [];
     let cashTotal = 0;
     let onlineTotal = 0;
-    let pendingTotal = 0;
 
     payments.forEach((p) => {
       if (p.payment_method === 'CASH' && p.payment_status === 'PENDING') {
         pendingCash.push(p);
-        pendingTotal += p.amount;
       } else if (p.payment_status === 'PAID') {
         if (p.payment_method === 'CASH') cashTotal += p.amount;
         else if (p.payment_method === 'UPI' || p.payment_method === 'RAZORPAY') onlineTotal += p.amount;
@@ -202,7 +194,6 @@ export const CashCounterDashboard: React.FC = () => {
       pendingCashPayments: pendingCash,
       totalCashCollected: cashTotal,
       totalOnlineCollected: onlineTotal,
-      totalPendingAmount: pendingTotal,
     };
   }, [payments]);
 
@@ -265,24 +256,17 @@ export const CashCounterDashboard: React.FC = () => {
     });
   }, [orders, orderRegisterFilter, orderRegisterSearch]);
 
-  const handleCollectCashForOrder = async (order: Order) => {
-    try {
-      let pay = payments.find((p) => p.order_id === order.id || p.table_session_id === order.table_session_id);
-      if (!pay) {
-        pay = await dbAdapter.initiateCustomerPaymentAsync({
-          tableSessionId: order.table_session_id,
-          method: 'CASH',
-        });
-      }
-      setSelectedOrderForDetail(null);
-      if (pay) {
-        handleOpenCashModal(pay);
-      }
-    } catch (err: unknown) {
-      setCounterFeedback({
-        type: 'error',
-        message: (err as Error).message || 'Unable to initiate cash collection.',
+  const handleCollectCashForOrder = (order: Order) => {
+    let pay = payments.find((p) => p.order_id === order.id || p.table_session_id === order.table_session_id);
+    if (!pay) {
+      pay = dbAdapter.initiateCustomerPayment({
+        tableSessionId: order.table_session_id,
+        method: 'CASH',
       });
+    }
+    setSelectedOrderForDetail(null);
+    if (pay) {
+      handleOpenCashModal(pay);
     }
   };
 
@@ -292,43 +276,35 @@ export const CashCounterDashboard: React.FC = () => {
   const handleOpenCashModal = (pay: Payment) => {
     setConfirmingPayment(pay);
     setCashReceived(Math.ceil(pay.amount));
-    setCashNotes('');
     setConfirmedResult(null);
   };
 
-  const handleConfirmCashCollection = async () => {
+  const handleConfirmCashCollection = () => {
     if (!confirmingPayment) return;
     if (cashReceived < confirmingPayment.amount) {
       setCounterFeedback({ type: 'error', message: 'Received cash amount is less than the bill total.' });
       return;
     }
 
-    try {
-      const result = await dbAdapter.confirmPaymentAsync({
-        paymentId: confirmingPayment.id,
-        staffId: activeCounterId,
-        cashReceivedAmount: cashReceived,
-      });
+    const result = dbAdapter.confirmPayment({
+      paymentId: confirmingPayment.id,
+      staffId: activeCounterId,
+      cashReceivedAmount: cashReceived,
+    });
 
-      if (confirmingPayment.order_id) {
-        notificationEventService.acknowledgeEvent(`evt_NEW_ORDER_${confirmingPayment.order_id}`, activeCounterId).catch(() => {});
-      }
-      audioService.playCounterChime();
-      setConfirmedResult(result);
-    } catch (err: unknown) {
-      setCounterFeedback({
-        type: 'error',
-        message: (err as Error).message || 'Failed to confirm cash payment.',
-      });
+    if (confirmingPayment.order_id) {
+      notificationEventService.acknowledgeEvent(`evt_NEW_ORDER_${confirmingPayment.order_id}`, activeCounterId).catch(() => {});
     }
+    audioService.playCounterChime();
+    setConfirmedResult(result);
   };
 
   // ------------------------------------------------------------------
   // UPI QR Handlers (Module 2.4 & 2.5)
   // ------------------------------------------------------------------
-  const handleApproveUpi = async (reqId: string) => {
+  const handleApproveUpi = (reqId: string) => {
     try {
-      const result = await dbAdapter.approveUpiPaymentAsync(reqId, activeCounterId);
+      const result = dbAdapter.approveUpiPayment(reqId, activeCounterId);
       audioService.playCounterChime();
       setCounterFeedback({
         type: 'success',
@@ -342,10 +318,10 @@ export const CashCounterDashboard: React.FC = () => {
     }
   };
 
-  const handleRejectUpi = async () => {
+  const handleRejectUpi = () => {
     if (!rejectingUpiReq) return;
     try {
-      await dbAdapter.rejectUpiPaymentAsync(rejectingUpiReq.id, activeCounterId, upiRejectionReason);
+      dbAdapter.rejectUpiPayment(rejectingUpiReq.id, activeCounterId, upiRejectionReason);
       setRejectingUpiReq(null);
       setCounterFeedback({ type: 'success', message: 'UPI payment request has been rejected.' });
     } catch (err: unknown) {
@@ -384,18 +360,11 @@ export const CashCounterDashboard: React.FC = () => {
     }
   };
 
-  const handleRepeatScanDecision = async (
+  const handleRepeatScanDecision = (
     reqId: string,
     decision: 'APPROVED_CONTINUE' | 'APPROVED_NEW' | 'REJECTED'
   ) => {
-    try {
-      await dbAdapter.handleRepeatScanApprovalAsync(reqId, decision, activeCounterId);
-    } catch (err: unknown) {
-      setCounterFeedback({
-        type: 'error',
-        message: (err as Error).message || 'Failed to record repeat-scan decision.',
-      });
-    }
+    dbAdapter.handleRepeatScanApproval(reqId, decision, activeCounterId);
   };
 
   return (
@@ -404,10 +373,10 @@ export const CashCounterDashboard: React.FC = () => {
       subtitle="Bill Settlement, Manual UPI Verification, Cash Desk & Reward Redemption"
       activeRole="counter"
     >
-      <div className="space-y-6">
+      <div className="space-y-6 tabular-nums">
         {counterFeedback && (
           <div
-            className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center justify-between ${
+            className={`px-4 py-3 rounded-xl border text-xs font-semibold flex items-center justify-between ${
               counterFeedback.type === 'error'
                 ? 'bg-red-950/60 border-red-700/60 text-red-200'
                 : 'bg-emerald-950/60 border-emerald-700/60 text-emerald-200'
@@ -453,14 +422,14 @@ export const CashCounterDashboard: React.FC = () => {
         {/* ============================================================== */}
         {/* LIVE ORDER REGISTER & REAL-TIME DISPATCH DESK (MODULE 5)       */}
         {/* ============================================================== */}
-        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-card space-y-4">
+        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-800 gap-3">
             <div className="flex items-center gap-2">
-              <ShoppingBag className="w-5 h-5 text-brand-orange animate-pulse" />
+              <ShoppingBag className="w-5 h-5 text-brand-orange" />
               <div>
-                <h3 className="font-extrabold text-sm uppercase tracking-wider text-white flex items-center gap-2">
+                <h3 className="font-bold text-sm uppercase tracking-wider text-white flex items-center gap-2">
                   Live Order Register ({orders.length})
-                  <span className="w-2 h-2 rounded-full bg-green-400 animate-ping" />
+                  <span className="w-2 h-2 rounded-full bg-green-400" />
                 </h3>
                 <p className="text-xs text-slate-400">
                   Authoritative multi-table real-time register • Click any order to inspect itemized pricing, taxes, and status history
@@ -493,9 +462,9 @@ export const CashCounterDashboard: React.FC = () => {
             >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold text-amber-400 uppercase tracking-wider">New Orders</span>
-                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-amber-400" />
               </div>
-              <p className="text-xl font-black text-amber-300 mt-1">{liveNewOrdersCount}</p>
+              <p className="text-xl font-bold text-amber-300 mt-1">{liveNewOrdersCount}</p>
               <span className="text-[10px] text-slate-400">Incoming dispatch</span>
             </button>
 
@@ -509,9 +478,9 @@ export const CashCounterDashboard: React.FC = () => {
             >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold text-orange-400 uppercase tracking-wider">Preparing</span>
-                <Flame className="w-3.5 h-3.5 text-orange-400 animate-pulse" />
+                <Flame className="w-3.5 h-3.5 text-orange-400" />
               </div>
-              <p className="text-xl font-black text-orange-300 mt-1">{livePreparingOrdersCount}</p>
+              <p className="text-xl font-bold text-orange-300 mt-1">{livePreparingOrdersCount}</p>
               <span className="text-[10px] text-slate-400">Cooking in kitchen</span>
             </button>
 
@@ -784,8 +753,8 @@ export const CashCounterDashboard: React.FC = () => {
         <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-card">
           <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-brand-orange animate-pulse" />
-              <h3 className="font-extrabold text-sm uppercase tracking-wider text-white">
+              <ShieldCheck className="w-5 h-5 text-brand-orange" />
+              <h3 className="font-bold text-sm uppercase tracking-wider text-white">
                 Pending UPI Payment Verification Requests ({pendingUpiVerifications.length})
               </h3>
             </div>
@@ -963,10 +932,10 @@ export const CashCounterDashboard: React.FC = () => {
 
         {/* REPEAT SCAN CONFIRMATION ALERTS (High Priority Counter Task) */}
         {pendingRepeatScans.length > 0 && (
-          <div className="bg-amber-950/40 border border-amber-500/50 rounded-2xl p-4 shadow-lg">
+          <div className="bg-amber-950/40 border border-amber-500/50 rounded-2xl p-4 shadow-sm">
             <div className="flex items-center gap-2 mb-3">
-              <AlertTriangle className="w-5 h-5 text-amber-400 animate-bounce" />
-              <h3 className="font-extrabold text-sm uppercase tracking-wider text-amber-300">
+              <AlertTriangle className="w-5 h-5 text-amber-400" />
+              <h3 className="font-bold text-sm uppercase tracking-wider text-amber-300">
                 Repeat QR Scan Detected ({pendingRepeatScans.length})
               </h3>
             </div>
@@ -1315,15 +1284,15 @@ export const CashCounterDashboard: React.FC = () => {
       >
         {confirmedResult ? (
           <div className="space-y-4 text-center py-4">
-            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto animate-bounce" />
-            <h4 className="font-extrabold text-slate-900 text-base">Payment Confirmed as PAID!</h4>
+            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto" />
+            <h4 className="font-bold text-slate-900 text-base">Payment Confirmed as PAID</h4>
             <p className="text-xs text-slate-500">
               Invoice #{confirmedResult.invoice.invoice_number} generated. Table marked for cleaning.
             </p>
 
             {confirmedResult.stampAwarded && (
               <p className="text-xs font-bold text-amber-600 bg-amber-50 p-2 rounded-xl border border-amber-200">
-                +1 Loyalty Stamp awarded to registered customer!
+                +1 Loyalty Stamp awarded to registered customer
               </p>
             )}
 
@@ -1341,15 +1310,15 @@ export const CashCounterDashboard: React.FC = () => {
           </div>
         ) : (
           confirmingPayment && (
-            <div className="space-y-4">
-              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100 flex items-center justify-between">
+            <div className="space-y-4 tabular-nums">
+              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between">
                 <div>
                   <p className="text-xs text-slate-500">Bill Amount Due:</p>
-                  <p className="text-2xl font-extrabold text-slate-900">
+                  <p className="text-2xl font-bold text-slate-900">
                     {formatCurrency(confirmingPayment.amount)}
                   </p>
                 </div>
-                <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">
+                <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-800 text-xs font-bold">
                   Cash Collection
                 </span>
               </div>

@@ -3,27 +3,23 @@ import { dbAdapter } from '../../services/databaseAdapter';
 import {
   RestaurantTable,
   TableStatus,
-  TableSession,
   Order,
   MenuItem,
   MenuCategory,
 } from '../../types';
 import { formatCurrency } from '../../utils/currency';
-import { formatTime, formatDateTime } from '../../utils/date';
+import { formatTime } from '../../utils/date';
 import { TableStatusBadge, OrderStatusBadge } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import { DishImage } from '../ui/DishImage';
 import {
   X,
   UtensilsCrossed,
   User,
-  Clock,
   Receipt,
   PhoneCall,
-  CheckCircle2,
-  AlertCircle,
   Eye,
   Layers,
-  Sparkles,
   Search,
   Brush,
 } from 'lucide-react';
@@ -68,11 +64,6 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
   const sgst = sessionOrders.reduce((sum, o) => sum + o.sgst_amount, 0);
   const totalAmount = sessionOrders.reduce((sum, o) => sum + o.total_amount, 0);
 
-  // Check pending payment
-  const pendingPayment = dbAdapter.getPayments().find(
-    p => p.table_id === table.id && p.payment_status === 'PENDING'
-  );
-
   // Menu data
   const categories: MenuCategory[] = dbAdapter.getCategories();
   const menuItems: MenuItem[] = dbAdapter.getMenuItems();
@@ -105,8 +96,8 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-hidden shadow-2xl flex flex-col border border-slate-100">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60">
+      <div className="bg-white rounded-xl max-w-2xl w-full max-h-[90vh] overflow-hidden shadow-elevated flex flex-col border border-slate-200">
         {/* Modal Header */}
         <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
           <div className="flex items-center gap-3">
@@ -332,17 +323,11 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
                         : 'bg-slate-50/80 border-slate-200 opacity-60'
                     }`}
                   >
-                    {item.image_url ? (
-                      <img
-                        src={item.image_url}
-                        alt={item.name}
-                        className="w-16 h-16 rounded-xl object-cover shrink-0"
-                      />
-                    ) : (
-                      <div className="w-16 h-16 rounded-xl bg-orange-100 text-brand-orange flex items-center justify-center shrink-0">
-                        <UtensilsCrossed className="w-6 h-6" />
-                      </div>
-                    )}
+                    <DishImage
+                      src={item.image_url}
+                      alt={item.name}
+                      className="w-16 h-16 rounded-xl object-cover shrink-0"
+                    />
 
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5 mb-0.5">
@@ -365,10 +350,10 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
                       </div>
 
                       <p className="text-[10px] text-slate-500 line-clamp-1 mb-1">
-                        {item.description || 'Artisanal kitchen preparation'}
+                        {item.description || 'Prepared to order'}
                       </p>
 
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between tabular-nums">
                         <span className="font-extrabold text-xs text-slate-900">
                           {formatCurrency(item.base_price)}
                         </span>
