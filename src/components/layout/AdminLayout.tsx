@@ -24,7 +24,6 @@ import {
 import { useAuthStore } from '../../store/authStore';
 import { audioService } from '../../services/audioService';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { StaffRoleType } from '../../types';
 
 interface NavItem {
   label: string;
@@ -36,7 +35,7 @@ interface NavItem {
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { currentProfile, role, logout, loginAsRole } = useAuthStore();
+  const { currentProfile, role, logout } = useAuthStore();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isMuted, setIsMuted] = useState(audioService.getIsMuted());
   const [activeRequestsCount, setActiveRequestsCount] = useState(0);
@@ -74,16 +73,6 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsMuted(next);
   };
 
-  const handleRoleChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const selectedRole = e.target.value as StaffRoleType;
-    loginAsRole(selectedRole);
-    if (selectedRole === 'kitchen') navigate('/kitchen');
-    else if (selectedRole === 'waiter') navigate('/waiter');
-    else if (selectedRole === 'counter') navigate('/counter');
-    else if (selectedRole === 'owner') navigate('/owner');
-    else navigate('/admin');
-  };
-
   return (
     <div className="min-h-screen bg-[#F7F8FC] flex text-slate-900 font-sans">
       {/* Mobile Sidebar Overlay */}
@@ -103,7 +92,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
         {/* Brand Header */}
         <div className="h-16 flex items-center justify-between px-6 border-b border-slate-800">
           <Link to="/admin" className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-purple to-purple-500 flex items-center justify-center text-white font-extrabold shadow-md">
+            <div className="w-9 h-9 rounded-lg bg-brand-purple flex items-center justify-center text-white font-extrabold">
               R
             </div>
             <div>
@@ -157,7 +146,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
                   <span>{item.label}</span>
                 </div>
                 {item.badge !== undefined && (
-                  <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-brand-orange text-white font-bold animate-pulse">
+                  <span className="px-1.5 py-0.5 rounded-md text-[10px] bg-brand-orange text-white font-bold tabular-nums">
                     {item.badge}
                   </span>
                 )}
@@ -243,7 +232,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
             >
               <Bell className="w-4 h-4" />
               {activeRequestsCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center animate-bounce">
+                <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                   {activeRequestsCount}
                 </span>
               )}

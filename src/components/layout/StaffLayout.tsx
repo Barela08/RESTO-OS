@@ -80,20 +80,23 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
 
   return (
     <div className="min-h-screen bg-[#0B1220] text-slate-100 flex flex-col font-sans">
-      {/* Autoplay Audio Activation Banner */}
+      {/* Audio Activation Banner */}
       {!isAudioUnlocked && (
         <div
           onClick={handleUnlockAudio}
-          className="bg-gradient-to-r from-brand-purple via-indigo-600 to-brand-orange text-white px-4 py-2.5 text-xs flex items-center justify-between cursor-pointer hover:opacity-95 transition-opacity shadow-md sticky top-0 z-40"
+          className="bg-slate-800 border-b border-slate-700 text-white px-4 py-2.5 text-xs flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-700/80 transition-colors sticky top-0 z-40"
         >
           <div className="flex items-center gap-2 max-w-4xl mx-auto w-full">
-            <Volume2 className="w-4 h-4 animate-bounce text-amber-300 shrink-0" />
-            <span className="font-extrabold tracking-wide">
-              Browser Autoplay Restriction: Click here to activate Real-Time Voice Announcements on this {activeRole} device.
+            <Volume2 className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="font-semibold">
+              Click to enable real-time audio alerts on this {activeRole} terminal.
             </span>
           </div>
-          <button className="px-3 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold shrink-0">
-            Enable Voice Alerts
+          <button
+            type="button"
+            className="px-3 py-1.5 bg-brand-orange hover:bg-orange-600 text-white rounded-lg text-xs font-bold shrink-0 whitespace-nowrap"
+          >
+            Enable Audio
           </button>
         </div>
       )}

@@ -50,15 +50,15 @@ export const AdminLoginPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#0B1220] flex items-center justify-center p-4 text-white font-sans select-none">
-      <div className="max-w-md w-full bg-[#111827] border border-slate-800 rounded-3xl p-8 shadow-elevated">
+    <div className="min-h-screen bg-[#0B1220] flex items-center justify-center p-4 text-white font-sans">
+      <div className="max-w-md w-full bg-[#111827] border border-slate-800 rounded-2xl p-8 shadow-elevated">
         {/* Brand Header */}
         <div className="text-center mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-brand-purple to-purple-500 flex items-center justify-center text-white font-extrabold mx-auto mb-3 shadow-lg">
+          <div className="w-12 h-12 rounded-xl bg-brand-purple flex items-center justify-center text-white font-extrabold mx-auto mb-3">
             <Shield className="w-6 h-6 text-white" />
           </div>
-          <h1 className="text-xl font-extrabold tracking-wide">RESTO OS</h1>
-          <p className="text-xs text-slate-400 mt-0.5">Management & Administrative Console Login</p>
+          <h1 className="text-xl font-bold tracking-wide">RESTO OS</h1>
+          <p className="text-xs text-slate-400 mt-1">Management & Administrative Console</p>
         </div>
 
         {error && (
@@ -70,7 +70,7 @@ export const AdminLoginPage: React.FC = () => {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-400 mb-1">
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
               Admin / Owner Login ID
             </label>
             <div className="relative">
@@ -79,15 +79,16 @@ export const AdminLoginPage: React.FC = () => {
                 type="text"
                 value={loginId}
                 onChange={(e) => setLoginId(e.target.value)}
-                placeholder="admin@resto.os or owner@resto.os"
+                placeholder="Enter username or email"
                 className="w-full pl-9 pr-3 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-brand-purple"
                 required
+                autoComplete="username"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-400 mb-1">
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
               Password
             </label>
             <div className="relative">
@@ -96,13 +97,15 @@ export const AdminLoginPage: React.FC = () => {
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
+                placeholder="Enter password"
                 className="w-full pl-9 pr-9 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-brand-purple font-mono"
                 required
+                autoComplete="current-password"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -111,13 +114,13 @@ export const AdminLoginPage: React.FC = () => {
           </div>
 
           <Button type="submit" variant="primary" className="w-full mt-2" size="lg" disabled={isLoading}>
-            {isLoading ? 'Verifying Credentials...' : 'Authorize & Open Dashboard'}
+            {isLoading ? 'Signing In...' : 'Sign In to Console'}
           </Button>
         </form>
 
         <div className="mt-6 pt-5 border-t border-slate-800 text-center">
-          <Link to="/staff/login" className="text-xs text-brand-purple hover:underline">
-            Switch to General Staff Terminal Login (Waiter, Kitchen, Counter) →
+          <Link to="/staff/login" className="text-xs text-slate-300 hover:text-white hover:underline">
+            Switch to Staff Terminal Login (Waiter, Kitchen, Counter)
           </Link>
         </div>
       </div>

@@ -71,16 +71,16 @@ export const RoleBasedGuard: React.FC<RoleBasedGuardProps> = ({ allowedRoles, ch
 
   return (
     <div className="min-h-screen bg-[#0B1220] flex items-center justify-center p-6 text-white text-center select-none font-sans">
-      <div className="max-w-md w-full bg-[#111827] border border-red-900/40 rounded-3xl p-8 shadow-2xl">
+      <div className="max-w-md w-full bg-[#111827] border border-red-900/40 rounded-2xl p-8 shadow-2xl">
         <div className="w-16 h-16 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center mx-auto mb-4 text-2xl font-bold shadow-inner">
           <ShieldAlert className="w-8 h-8 text-red-500" />
         </div>
 
-        <h2 className="text-xl font-black text-white mb-2">Access Restricted (403)</h2>
+        <h2 className="text-xl font-bold text-white mb-2">Access Restricted (403)</h2>
         <p className="text-xs text-slate-300 mb-2">
           Your active account (<span className="text-white font-bold">{currentProfile.full_name}</span>) is assigned the role:
         </p>
-        <div className="inline-block px-3 py-1 rounded-full bg-brand-purple/20 border border-brand-purple/30 text-brand-purple font-extrabold text-xs uppercase tracking-wider mb-5">
+        <div className="inline-block px-3 py-1 rounded-full bg-brand-purple/20 border border-brand-purple/30 text-brand-purple font-bold text-xs uppercase tracking-wider mb-5">
           {role}
         </div>
 

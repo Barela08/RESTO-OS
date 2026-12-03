@@ -4,19 +4,16 @@ import { dbAdapter } from '../../services/databaseAdapter';
 import { QRService } from '../../services/qrService';
 import { isFirebaseConfigured } from '../../lib/firebase';
 import { OrderRepository } from '../../services/firebase/orderRepository';
-import { BillingRepository } from '../../services/firebase/billingRepository';
 import { Order, Payment, Invoice, PaymentSettings, PaymentVerificationRequest } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { Button } from '../../components/ui/Button';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import {
-  CreditCard,
   Banknote,
   QrCode,
   CheckCircle2,
   AlertTriangle,
-  Receipt,
-  Sparkles,
+  Award,
   ArrowLeft,
   Clock,
   Copy,
@@ -24,7 +21,6 @@ import {
   ExternalLink,
   ShieldCheck,
   XCircle,
-  HelpCircle,
 } from 'lucide-react';
 
 export const CustomerPaymentPage: React.FC = () => {
@@ -155,7 +151,7 @@ export const CustomerPaymentPage: React.FC = () => {
 
   if (!order) {
     return (
-      <div className="text-center py-12 bg-white rounded-3xl p-8 border border-slate-100">
+      <div className="text-center py-12 bg-white rounded-2xl p-8 border border-slate-200">
         <h3 className="font-bold text-slate-900 text-base">Order Not Found</h3>
         <Link to="/order">
           <Button variant="orange" size="sm" className="mt-4">
@@ -254,17 +250,17 @@ export const CustomerPaymentPage: React.FC = () => {
       {/* ============================================================== */}
       {invoice && payment?.payment_status === 'PAID' ? (
         <div className="space-y-4">
-          <div className="p-6 bg-green-50 border border-green-200 rounded-3xl text-center">
-            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2 animate-bounce" />
-            <h3 className="text-lg font-extrabold text-green-950">Payment Confirmed & Verified!</h3>
+          <div className="p-6 bg-green-50 border border-green-200 rounded-2xl text-center">
+            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2" />
+            <h3 className="text-lg font-bold text-green-950">Payment Confirmed & Verified</h3>
             <p className="text-xs text-green-800 mt-0.5">
               Thank you for dining at {restaurant.name}. Your tax invoice has been officially generated.
             </p>
 
             {stampWon && (
-              <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-100 border border-amber-300 rounded-full text-xs font-bold text-amber-900 shadow-sm animate-pulse">
-                <Sparkles className="w-4 h-4 text-brand-orange" />
-                <span>+1 Digital Loyalty Stamp Earned!</span>
+              <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-100 border border-amber-300 rounded-full text-xs font-bold text-amber-900 shadow-sm">
+                <Award className="w-4 h-4 text-brand-orange" />
+                <span>+1 Digital Loyalty Stamp Earned</span>
               </div>
             )}
           </div>
@@ -283,16 +279,16 @@ export const CustomerPaymentPage: React.FC = () => {
         /* ============================================================== */
         /* 2. UPI VERIFICATION PENDING AT CASH COUNTER                   */
         /* ============================================================== */
-        <div className="bg-white rounded-3xl border border-amber-200 shadow-card p-6 text-center space-y-4">
+        <div className="bg-white rounded-2xl border border-amber-200 shadow-card p-6 text-center space-y-4">
           <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto shadow-inner">
-            <Clock className="w-7 h-7 animate-pulse text-amber-600" />
+            <Clock className="w-7 h-7 text-amber-600" />
           </div>
 
           <div>
             <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-bold uppercase tracking-wider">
               UPI Verification in Progress
             </span>
-            <h2 className="text-xl font-extrabold text-slate-900 mt-2">
+            <h2 className="text-xl font-bold text-slate-900 mt-2">
               Waiting for Counter Approval
             </h2>
             <p className="text-xs text-slate-600 mt-1 max-w-sm mx-auto">
@@ -300,16 +296,16 @@ export const CustomerPaymentPage: React.FC = () => {
             </p>
           </div>
 
-          <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-left text-xs space-y-2">
+          <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-left text-xs space-y-2 tabular-nums">
             <div className="flex justify-between items-center text-slate-600">
               <span>Submitted UTR / Ref:</span>
-              <span className="font-mono font-extrabold text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-300">
+              <span className="font-mono font-bold text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-300">
                 {verificationReq.transaction_reference}
               </span>
             </div>
             <div className="flex justify-between text-slate-600">
               <span>Amount Submitted:</span>
-              <strong className="text-sm text-slate-900 font-extrabold">
+              <strong className="text-sm text-slate-900 font-bold">
                 {formatCurrency(verificationReq.submitted_amount)}
               </strong>
             </div>
@@ -344,7 +340,7 @@ export const CustomerPaymentPage: React.FC = () => {
         /* ============================================================== */
         /* 3. UPI VERIFICATION REJECTED REASON                           */
         /* ============================================================== */
-        <div className="bg-white rounded-3xl border border-red-200 shadow-card p-6 text-center space-y-4">
+        <div className="bg-white rounded-2xl border border-red-200 shadow-card p-6 text-center space-y-4">
           <div className="w-14 h-14 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center mx-auto shadow-inner">
             <XCircle className="w-7 h-7" />
           </div>
@@ -353,7 +349,7 @@ export const CustomerPaymentPage: React.FC = () => {
             <span className="px-3 py-1 rounded-full bg-red-100 text-red-800 text-xs font-bold uppercase tracking-wider">
               Verification Unsuccessful
             </span>
-            <h2 className="text-xl font-extrabold text-slate-900 mt-2">
+            <h2 className="text-xl font-bold text-slate-900 mt-2">
               Payment Not Verified
             </h2>
             <p className="text-xs text-red-700 mt-2 font-medium bg-red-50 p-3 rounded-xl border border-red-200">
@@ -387,16 +383,16 @@ export const CustomerPaymentPage: React.FC = () => {
         /* ============================================================== */
         /* 4. CASH PAYMENT PENDING AT REGISTER                           */
         /* ============================================================== */
-        <div className="bg-white rounded-3xl border border-amber-200 shadow-card p-6 text-center space-y-4">
+        <div className="bg-white rounded-2xl border border-amber-200 shadow-card p-6 text-center space-y-4">
           <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto shadow-inner">
-            <Banknote className="w-7 h-7 animate-pulse text-amber-600" />
+            <Banknote className="w-7 h-7 text-amber-600" />
           </div>
 
           <div>
             <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-bold uppercase tracking-wider">
               Payment Pending at Cash Counter
             </span>
-            <h2 className="text-xl font-extrabold text-slate-900 mt-2">
+            <h2 className="text-xl font-bold text-slate-900 mt-2">
               Please Pay at the Front Desk
             </h2>
             <p className="text-xs text-slate-600 mt-1 max-w-xs mx-auto">
@@ -404,10 +400,10 @@ export const CustomerPaymentPage: React.FC = () => {
             </p>
           </div>
 
-          <div className="p-4 bg-slate-50 rounded-2xl border border-slate-100 text-left text-xs space-y-1">
+          <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-left text-xs space-y-1 tabular-nums">
             <div className="flex justify-between text-slate-600">
               <span>Amount Due:</span>
-              <strong className="text-base text-slate-900 font-extrabold">{formatCurrency(payment.amount)}</strong>
+              <strong className="text-base text-slate-900 font-bold">{formatCurrency(payment.amount)}</strong>
             </div>
             <div className="flex justify-between text-slate-500">
               <span>Table:</span>
@@ -437,8 +433,8 @@ export const CustomerPaymentPage: React.FC = () => {
         /* 5. PAYMENT METHOD SELECTION & UPI DETAILS                     */
         /* ============================================================== */
         <div className="space-y-4">
-          <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6">
-            <h2 className="text-lg font-extrabold text-slate-900 tracking-tight mb-1">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-card p-6">
+            <h2 className="text-lg font-bold text-slate-900 tracking-tight mb-1">
               Final Bill Settlement
             </h2>
             <p className="text-xs text-slate-500">
@@ -446,7 +442,7 @@ export const CustomerPaymentPage: React.FC = () => {
             </p>
 
             {/* Bill Breakdown */}
-            <div className="my-4 py-3 border-y border-slate-100 space-y-2 text-xs">
+            <div className="my-4 py-3 border-y border-slate-100 space-y-2 text-xs tabular-nums">
               <div className="flex justify-between text-slate-600">
                 <span>Taxable Subtotal:</span>
                 <span>{formatCurrency(order.subtotal_amount)}</span>
@@ -459,7 +455,7 @@ export const CustomerPaymentPage: React.FC = () => {
                 <span>SGST ({dbAdapter.getSettings().sgst_rate}%):</span>
                 <span>{formatCurrency(order.sgst_amount)}</span>
               </div>
-              <div className="flex justify-between text-lg font-extrabold text-slate-900 pt-2 border-t border-slate-200">
+              <div className="flex justify-between text-lg font-bold text-slate-900 pt-2 border-t border-slate-200">
                 <span>Total Payable:</span>
                 <span className="text-brand-orange">{formatCurrency(order.total_amount)}</span>
               </div>
@@ -547,8 +543,8 @@ export const CustomerPaymentPage: React.FC = () => {
                 </div>
 
                 {/* QR Code Presentation */}
-                <div className="p-5 bg-gradient-to-b from-slate-50 to-orange-50/30 border border-orange-100 rounded-3xl text-center space-y-3">
-                  <span className="text-xs font-extrabold text-slate-800 block">
+                <div className="p-5 bg-slate-50 border border-slate-200 rounded-2xl text-center space-y-3">
+                  <span className="text-xs font-bold text-slate-800 block">
                     Scan with any UPI Application
                   </span>
 
@@ -556,13 +552,13 @@ export const CustomerPaymentPage: React.FC = () => {
                     {dynamicQrUrl ? (
                       <img src={dynamicQrUrl} alt="UPI Payment QR" className="w-full h-full object-contain" />
                     ) : paymentSettings.qr_image_url ? (
-                      <img src={paymentSettings.qr_image_url} alt="Merchant UPI QR" className="w-full h-full object-contain" />
+                      <img src={paymentSettings.qr_image_url} alt="Merchant UPI QR" referrerPolicy="no-referrer" className="w-full h-full object-contain" />
                     ) : (
-                      <QrCode className="w-24 h-24 text-slate-400 animate-pulse" />
+                      <QrCode className="w-24 h-24 text-slate-400" />
                     )}
                   </div>
 
-                  <p className="text-[11px] text-slate-600 max-w-xs mx-auto">
+                  <p className="text-[11px] text-slate-600 max-w-xs mx-auto tabular-nums">
                     Amount: <strong className="text-slate-900">{formatCurrency(order.total_amount)}</strong> • Exact bill amount encoded
                   </p>
 

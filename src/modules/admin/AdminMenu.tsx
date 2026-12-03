@@ -7,16 +7,10 @@ import { Modal } from '../../components/ui/Modal';
 import { Input } from '../../components/ui/Input';
 import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
+import { DishImage } from '../../components/ui/DishImage';
 import {
-  Utensils,
   Plus,
-  Edit,
-  Trash2,
   Clock,
-  Flame,
-  CheckCircle2,
-  XCircle,
-  Filter,
 } from 'lucide-react';
 
 export const AdminMenu: React.FC = () => {
@@ -64,7 +58,7 @@ export const AdminMenu: React.FC = () => {
     setIsVeg(true);
     setSpicyLevel(0);
     setPrepTime(15);
-    setImageUrl('https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=500');
+    setImageUrl('');
     setDescription('');
     setIsModalOpen(true);
   };
@@ -166,11 +160,11 @@ export const AdminMenu: React.FC = () => {
         </div>
 
         {/* Dishes Table */}
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table className="w-full text-xs text-left tabular-nums">
               <thead>
-                <tr className="border-b border-slate-100 text-slate-400 font-semibold">
+                <tr className="border-b border-slate-200 text-slate-500 font-semibold">
                   <th className="py-2.5 px-3">Photo & Dish</th>
                   <th className="py-2.5 px-3">Category</th>
                   <th className="py-2.5 px-3">Kitchen Station</th>
@@ -181,73 +175,83 @@ export const AdminMenu: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredItems.map((item) => {
-                  const cat = categories.find(c => c.id === item.category_id);
-                  const stn = stations.find(s => s.id === item.kitchen_station_id);
+                {filteredItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-slate-400">
+                      No dishes found in this category.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredItems.map((item) => {
+                    const cat = categories.find(c => c.id === item.category_id);
+                    const stn = stations.find(s => s.id === item.kitchen_station_id);
 
-                  return (
-                    <tr key={item.id} className="hover:bg-slate-50/50">
-                      <td className="py-3 px-3">
-                        <div className="flex items-center gap-3">
-                          <img
-                            src={item.image_url || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=100'}
-                            alt={item.name}
-                            className="w-10 h-10 rounded-xl object-cover"
-                          />
-                          <div>
-                            <div className="flex items-center gap-1.5">
-                              <VegNonVegBadge isVeg={item.is_veg} />
-                              <span className="font-bold text-slate-900 text-sm">{item.name}</span>
+                    return (
+                      <tr key={item.id} className="hover:bg-slate-50/50">
+                        <td className="py-3 px-3">
+                          <div className="flex items-center gap-3">
+                            <DishImage
+                              src={item.image_url}
+                              alt={item.name}
+                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                              fallbackClassName="w-10 h-10 rounded-lg bg-slate-100 text-slate-400 shrink-0"
+                              iconClassName="w-4 h-4"
+                            />
+                            <div>
+                              <div className="flex items-center gap-1.5">
+                                <VegNonVegBadge isVeg={item.is_veg} />
+                                <span className="font-bold text-slate-900 text-sm">{item.name}</span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 line-clamp-1">{item.description}</p>
                             </div>
-                            <p className="text-[11px] text-slate-400 line-clamp-1">{item.description}</p>
                           </div>
-                        </div>
-                      </td>
+                        </td>
 
-                      <td className="py-3 px-3 font-semibold text-slate-700">
-                        {cat?.name || 'Uncategorized'}
-                      </td>
+                        <td className="py-3 px-3 font-semibold text-slate-700">
+                          {cat?.name || 'Uncategorized'}
+                        </td>
 
-                      <td className="py-3 px-3 text-slate-600 font-mono text-[11px]">
-                        {stn?.name || 'Main Kitchen'}
-                      </td>
+                        <td className="py-3 px-3 text-slate-600 font-mono text-[11px]">
+                          {stn?.name || 'Main Kitchen'}
+                        </td>
 
-                      <td className="py-3 px-3 font-extrabold text-slate-900 text-sm">
-                        {formatCurrency(item.base_price)}
-                      </td>
+                        <td className="py-3 px-3 font-bold text-slate-900 text-sm">
+                          {formatCurrency(item.base_price)}
+                        </td>
 
-                      <td className="py-3 px-3 text-slate-500">
-                        <span className="inline-flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5" /> {item.prep_time_minutes} min
-                        </span>
-                      </td>
+                        <td className="py-3 px-3 text-slate-500">
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5" /> {item.prep_time_minutes} min
+                          </span>
+                        </td>
 
-                      <td className="py-3 px-3">
-                        <button
-                          onClick={() => handleToggleAvailability(item.id, item.is_available)}
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                            item.is_available
-                              ? 'bg-green-100 text-green-800'
-                              : 'bg-red-100 text-red-800'
-                          }`}
-                        >
-                          {item.is_available ? 'Available' : 'Out of Stock'}
-                        </button>
-                      </td>
+                        <td className="py-3 px-3">
+                          <button
+                            onClick={() => handleToggleAvailability(item.id, item.is_available)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                              item.is_available
+                                ? 'bg-green-100 text-green-800'
+                                : 'bg-red-100 text-red-800'
+                            }`}
+                          >
+                            {item.is_available ? 'Available' : 'Out of Stock'}
+                          </button>
+                        </td>
 
-                      <td className="py-3 px-3">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          className="text-xs py-1"
-                          onClick={() => handleOpenEdit(item)}
-                        >
-                          Edit
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })}
+                        <td className="py-3 px-3">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="text-xs py-1"
+                            onClick={() => handleOpenEdit(item)}
+                          >
+                            Edit
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>

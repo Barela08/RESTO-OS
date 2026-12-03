@@ -1,24 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { Profile, Staff, StaffRoleType, SecurityAuditEvent } from '../../types';
+import { Profile, StaffRoleType, SecurityAuditEvent } from '../../types';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import {
   Users,
-  UserCheck,
-  Shield,
-  Clock,
   Plus,
-  KeyRound,
   ShieldAlert,
-  ShieldCheck,
-  UserX,
   History,
   CheckCircle2,
-  Lock,
-  Search,
-  RefreshCw,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { formatDateTime } from '../../utils/date';
@@ -30,7 +21,6 @@ import { AuditLogRepository } from '../../services/firebase/auditLogRepository';
 export const AdminStaff: React.FC = () => {
   const { role: currentRole, currentProfile } = useAuthStore();
   const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [staffList, setStaffList] = useState<Staff[]>([]);
   const [auditLogs, setAuditLogs] = useState<SecurityAuditEvent[]>([]);
   const [activeTab, setActiveTab] = useState<'staff' | 'audit'>('staff');
 
@@ -60,7 +50,6 @@ export const AdminStaff: React.FC = () => {
   useEffect(() => {
     const update = () => {
       setProfiles([...dbAdapter.getProfiles()]);
-      setStaffList([...dbAdapter.getStaff()]);
       setAuditLogs([...dbAdapter.getSecurityAuditEvents()]);
     };
     update();
@@ -446,7 +435,7 @@ export const AdminStaff: React.FC = () => {
                       </td>
 
                       <td className="py-2.5 px-3 text-slate-400 text-[11px]">
-                        {log.ip_address || '127.0.0.1'}
+                        {log.ip_address || '—'}
                       </td>
 
                       <td className="py-2.5 px-3">

@@ -5,15 +5,12 @@ import { AdminLayout } from '../../components/layout/AdminLayout';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import {
-  Settings,
   Save,
   CheckCircle2,
   Volume2,
-  VolumeX,
   CreditCard,
   QrCode,
   Mic,
-  Sliders,
   Bell,
   Building,
   Upload,
@@ -200,11 +197,11 @@ export const AdminSettings: React.FC = () => {
           <div>
             <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">System Settings</h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Establishment info, Smart Voice Announcement Engine & UPI QR Configuration
+              Establishment profile, audio announcements & UPI QR configuration
             </p>
           </div>
           {isSaved && (
-            <span className="px-3 py-1 bg-green-100 text-green-800 rounded-full text-xs font-bold flex items-center gap-1.5 shadow-sm animate-pulse">
+            <span className="px-3 py-1 bg-green-100 text-green-800 rounded-md text-xs font-bold flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-green-600" /> {saveMessage}
             </span>
           )}
@@ -362,10 +359,10 @@ export const AdminSettings: React.FC = () => {
                 <div>
                   <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
                     <Volume2 className="w-4 h-4 text-brand-purple" />
-                    <span>Smart Voice Announcement System</span>
+                    <span>Voice Announcement Settings</span>
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Centralized speech announcements automatically spoken through staff terminals
+                    Speech alerts broadcast across connected staff terminals
                   </p>
                 </div>
 
@@ -417,7 +414,7 @@ export const AdminSettings: React.FC = () => {
                 <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between bg-slate-50/60">
                   <div>
                     <p className="text-xs font-bold text-slate-900">Notification Sound Chimes</p>
-                    <p className="text-[11px] text-slate-500">Play pleasant alerts before speech</p>
+                    <p className="text-[11px] text-slate-500">Play audio chime before announcements</p>
                   </div>
                   <label className="relative inline-flex items-center cursor-pointer">
                     <input
@@ -735,7 +732,7 @@ export const AdminSettings: React.FC = () => {
               <div className="p-4 bg-slate-50 border border-dashed border-slate-300 rounded-2xl flex flex-col sm:flex-row items-center gap-6">
                 <div className="w-32 h-32 bg-white rounded-xl border border-slate-200 flex items-center justify-center p-2 shadow-sm shrink-0 overflow-hidden">
                   {qrImageUrl ? (
-                    <img src={qrImageUrl} alt="Merchant UPI QR" className="w-full h-full object-contain" />
+                    <img src={qrImageUrl} alt="Merchant UPI QR" referrerPolicy="no-referrer" className="w-full h-full object-contain" />
                   ) : (
                     <QrCode className="w-12 h-12 text-slate-300" />
                   )}

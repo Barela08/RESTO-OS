@@ -39,39 +39,40 @@ export const QRCard: React.FC<QRCardProps> = ({
   };
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 shadow-card p-5 flex flex-col items-center text-center relative overflow-hidden transition-all hover:shadow-card-hover print:border-none print:shadow-none">
-      {/* Table Badge */}
-      <div className="w-full flex items-center justify-between mb-3">
-        <span className="px-2.5 py-1 bg-slate-900 text-white rounded-lg text-xs font-bold tracking-wider">
+    <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 flex flex-col items-center text-center relative overflow-hidden print:border-none print:shadow-none">
+      {/* Table Header */}
+      <div className="w-full flex items-center justify-between gap-2 mb-3">
+        <span className="px-2.5 py-1 bg-slate-900 text-white rounded-md text-xs font-bold tracking-wider tabular-nums">
           TABLE {table.table_number}
         </span>
-        <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
-          {table.floor_area} • {table.seating_capacity} Seats
+        <span className="text-xs font-medium text-slate-500 tabular-nums">
+          {table.floor_area} · {table.seating_capacity} Seats
         </span>
       </div>
 
       {/* QR Display */}
-      <div className="p-3 bg-white border-2 border-slate-900 rounded-2xl shadow-sm my-2">
+      <div className="p-3 bg-white border border-slate-300 rounded-xl my-2">
         {qrDataUrl ? (
           <img
             src={qrDataUrl}
             alt={`QR for Table ${table.table_number}`}
             loading="lazy"
             decoding="async"
+            referrerPolicy="no-referrer"
             className="w-40 h-40 object-contain"
           />
         ) : (
-          <div className="w-40 h-40 flex items-center justify-center text-xs text-slate-400 bg-slate-50 rounded-xl">
-            Generating Daily QR...
+          <div className="w-40 h-40 flex items-center justify-center text-xs text-slate-400 bg-slate-50 rounded-lg">
+            Generating QR...
           </div>
         )}
       </div>
 
       <h4 className="font-bold text-slate-900 text-sm mt-1">{restaurantName}</h4>
-      <p className="text-[11px] text-slate-500 font-medium mt-0.5">Scan with phone camera to order</p>
+      <p className="text-xs text-slate-500 mt-0.5">Scan with phone camera to order</p>
 
       {/* Validity Meta */}
-      <div className="w-full my-3 py-2 px-3 bg-slate-50 rounded-xl text-left border border-slate-100 text-[11px] space-y-1 font-mono">
+      <div className="w-full my-3 py-2.5 px-3 bg-slate-50 rounded-lg text-left border border-slate-200 text-[11px] space-y-1 font-mono tabular-nums">
         <div className="flex justify-between text-slate-600">
           <span>Type:</span>
           <strong className={token?.is_permanent ? 'text-green-700' : 'text-slate-900'}>
@@ -80,8 +81,8 @@ export const QRCard: React.FC<QRCardProps> = ({
         </div>
         <div className="flex justify-between text-slate-600">
           <span>Validity:</span>
-          <span className={token?.is_permanent ? 'text-green-600 font-bold' : 'text-amber-600 font-bold'}>
-            {token?.is_permanent ? 'Permanent (Never Expires)' : 'Expires 11:59:59 PM'}
+          <span className={token?.is_permanent ? 'text-green-700 font-bold' : 'text-amber-700 font-bold'}>
+            {token?.is_permanent ? 'Permanent' : 'Expires 11:59:59 PM'}
           </span>
         </div>
         <div className="flex justify-between text-slate-500 truncate">

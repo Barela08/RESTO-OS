@@ -24,10 +24,8 @@ import { PaymentStatusBadge, OrderStatusBadge, TableStatusBadge } from '../../co
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import { TableDetailModal } from '../../components/common/TableDetailModal';
 import {
-  CreditCard,
   Banknote,
   Receipt,
-  QrCode,
   CheckCircle2,
   AlertTriangle,
   Printer,
@@ -35,18 +33,12 @@ import {
   Search,
   Check,
   X,
-  FileText,
   ShieldCheck,
   Gift,
-  Sparkles,
-  Tag,
   Users,
   Calendar,
   Eye,
-  UtensilsCrossed,
-  ChefHat,
   Flame,
-  ArrowRight,
   ShoppingBag,
 } from 'lucide-react';
 
@@ -404,7 +396,7 @@ export const CashCounterDashboard: React.FC = () => {
       subtitle="Bill Settlement, Manual UPI Verification, Cash Desk & Reward Redemption"
       activeRole="counter"
     >
-      <div className="space-y-6">
+      <div className="space-y-6 tabular-nums">
         {counterFeedback && (
           <div
             className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center justify-between ${
@@ -456,14 +448,14 @@ export const CashCounterDashboard: React.FC = () => {
         <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-card space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-800 gap-3">
             <div className="flex items-center gap-2">
-              <ShoppingBag className="w-5 h-5 text-brand-orange animate-pulse" />
+              <ShoppingBag className="w-5 h-5 text-brand-orange" />
               <div>
-                <h3 className="font-extrabold text-sm uppercase tracking-wider text-white flex items-center gap-2">
+                <h3 className="font-bold text-sm uppercase tracking-wider text-white flex items-center gap-2">
                   Live Order Register ({orders.length})
-                  <span className="w-2 h-2 rounded-full bg-green-400 animate-ping" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Authoritative multi-table real-time register • Click any order to inspect itemized pricing, taxes, and status history
+                  Real-time order ledger across all dining tables · Click any row for itemized pricing and tax breakdown
                 </p>
               </div>
             </div>
@@ -493,9 +485,9 @@ export const CashCounterDashboard: React.FC = () => {
             >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold text-amber-400 uppercase tracking-wider">New Orders</span>
-                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-amber-400" />
               </div>
-              <p className="text-xl font-black text-amber-300 mt-1">{liveNewOrdersCount}</p>
+              <p className="text-xl font-bold text-amber-300 mt-1">{liveNewOrdersCount}</p>
               <span className="text-[10px] text-slate-400">Incoming dispatch</span>
             </button>
 
@@ -509,9 +501,9 @@ export const CashCounterDashboard: React.FC = () => {
             >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold text-orange-400 uppercase tracking-wider">Preparing</span>
-                <Flame className="w-3.5 h-3.5 text-orange-400 animate-pulse" />
+                <Flame className="w-3.5 h-3.5 text-orange-400" />
               </div>
-              <p className="text-xl font-black text-orange-300 mt-1">{livePreparingOrdersCount}</p>
+              <p className="text-xl font-bold text-orange-300 mt-1">{livePreparingOrdersCount}</p>
               <span className="text-[10px] text-slate-400">Cooking in kitchen</span>
             </button>
 
@@ -784,8 +776,8 @@ export const CashCounterDashboard: React.FC = () => {
         <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-card">
           <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-brand-orange animate-pulse" />
-              <h3 className="font-extrabold text-sm uppercase tracking-wider text-white">
+              <ShieldCheck className="w-5 h-5 text-brand-orange" />
+              <h3 className="font-bold text-sm uppercase tracking-wider text-white">
                 Pending UPI Payment Verification Requests ({pendingUpiVerifications.length})
               </h3>
             </div>
@@ -894,7 +886,7 @@ export const CashCounterDashboard: React.FC = () => {
               <div className="flex items-center gap-2">
                 <input
                   type="text"
-                  placeholder="e.g. CLM-8492-KW39 or RW-DELIGHT-88"
+                  placeholder="Enter customer voucher code"
                   value={rewardCodeInput}
                   onChange={(e) => setRewardCodeInput(e.target.value.toUpperCase())}
                   className="p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-mono font-bold text-sm flex-1 focus:outline-none focus:border-green-500 uppercase"
@@ -965,8 +957,8 @@ export const CashCounterDashboard: React.FC = () => {
         {pendingRepeatScans.length > 0 && (
           <div className="bg-amber-950/40 border border-amber-500/50 rounded-2xl p-4 shadow-lg">
             <div className="flex items-center gap-2 mb-3">
-              <AlertTriangle className="w-5 h-5 text-amber-400 animate-bounce" />
-              <h3 className="font-extrabold text-sm uppercase tracking-wider text-amber-300">
+              <AlertTriangle className="w-5 h-5 text-amber-400" />
+              <h3 className="font-bold text-sm uppercase tracking-wider text-amber-300">
                 Repeat QR Scan Detected ({pendingRepeatScans.length})
               </h3>
             </div>
@@ -1315,8 +1307,8 @@ export const CashCounterDashboard: React.FC = () => {
       >
         {confirmedResult ? (
           <div className="space-y-4 text-center py-4">
-            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto animate-bounce" />
-            <h4 className="font-extrabold text-slate-900 text-base">Payment Confirmed as PAID!</h4>
+            <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
+            <h4 className="font-bold text-slate-900 text-base">Payment Confirmed</h4>
             <p className="text-xs text-slate-500">
               Invoice #{confirmedResult.invoice.invoice_number} generated. Table marked for cleaning.
             </p>

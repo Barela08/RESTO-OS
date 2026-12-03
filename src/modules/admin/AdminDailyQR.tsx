@@ -6,16 +6,13 @@ import { QRCard } from '../../components/common/QRCard';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { QRService } from '../../services/qrService';
-import { formatDate, formatTime } from '../../utils/date';
+import { formatTime } from '../../utils/date';
 import {
-  QrCode,
   Printer,
   RefreshCw,
   AlertTriangle,
   Clock,
-  ShieldAlert,
   CheckCircle2,
-  Calendar,
 } from 'lucide-react';
 
 export const AdminDailyQR: React.FC = () => {
@@ -65,7 +62,6 @@ export const AdminDailyQR: React.FC = () => {
   };
 
   const activeTokens = qrTokens.filter(t => !t.is_revoked);
-  const revokedTokens = qrTokens.filter(t => t.is_revoked);
 
   return (
     <AdminLayout>
@@ -108,29 +104,29 @@ export const AdminDailyQR: React.FC = () => {
         )}
 
         {/* Daily Schedule Banner */}
-        <div className="bg-gradient-to-r from-slate-900 to-[#111827] text-white p-5 rounded-2xl border border-slate-800 shadow-md flex flex-col sm:flex-row items-center justify-between gap-4 no-print">
+        <div className="bg-slate-900 text-white p-5 rounded-xl border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-brand-purple/20 border border-brand-purple/40 text-brand-purple flex items-center justify-center font-bold">
-              <Clock className="w-6 h-6" />
+            <div className="w-11 h-11 rounded-lg bg-slate-800 border border-slate-700 text-brand-purple flex items-center justify-center">
+              <Clock className="w-5 h-5" />
             </div>
             <div>
-              <span className="px-2 py-0.5 bg-green-900/60 text-green-300 text-[10px] font-bold uppercase rounded-full">
-                Scheduler Active • Idempotent
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                Daily Token Rotation Active
               </span>
-              <h3 className="font-extrabold text-base text-white mt-0.5">
+              <h3 className="font-bold text-base text-white mt-0.5 tabular-nums">
                 Daily Expiry Countdown: <span className="text-amber-400 font-mono">{timeRemaining}</span>
               </h3>
               <p className="text-xs text-slate-400">Tokens refresh automatically every day at 00:00:01 local time.</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 text-xs font-mono">
-            <div className="px-3 py-2 bg-slate-800/80 rounded-xl border border-slate-700">
-              <span className="text-slate-400 block text-[10px]">Active Tables:</span>
-              <strong className="text-white text-sm">{tables.length} Active</strong>
+          <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
+            <div className="px-3 py-2 bg-slate-800 rounded-lg border border-slate-700">
+              <span className="text-slate-400 block text-[10px]">Active Tables</span>
+              <strong className="text-white text-sm">{tables.length} Tables</strong>
             </div>
-            <div className="px-3 py-2 bg-slate-800/80 rounded-xl border border-slate-700">
-              <span className="text-slate-400 block text-[10px]">Tokens Issued Today:</span>
+            <div className="px-3 py-2 bg-slate-800 rounded-lg border border-slate-700">
+              <span className="text-slate-400 block text-[10px]">Active Tokens</span>
               <strong className="text-brand-purple text-sm">{activeTokens.length} Issued</strong>
             </div>
           </div>

@@ -7,7 +7,7 @@ import { dbAdapter } from '../../services/databaseAdapter';
 import { Order, OrderStatus } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { formatDate, formatTime } from '../../utils/date';
-import { OrderStatusBadge, PaymentStatusBadge } from '../../components/ui/Badge';
+import { OrderStatusBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import {
@@ -18,17 +18,13 @@ import {
   ChevronRight,
   Eye,
   CheckCircle2,
-  AlertCircle,
-  CreditCard,
-  ShoppingBag,
-  Sparkles,
 } from 'lucide-react';
 
 type FilterType = 'ALL' | 'COMPLETED' | 'PENDING' | 'CANCELLED' | 'PAID' | 'UNPAID';
 
 export const CustomerOrdersPage: React.FC = () => {
   const navigate = useNavigate();
-  const { currentSession, table } = useSessionStore();
+  const { currentSession } = useSessionStore();
   const { addItem } = useCartStore();
   const { customer, isLoggedIn } = useCustomerAuthStore();
 
@@ -112,11 +108,11 @@ export const CustomerOrdersPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 tabular-nums">
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
             Order History & Active Tracking
           </h1>
           <p className="text-xs text-slate-500">
@@ -135,8 +131,8 @@ export const CustomerOrdersPage: React.FC = () => {
       </div>
 
       {reorderSuccessMsg && (
-        <div className="p-4 bg-green-50 border border-green-300 rounded-2xl flex items-center gap-2.5 text-xs text-green-800 font-bold animate-in fade-in">
-          <CheckCircle2 className="w-5 h-5 text-green-600" />
+        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2.5 text-xs text-emerald-800 font-semibold">
+          <CheckCircle2 className="w-5 h-5 text-emerald-600" />
           <span>{reorderSuccessMsg}</span>
         </div>
       )}
@@ -147,8 +143,8 @@ export const CustomerOrdersPage: React.FC = () => {
       {activeOrders.length > 0 && (
         <div className="space-y-3">
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-green-500 animate-ping" />
-            <h2 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+            <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
               Active Orders In Progress ({activeOrders.length})
             </h2>
           </div>
@@ -157,7 +153,7 @@ export const CustomerOrdersPage: React.FC = () => {
             {activeOrders.map((order) => (
               <div
                 key={order.id}
-                className="bg-white rounded-3xl p-5 border border-amber-200 shadow-md relative overflow-hidden flex flex-col justify-between"
+                className="bg-white rounded-2xl p-5 border border-amber-200 shadow-sm relative overflow-hidden flex flex-col justify-between"
               >
                 <div className="flex items-start justify-between gap-2 mb-3">
                   <div>
@@ -227,8 +223,8 @@ export const CustomerOrdersPage: React.FC = () => {
         </div>
 
         {filteredOrders.length === 0 ? (
-          <div className="bg-white rounded-3xl p-10 text-center border border-slate-100 shadow-sm">
-            <Receipt className="w-12 h-12 text-slate-300 mx-auto mb-2.5" />
+          <div className="bg-white rounded-2xl p-10 text-center border border-slate-200 shadow-sm">
+            <Receipt className="w-10 h-10 text-slate-300 mx-auto mb-2.5" />
             <h3 className="font-bold text-slate-900 text-base">No Orders Found</h3>
             <p className="text-xs text-slate-500 mt-1">
               There are no orders matching the selected filter.
@@ -239,7 +235,7 @@ export const CustomerOrdersPage: React.FC = () => {
             {/* ============================================================== */}
             {/* DESKTOP TABLE VIEW (hidden on mobile, block on lg:table)       */}
             {/* ============================================================== */}
-            <div className="hidden lg:block bg-white rounded-3xl border border-slate-100 shadow-card overflow-hidden">
+            <div className="hidden lg:block bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50/80 border-b border-slate-100 text-slate-500 font-extrabold uppercase tracking-wider text-[10px]">

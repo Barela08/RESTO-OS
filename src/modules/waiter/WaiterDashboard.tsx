@@ -16,28 +16,22 @@ import { StaffLayout } from '../../components/layout/StaffLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { TableStatusBadge, OrderStatusBadge } from '../../components/ui/Badge';
-import { formatTime, formatDate, formatDateTime } from '../../utils/date';
+import { formatTime, formatDateTime } from '../../utils/date';
 import { formatCurrency } from '../../utils/currency';
 import {
   Bell,
   UtensilsCrossed,
   CheckCircle2,
-  Clock,
   Gift,
   Eye,
   User,
-  Filter,
   Check,
-  Phone,
   Layers,
-  Sparkles,
   AlertCircle,
   Brush,
   Volume2,
   VolumeX,
   Mic,
-  Settings,
-  Radio,
   Sliders,
   Shield,
 } from 'lucide-react';
@@ -374,9 +368,9 @@ export const WaiterDashboard: React.FC = () => {
       actions={
         <div className="flex items-center gap-2">
           {isAdminOrSupervisor && (
-            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold">
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold">
               <Shield className="w-3.5 h-3.5 text-amber-400" />
-              <span>Supervisor Mode ({currentProfile?.id || 'adm-1'})</span>
+              <span>Supervisor Mode</span>
             </span>
           )}
           <button
@@ -390,7 +384,7 @@ export const WaiterDashboard: React.FC = () => {
         </div>
       }
     >
-      <div className="space-y-6">
+      <div className="space-y-6 tabular-nums">
         {actionFeedback && (
           <div
             className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center justify-between ${
@@ -476,20 +470,20 @@ export const WaiterDashboard: React.FC = () => {
         {/* NEW CUSTOMER ORDER ALERT CARD (MODULE 4)                       */}
         {/* ============================================================== */}
         {newPlacedOrders.length > 0 && (
-          <div className="bg-orange-950/40 border-2 border-brand-orange/60 rounded-3xl p-5 shadow-elevated animate-pulse-subtle">
+          <div className="bg-orange-950/40 border-2 border-brand-orange/60 rounded-2xl p-5 shadow-card">
             <div className="flex items-center justify-between pb-3 border-b border-brand-orange/30 mb-4">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-brand-orange/20 text-brand-orange flex items-center justify-center font-bold shrink-0">
-                  <UtensilsCrossed className="w-4 h-4 animate-bounce" />
+                  <UtensilsCrossed className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="font-black text-base uppercase tracking-wider text-orange-300">
+                  <h3 className="font-bold text-base uppercase tracking-wider text-orange-300">
                     New Customer Orders ({newPlacedOrders.length})
                   </h3>
                   <p className="text-xs text-orange-200/80">Table order placed • Acknowledge order and review dishes</p>
                 </div>
               </div>
-              <span className="text-xs font-mono text-brand-orange font-extrabold uppercase bg-brand-orange/20 px-2.5 py-1 rounded-lg">
+              <span className="text-xs font-mono text-brand-orange font-bold uppercase bg-brand-orange/20 px-2.5 py-1 rounded-lg">
                 Action Required
               </span>
             </div>
@@ -556,7 +550,7 @@ export const WaiterDashboard: React.FC = () => {
 
         {/* 1. URGENT SERVICE CALLS FROM CUSTOMERS */}
         {activeTab === 'SERVICE_CALLS' && displayedCalls.length === 0 && (
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-12 text-center text-slate-500">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-12 text-center text-slate-500">
             <Bell className="w-10 h-10 mx-auto mb-3 opacity-30 text-amber-400" />
             <h4 className="text-slate-300 font-bold text-sm">No Pending Service Calls</h4>
             <p className="text-xs text-slate-500 mt-1">All table assistance requests have been attended to or completed.</p>
@@ -564,15 +558,15 @@ export const WaiterDashboard: React.FC = () => {
         )}
 
         {(activeTab === 'ALL' || activeTab === 'SERVICE_CALLS') && displayedCalls.length > 0 && (
-          <div className="bg-amber-950/40 border-2 border-amber-500/60 rounded-3xl p-5 shadow-elevated animate-pulse-subtle">
+          <div className="bg-amber-950/40 border-2 border-amber-500/60 rounded-2xl p-5 shadow-card">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-amber-500/30">
               <div className="flex items-center gap-2.5">
-                <Bell className="w-6 h-6 text-amber-400 animate-bounce" />
+                <Bell className="w-6 h-6 text-amber-400" />
                 <div>
-                  <h3 className="font-black text-base uppercase tracking-wider text-amber-300">
+                  <h3 className="font-bold text-base uppercase tracking-wider text-amber-300">
                     Active Table Service Calls ({displayedCalls.length})
                   </h3>
-                  <p className="text-xs text-amber-200/80">Real-time alerts with sound chime and voice announcements</p>
+                  <p className="text-xs text-amber-200/80">Incoming guest assistance alerts with sound and voice prompts</p>
                 </div>
               </div>
 
@@ -580,7 +574,7 @@ export const WaiterDashboard: React.FC = () => {
               <div className="flex items-center gap-1.5 bg-slate-900/90 p-1 rounded-xl border border-amber-500/30 text-xs">
                 <button
                   onClick={() => setCallFilter('MY_CALLS')}
-                  className={`px-3 py-1 rounded-lg font-bold transition-all ${
+                  className={`px-3 py-1.5 rounded-lg font-bold transition-all ${
                     callFilter === 'MY_CALLS'
                       ? 'bg-amber-500 text-slate-950 shadow-sm'
                       : 'text-slate-400 hover:text-white'
@@ -590,7 +584,7 @@ export const WaiterDashboard: React.FC = () => {
                 </button>
                 <button
                   onClick={() => setCallFilter('ALL_CALLS')}
-                  className={`px-3 py-1 rounded-lg font-bold transition-all ${
+                  className={`px-3 py-1.5 rounded-lg font-bold transition-all ${
                     callFilter === 'ALL_CALLS'
                       ? 'bg-amber-500 text-slate-950 shadow-sm'
                       : 'text-slate-400 hover:text-white'
@@ -613,39 +607,39 @@ export const WaiterDashboard: React.FC = () => {
                     <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-slate-800">
                       <div className="flex items-center gap-2.5">
                         <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center font-bold shrink-0">
-                          <Bell className="w-4 h-4 animate-bounce" />
+                          <Bell className="w-4 h-4" />
                         </div>
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-black uppercase tracking-widest bg-amber-400 text-slate-950 px-2 py-0.5 rounded font-mono">
-                              NEW WAITER CALL
+                            <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-400 text-slate-950 px-2 py-0.5 rounded font-mono">
+                              WAITER CALL
                             </span>
                             {call.priority === 'URGENT' && (
-                              <span className="text-[10px] font-black uppercase tracking-widest bg-red-600 text-white px-2 py-0.5 rounded animate-pulse">
+                              <span className="text-[10px] font-bold uppercase tracking-wider bg-red-600 text-white px-2 py-0.5 rounded">
                                 URGENT
                               </span>
                             )}
                             {call.is_escalated && (
-                              <span className="text-[10px] font-black uppercase tracking-widest bg-orange-600 text-white px-2 py-0.5 rounded">
+                              <span className="text-[10px] font-bold uppercase tracking-wider bg-orange-600 text-white px-2 py-0.5 rounded">
                                 ESCALATED
                               </span>
                             )}
                           </div>
-                          <h4 className="text-base font-black text-white mt-1">
-                            Table Number: {cleanTableNumber}
+                          <h4 className="text-base font-bold text-white mt-1">
+                            Table {cleanTableNumber}
                           </h4>
                         </div>
                       </div>
 
                       <span
-                        className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-1 rounded-lg border ${
+                        className={`text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-lg border ${
                           call.status === 'ARRIVED'
                             ? 'bg-green-500/20 text-green-300 border-green-500/30'
                             : call.status === 'ON_THE_WAY' || call.status === 'IN_PROGRESS'
                             ? 'bg-purple-500/20 text-purple-300 border-purple-500/30'
                             : call.status === 'ACCEPTED' || call.status === 'ACKNOWLEDGED'
                             ? 'bg-blue-500/20 text-blue-300 border-blue-500/30'
-                            : 'bg-amber-500/20 text-amber-300 border-amber-500/30 animate-pulse'
+                            : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
                         }`}
                       >
                         {call.status === 'IN_PROGRESS'
@@ -658,12 +652,12 @@ export const WaiterDashboard: React.FC = () => {
 
                     {/* Notification Message */}
                     <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs">
-                      <p className="text-amber-300 font-bold">
-                        "A customer at Table Number {cleanTableNumber} is requesting assistance."
+                      <p className="text-amber-300 font-semibold">
+                        Guest at Table {cleanTableNumber} is requesting assistance.
                       </p>
                       {call.notes && (
                         <p className="text-slate-300 mt-1.5 text-[11px] bg-slate-900 p-2 rounded border border-slate-800">
-                          <strong className="text-slate-400">Customer Request:</strong> "{call.notes}"
+                          <strong className="text-slate-400">Customer Request:</strong> &ldquo;{call.notes}&rdquo;
                         </p>
                       )}
                     </div>
@@ -671,8 +665,10 @@ export const WaiterDashboard: React.FC = () => {
                     {/* Metadata Grid */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs bg-slate-950/40 p-2.5 rounded-xl border border-slate-800/80">
                       <div>
-                        <span className="text-[9px] text-slate-500 font-semibold block uppercase">Call ID</span>
-                        <span className="font-mono text-slate-300 text-[10px] font-bold">{call.id.slice(0, 14)}...</span>
+                        <span className="text-[9px] text-slate-500 font-semibold block uppercase">Request</span>
+                        <span className="text-slate-300 font-semibold text-[11px]">
+                          {call.request_type.replace(/_/g, ' ')}
+                        </span>
                       </div>
                       <div>
                         <span className="text-[9px] text-slate-500 font-semibold block uppercase">Call Time</span>
@@ -684,7 +680,7 @@ export const WaiterDashboard: React.FC = () => {
                       </div>
                       <div>
                         <span className="text-[9px] text-slate-500 font-semibold block uppercase">Assigned Waiter</span>
-                        <span className="text-brand-orange font-bold">{call.assigned_waiter_name || call.assigned_waiter_id || 'Server'}</span>
+                        <span className="text-brand-orange font-bold">{call.assigned_waiter_name || 'Floor Server'}</span>
                       </div>
                     </div>
 
@@ -849,7 +845,7 @@ export const WaiterDashboard: React.FC = () => {
                 {isAdminOrSupervisor ? (
                   <>
                     <p className="font-bold text-amber-400">
-                      Supervisor Oversight Mode ({currentProfile?.id || 'adm-1'})
+                      Supervisor Oversight Mode
                     </p>
                     <p className="text-slate-400 mt-1">Floor tables are assigned to individual waitstaff. Switch to All Tables to oversee floor operations.</p>
                     <Button
@@ -863,7 +859,7 @@ export const WaiterDashboard: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <p>No tables currently assigned to your waiter ID ({currentWaiterId}).</p>
+                    <p>No tables are currently assigned to you.</p>
                     <Button
                       size="sm"
                       variant="outline"
@@ -986,7 +982,7 @@ export const WaiterDashboard: React.FC = () => {
             <div className="flex items-center gap-2 max-w-lg">
               <input
                 type="text"
-                placeholder="e.g. CLM-8492-KW39"
+                placeholder="Enter reward voucher code"
                 value={rewardCodeInput}
                 onChange={(e) => setRewardCodeInput(e.target.value.toUpperCase())}
                 className="p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-mono font-bold text-xs flex-1 uppercase focus:outline-none focus:border-brand-orange"
@@ -1267,7 +1263,7 @@ export const WaiterDashboard: React.FC = () => {
                 )}
                 <div>
                   <h4 className="font-bold text-white text-sm">Instant Sound Chime</h4>
-                  <p className="text-xs text-slate-400">Harmonic dual-tone alert on new waiter calls</p>
+                  <p className="text-xs text-slate-400">Audible chime alert on new waiter calls</p>
                 </div>
               </div>
               <button
@@ -1325,7 +1321,7 @@ export const WaiterDashboard: React.FC = () => {
                 <Mic className="w-5 h-5 text-indigo-400" />
                 <div>
                   <h4 className="font-bold text-white text-sm">Spoken Voice Announcement</h4>
-                  <p className="text-xs text-slate-400">Natural SpeechSynthesis identifying exact table number</p>
+                  <p className="text-xs text-slate-400">Spoken alert announcing the table number</p>
                 </div>
               </div>
               <button
@@ -1392,7 +1388,7 @@ export const WaiterDashboard: React.FC = () => {
 
                 {/* Numerical Table Identification Note */}
                 <div className="p-2.5 rounded-lg bg-indigo-950/40 border border-indigo-800/40 text-[11px] text-indigo-200">
-                  <span className="font-bold">Natural Table Pronunciation:</span> Table prefixes are automatically cleaned (e.g. "Table Number 10") so the voice engine announces clearly in natural numerals.
+                  <span className="font-bold">Table Number Pronunciation:</span> Table prefixes are formatted automatically (e.g. &ldquo;Table Number 10&rdquo;) for clear announcements.
                 </div>
 
                 {/* Test Voice Button */}

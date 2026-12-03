@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { useSessionStore } from '../../store/sessionStore';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { formatCurrency } from '../../utils/currency';
-import { formatDate, formatTime } from '../../utils/date';
+import { formatDate } from '../../utils/date';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { OrderStatusBadge } from '../../components/ui/Badge';
@@ -15,12 +15,9 @@ import {
   Award,
   Clock,
   CreditCard,
-  Heart,
   MessageSquare,
   LogOut,
-  Sparkles,
   CheckCircle2,
-  Lock,
   ChevronRight,
   ShieldCheck,
   Edit2,
@@ -30,7 +27,6 @@ import {
   Star,
   PhoneCall,
   AlertCircle,
-  FileText,
   Copy,
   Check,
 } from 'lucide-react';
@@ -38,7 +34,6 @@ import {
 type ProfileTab = 'PROFILE' | 'ORDERS' | 'REWARDS' | 'PAYMENTS' | 'FEEDBACK' | 'SUPPORT';
 
 export const CustomerProfilePage: React.FC = () => {
-  const navigate = useNavigate();
   const { currentSession, table } = useSessionStore();
   const {
     customer,
@@ -73,12 +68,6 @@ export const CustomerProfilePage: React.FC = () => {
   // Edit Profile Name Modal state
   const [isEditNameModalOpen, setIsEditNameModalOpen] = useState(false);
   const [editedName, setEditedName] = useState(customer?.full_name || '');
-
-  // Change Phone Modal state (requires OTP)
-  const [isChangePhoneModalOpen, setIsChangePhoneModalOpen] = useState(false);
-  const [newPhone, setNewPhone] = useState('');
-  const [changePhoneOtp, setChangePhoneOtp] = useState('');
-  const [isChangePhoneOtpSent, setIsChangePhoneOtpSent] = useState(false);
 
   // Claim Reward Modal state
   const [selectedRewardToClaim, setSelectedRewardToClaim] = useState<any>(null);
@@ -271,13 +260,13 @@ export const CustomerProfilePage: React.FC = () => {
   if (!isLoggedIn || !customer) {
     return (
       <div className="max-w-md mx-auto py-8">
-        <div className="bg-white rounded-3xl p-6 sm:p-8 border border-orange-100 shadow-card text-center space-y-6">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-brand-orange to-amber-500 text-white flex items-center justify-center mx-auto shadow-md">
-            <User className="w-8 h-8" />
+        <div className="bg-white rounded-2xl p-6 sm:p-8 border border-slate-200 shadow-card text-center space-y-6">
+          <div className="w-14 h-14 rounded-2xl bg-brand-orange text-white flex items-center justify-center mx-auto shadow-sm">
+            <User className="w-7 h-7" />
           </div>
 
           <div>
-            <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
               Customer Sign In & Rewards
             </h2>
             <p className="text-xs text-slate-500 mt-1">
@@ -312,7 +301,7 @@ export const CustomerProfilePage: React.FC = () => {
                     type="tel"
                     value={loginPhone}
                     onChange={(e) => handlePhoneInputChange(e.target.value)}
-                    placeholder="+91 98888 77665"
+                    placeholder="+91 98765 43210"
                     className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-brand-orange"
                     required
                   />
@@ -322,24 +311,9 @@ export const CustomerProfilePage: React.FC = () => {
                 </p>
               </div>
 
-              <Button type="submit" variant="orange" className="w-full py-3 font-extrabold text-sm">
+              <Button type="submit" variant="orange" className="w-full py-3 font-bold text-sm">
                 Send OTP Code
               </Button>
-
-              <div className="pt-4 border-t border-slate-100 text-center">
-                <p className="text-xs text-slate-500">Quick Test / Demo Customer:</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLoginPhone('+91 98888 77665');
-                    requestOtp('+91 98888 77665');
-                    setIsOtpStep(true);
-                  }}
-                  className="mt-1.5 px-3 py-1.5 rounded-xl bg-orange-50 text-brand-orange text-xs font-bold border border-orange-200 hover:bg-orange-100 transition-colors"
-                >
-                  Sign In as Aditya Verma (Existing VIP Customer)
-                </button>
-              </div>
             </form>
           )}
 
@@ -362,18 +336,18 @@ export const CustomerProfilePage: React.FC = () => {
                   maxLength={6}
                   value={loginOtp}
                   onChange={(e) => setLoginOtp(e.target.value)}
-                  placeholder="e.g. 123456"
-                  className="w-full text-center tracking-widest text-lg font-black py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-brand-orange"
+                  placeholder="6-digit code"
+                  className="w-full text-center tracking-widest text-lg font-bold tabular-nums py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-brand-orange"
                   required
                 />
                 {activeOtpCode && (
-                  <p className="text-[11px] text-amber-700 font-semibold mt-1">
-                    Demo OTP code: <span className="underline font-mono">{activeOtpCode}</span>
+                  <p className="text-[11px] text-amber-700 font-semibold mt-1 tabular-nums">
+                    Verification OTP: <span className="underline font-mono">{activeOtpCode}</span>
                   </p>
                 )}
               </div>
 
-              <Button type="submit" variant="orange" className="w-full py-3 font-extrabold text-sm">
+              <Button type="submit" variant="orange" className="w-full py-3 font-bold text-sm">
                 Verify & Continue
               </Button>
             </form>
@@ -390,13 +364,13 @@ export const CustomerProfilePage: React.FC = () => {
                   type="text"
                   value={newUserName}
                   onChange={(e) => setNewUserName(e.target.value)}
-                  placeholder="e.g. Priya Sharma"
+                  placeholder="Enter your full name"
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-brand-orange"
                   required
                 />
               </div>
 
-              <Button type="submit" variant="orange" className="w-full py-3 font-extrabold text-sm">
+              <Button type="submit" variant="orange" className="w-full py-3 font-bold text-sm">
                 Complete Registration
               </Button>
             </form>
@@ -411,19 +385,18 @@ export const CustomerProfilePage: React.FC = () => {
   // ==================================================================
   const stampsCount = loyaltyAccount?.current_active_stamps || 0;
   const targetStamps = settings.loyalty_stamps_for_reward || 8;
-  const progressPercent = Math.min(100, Math.round((stampsCount / targetStamps) * 100));
 
   return (
     <div className="space-y-6">
       {/* Profile Header Card */}
-      <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-card p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="flex items-center gap-4">
-          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-3xl bg-gradient-to-tr from-brand-orange to-amber-500 text-white font-black text-2xl flex items-center justify-center shadow-md">
+          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-brand-orange text-white font-bold text-2xl flex items-center justify-center shadow-sm">
             {customer.full_name.charAt(0).toUpperCase()}
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+              <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
                 {customer.full_name}
               </h1>
               <span className="p-1 rounded-full bg-green-100 text-green-700" title="Verified Customer">
@@ -441,23 +414,23 @@ export const CustomerProfilePage: React.FC = () => {
         </div>
 
         {/* Quick Metrics */}
-        <div className="grid grid-cols-3 gap-3 text-center">
+        <div className="grid grid-cols-3 gap-3 text-center tabular-nums">
           <div className="p-3 rounded-2xl bg-orange-50/70 border border-orange-100">
-            <span className="font-black text-base sm:text-lg text-brand-orange block">
+            <span className="font-bold text-base sm:text-lg text-brand-orange block">
               {customerOrders.length}
             </span>
             <span className="text-[10px] text-slate-500 font-bold uppercase">Orders</span>
           </div>
 
           <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-100">
-            <span className="font-black text-base sm:text-lg text-amber-800 block">
+            <span className="font-bold text-base sm:text-lg text-amber-800 block">
               {stampsCount} / {targetStamps}
             </span>
             <span className="text-[10px] text-slate-500 font-bold uppercase">Stamps</span>
           </div>
 
           <div className="p-3 rounded-2xl bg-purple-50/70 border border-purple-100">
-            <span className="font-black text-base sm:text-lg text-purple-700 block">
+            <span className="font-bold text-base sm:text-lg text-purple-700 block">
               {rewards.length}
             </span>
             <span className="text-[10px] text-slate-500 font-bold uppercase">Rewards</span>
@@ -470,7 +443,7 @@ export const CustomerProfilePage: React.FC = () => {
       {/* ============================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
         {/* Left Side Profile Navigation */}
-        <aside className="bg-white rounded-3xl border border-slate-100 shadow-sm p-3 sm:p-4 space-y-1">
+        <aside className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3 sm:p-4 space-y-1">
           <button
             onClick={() => setActiveTab('PROFILE')}
             className={`w-full p-3 rounded-2xl text-left text-xs font-bold flex items-center justify-between transition-all ${
@@ -578,9 +551,9 @@ export const CustomerProfilePage: React.FC = () => {
         <div className="lg:col-span-3 min-w-0">
           {/* TAB 1: PERSONAL PROFILE */}
           {activeTab === 'PROFILE' && (
-            <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-6">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <h3 className="text-base font-extrabold text-slate-900">
+                <h3 className="text-base font-bold text-slate-900">
                   Account Information
                 </h3>
                 <button
@@ -595,16 +568,16 @@ export const CustomerProfilePage: React.FC = () => {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs tabular-nums">
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100">
                   <p className="text-slate-500 mb-1">Full Legal Name</p>
-                  <p className="text-sm font-extrabold text-slate-900">{customer.full_name}</p>
+                  <p className="text-sm font-bold text-slate-900">{customer.full_name}</p>
                 </div>
 
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between">
                   <div>
                     <p className="text-slate-500 mb-1">Verified Mobile Number</p>
-                    <p className="text-sm font-extrabold text-slate-900">{customer.phone}</p>
+                    <p className="text-sm font-bold text-slate-900">{customer.phone}</p>
                   </div>
                   <span className="text-[10px] font-bold text-green-700 bg-green-100 px-2 py-0.5 rounded-full">
                     Verified
@@ -613,12 +586,12 @@ export const CustomerProfilePage: React.FC = () => {
 
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100">
                   <p className="text-slate-500 mb-1">Total Lifetime Dining Spend</p>
-                  <p className="text-sm font-extrabold text-brand-orange">{formatCurrency(totalSpent)}</p>
+                  <p className="text-sm font-bold text-brand-orange">{formatCurrency(totalSpent)}</p>
                 </div>
 
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100">
                   <p className="text-slate-500 mb-1">Current Dining Table Connection</p>
-                  <p className="text-sm font-extrabold text-slate-900">
+                  <p className="text-sm font-bold text-slate-900">
                     {table ? `Table ${table.table_number} (${table.floor_area})` : 'No Active Session'}
                   </p>
                 </div>
@@ -628,9 +601,9 @@ export const CustomerProfilePage: React.FC = () => {
 
           {/* TAB 2: MY ORDERS */}
           {activeTab === 'ORDERS' && (
-            <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <h3 className="text-base font-extrabold text-slate-900">
+                <h3 className="text-base font-bold text-slate-900">
                   Order History ({customerOrders.length})
                 </h3>
                 <Link to="/orders">
@@ -645,7 +618,7 @@ export const CustomerProfilePage: React.FC = () => {
                   No previous orders placed yet.
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-3 tabular-nums">
                   {customerOrders.map((order) => (
                     <div
                       key={order.id}
@@ -653,7 +626,7 @@ export const CustomerProfilePage: React.FC = () => {
                     >
                       <div>
                         <div className="flex items-center gap-2 mb-1">
-                          <span className="font-extrabold text-slate-900">{order.order_number}</span>
+                          <span className="font-bold text-slate-900">{order.order_number}</span>
                           <OrderStatusBadge status={order.status} />
                         </div>
                         <p className="text-[11px] text-slate-500">
@@ -662,7 +635,7 @@ export const CustomerProfilePage: React.FC = () => {
                       </div>
 
                       <div className="flex items-center gap-3">
-                        <span className="font-black text-slate-900">{formatCurrency(order.total_amount)}</span>
+                        <span className="font-bold text-slate-900">{formatCurrency(order.total_amount)}</span>
                         <Link to={`/order/track/${order.id}`}>
                           <button className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold hover:bg-slate-100">
                             Track
@@ -678,13 +651,13 @@ export const CustomerProfilePage: React.FC = () => {
 
           {/* TAB 3: LOYALTY STAMPS & REWARDS */}
           {activeTab === 'REWARDS' && (
-            <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-6">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div>
-                  <h3 className="text-base font-extrabold text-slate-900">
-                    Bistro Epicure Loyalty Card
+                  <h3 className="text-base font-bold text-slate-900">
+                    {restaurant.name} Loyalty Card
                   </h3>
-                  <p className="text-xs text-slate-500">Earn 1 stamp on every dining order above ₹250</p>
+                  <p className="text-xs text-slate-500 tabular-nums">Earn 1 stamp on every dining order above {formatCurrency(settings.loyalty_min_order_amount)}</p>
                 </div>
                 <Link to="/my-rewards">
                   <Button variant="orange" size="sm">
@@ -694,7 +667,7 @@ export const CustomerProfilePage: React.FC = () => {
               </div>
 
               {/* Stamp Grid */}
-              <div className="p-6 rounded-3xl bg-gradient-to-br from-amber-50 to-orange-50 border border-amber-200 text-center space-y-4">
+              <div className="p-6 rounded-2xl bg-amber-50/70 border border-amber-200 text-center space-y-4 tabular-nums">
                 <div className="flex items-center justify-between text-xs font-bold text-amber-900">
                   <span>Stamp Collection Progress</span>
                   <span>{stampsCount} of {targetStamps} Stamps</span>
@@ -708,7 +681,7 @@ export const CustomerProfilePage: React.FC = () => {
                         key={idx}
                         className={`aspect-square rounded-2xl flex flex-col items-center justify-center p-2 border transition-all ${
                           isEarned
-                            ? 'bg-amber-400 border-amber-500 text-slate-950 font-black shadow-md'
+                            ? 'bg-amber-400 border-amber-500 text-slate-950 font-bold shadow-sm'
                             : 'bg-white/80 border-dashed border-amber-300 text-amber-300'
                         }`}
                       >
@@ -722,20 +695,20 @@ export const CustomerProfilePage: React.FC = () => {
                 {stampsCount >= targetStamps ? (
                   <div className="p-4 bg-white rounded-2xl border border-brand-orange text-xs font-bold text-slate-900 space-y-2.5">
                     <p className="text-green-700">
-                      🎉 Milestone Reached ({stampsCount}/{targetStamps} Stamps)! You have unlocked a Complimentary Chef Special Delight.
+                      Milestone Reached ({stampsCount}/{targetStamps} Stamps). You have unlocked a Complimentary Reward.
                     </p>
                     <Button
                       size="sm"
                       variant="orange"
-                      className="w-full text-xs font-black shadow-md py-2.5"
+                      className="w-full text-xs font-bold shadow-sm py-2.5"
                       onClick={() => handleClaimReward()}
                     >
-                      Claim Reward Voucher Now
+                      Claim Reward Voucher
                     </Button>
                   </div>
                 ) : (
                   <p className="text-xs text-amber-800">
-                    Collect {targetStamps - stampsCount} more {targetStamps - stampsCount === 1 ? 'stamp' : 'stamps'} to unlock your next culinary reward!
+                    Collect {targetStamps - stampsCount} more {targetStamps - stampsCount === 1 ? 'stamp' : 'stamps'} to unlock your next reward.
                   </p>
                 )}
               </div>
@@ -788,9 +761,9 @@ export const CustomerProfilePage: React.FC = () => {
 
           {/* TAB 4: PAYMENT & INVOICES */}
           {activeTab === 'PAYMENTS' && (
-            <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <h3 className="text-base font-extrabold text-slate-900">
+                <h3 className="text-base font-bold text-slate-900">
                   Payment History & Tax Invoices
                 </h3>
               </div>
@@ -800,21 +773,21 @@ export const CustomerProfilePage: React.FC = () => {
                   No verified invoices found for this account.
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-3 tabular-nums">
                   {customerInvoices.map((inv) => (
                     <div
                       key={inv.id}
                       className="p-4 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between text-xs"
                     >
                       <div>
-                        <p className="font-black text-slate-900">{inv.invoice_number}</p>
+                        <p className="font-bold text-slate-900">{inv.invoice_number}</p>
                         <p className="text-[11px] text-slate-500">
                           {formatDate(inv.issued_at)} • Method: {inv.payment_method}
                         </p>
                       </div>
 
                       <div className="text-right">
-                        <p className="font-black text-sm text-slate-900">
+                        <p className="font-bold text-sm text-slate-900">
                           {formatCurrency(inv.total_amount)}
                         </p>
                         <span className="text-[10px] text-green-700 font-bold">Paid & Verified</span>
@@ -828,8 +801,8 @@ export const CustomerProfilePage: React.FC = () => {
 
           {/* TAB 5: DINING FEEDBACK */}
           {activeTab === 'FEEDBACK' && (
-            <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-4">
-              <h3 className="text-base font-extrabold text-slate-900 pb-3 border-b border-slate-100">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+              <h3 className="text-base font-bold text-slate-900 pb-3 border-b border-slate-100">
                 Share Dining Experience Feedback
               </h3>
 
@@ -924,8 +897,8 @@ export const CustomerProfilePage: React.FC = () => {
 
           {/* TAB 6: SUPPORT & ASSISTANCE */}
           {activeTab === 'SUPPORT' && (
-            <div className="bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-4">
-              <h3 className="text-base font-extrabold text-slate-900 pb-3 border-b border-slate-100">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+              <h3 className="text-base font-bold text-slate-900 pb-3 border-b border-slate-100">
                 Help & Table Support
               </h3>
 
@@ -1070,11 +1043,11 @@ export const CustomerProfilePage: React.FC = () => {
             </div>
 
             <div>
-              <h4 className="font-extrabold text-slate-900 text-base">
+              <h4 className="font-bold text-slate-900 text-base">
                 {selectedRewardToClaim.reward_name}
               </h4>
               <p className="text-xs text-slate-500 mt-1">
-                Complimentary gourmet perk from the executive chef.
+                Complimentary dining reward from {restaurant.name}.
               </p>
             </div>
 
@@ -1082,7 +1055,7 @@ export const CustomerProfilePage: React.FC = () => {
               <span className="text-xs font-bold text-purple-900 block uppercase tracking-wider">
                 Unique Redemption Verification Code
               </span>
-              <span className="font-mono text-2xl font-black text-purple-700 tracking-widest block">
+              <span className="font-mono text-2xl font-bold tabular-nums text-purple-700 tracking-widest block">
                 {claimedCode}
               </span>
               <Button

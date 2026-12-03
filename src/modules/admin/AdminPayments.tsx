@@ -9,7 +9,6 @@ import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import {
-  CreditCard,
   Printer,
   FileText,
   ShieldCheck,
@@ -17,8 +16,6 @@ import {
   XCircle,
   Clock,
   Volume2,
-  AlertTriangle,
-  QrCode,
 } from 'lucide-react';
 
 export const AdminPayments: React.FC = () => {
@@ -119,11 +116,11 @@ export const AdminPayments: React.FC = () => {
         {/* TAB 1: AUDITED PAYMENT & INVOICE LEDGER                        */}
         {/* ============================================================== */}
         {activeTab === 'LEDGER' && (
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
+              <table className="w-full text-xs text-left tabular-nums">
                 <thead>
-                  <tr className="border-b border-slate-100 text-slate-400 font-semibold">
+                  <tr className="border-b border-slate-200 text-slate-500 font-semibold">
                     <th className="py-2.5 px-3">Transaction Date</th>
                     <th className="py-2.5 px-3">Table Session</th>
                     <th className="py-2.5 px-3">Method</th>
@@ -134,7 +131,14 @@ export const AdminPayments: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {payments.slice(0, ledgerLimit).map((p) => {
+                  {payments.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-slate-400">
+                        No payment transactions recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    payments.slice(0, ledgerLimit).map((p) => {
                     const inv = invoiceByPaymentId.get(p.id);
                     return (
                       <tr key={p.id} className="hover:bg-slate-50/50">
@@ -173,7 +177,8 @@ export const AdminPayments: React.FC = () => {
                         </td>
                       </tr>
                     );
-                  })}
+                  })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -250,7 +255,7 @@ export const AdminPayments: React.FC = () => {
                                   ? 'bg-green-100 text-green-800'
                                   : req.status === 'REJECTED'
                                   ? 'bg-red-100 text-red-800'
-                                  : 'bg-amber-100 text-amber-800 animate-pulse'
+                                  : 'bg-amber-100 text-amber-800'
                               }`}
                             >
                               {req.status === 'APPROVED' && <CheckCircle2 className="w-3 h-3" />}

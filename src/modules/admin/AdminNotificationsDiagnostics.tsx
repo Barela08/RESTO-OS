@@ -196,8 +196,8 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
         )}
 
         {/* Top Diagnostics Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-1.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-1.5">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
               <span>Firestore Sync</span>
               {diag.firestoreConnected === 'CONNECTED' ? (
@@ -206,7 +206,7 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
                 <WifiOff className="w-4 h-4 text-amber-500" />
               )}
             </div>
-            <p className="text-lg font-black text-slate-900">{diag.firestoreConnected}</p>
+            <p className="text-lg font-bold text-slate-900">{diag.firestoreConnected}</p>
             <p className="text-[11px] text-slate-500">
               Project: <strong className="font-mono text-slate-700">{runtimeInfo.projectId || 'Not configured'}</strong>
             </p>
@@ -215,25 +215,25 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
             </p>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-1.5">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-1.5">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
               <span>Current Device Context</span>
               <Smartphone className="w-4 h-4 text-brand-purple" />
             </div>
-            <p className="text-sm font-black text-slate-900 uppercase">
-              {syncDiag.activeContext?.role || diag.role || currentProfile?.role_id || 'Unassigned'} • {diag.deviceType}
+            <p className="text-sm font-bold text-slate-900 uppercase">
+              {syncDiag.activeContext?.role || diag.role || currentProfile?.role_id || 'Unassigned'} · {diag.deviceType}
             </p>
             <p className="text-[11px] font-mono text-slate-500 truncate" title={diag.deviceId}>
-              ID: {diag.deviceId} • {syncDiag.activeListeners.length} Listeners
+              ID: {diag.deviceId} · {syncDiag.activeListeners.length} Listeners
             </p>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-1.5">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-1.5">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
               <span>Web Push (FCM)</span>
               <Bell className="w-4 h-4 text-brand-orange" />
             </div>
-            <p className="text-sm font-black text-slate-900">
+            <p className="text-sm font-bold text-slate-900">
               Permission: <span className="uppercase">{diag.notificationPermission}</span>
             </p>
             <p className="text-[11px] font-mono text-slate-500 truncate">
@@ -241,13 +241,13 @@ export const AdminNotificationsDiagnostics: React.FC = () => {
             </p>
           </div>
 
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-1.5">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-1.5">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
               <span>Event Delivery Queue</span>
               <Activity className="w-4 h-4 text-blue-600" />
             </div>
-            <p className="text-lg font-black text-slate-900">
-              {diag.pendingEventCount} Pending • {diag.failedDeliveryCount} Failed
+            <p className="text-lg font-bold text-slate-900">
+              {diag.pendingEventCount} Pending · {diag.failedDeliveryCount} Failed
             </p>
             <p className="text-[11px] text-slate-500 truncate">
               Last event: {diag.lastReceivedEventAt ? formatDateTime(diag.lastReceivedEventAt) : 'None yet'}
