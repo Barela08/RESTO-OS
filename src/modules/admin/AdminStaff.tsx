@@ -26,6 +26,7 @@ import { auth, isFirebaseConfigured } from '../../lib/firebase';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { FirebaseAuthService } from '../../services/firebase/authService';
 import { AuditLogRepository } from '../../services/firebase/auditLogRepository';
+import { notificationEventService } from '../../services/firebase/notificationEventService';
 
 export const AdminStaff: React.FC = () => {
   const { role: currentRole, currentProfile } = useAuthStore();
@@ -52,6 +53,10 @@ export const AdminStaff: React.FC = () => {
   const [newPassword, setNewPassword] = useState('');
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(() => {
+    const err = notificationEventService.getDiagnosticsSnapshot().lastSyncError;
+    return err && (err.includes('subscribeToStaff') || err.includes('subscribeToUsers') || err.includes('subscribeToAuditLogs') || err.toLowerCase().includes('permission')) ? err : null;
+  });
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const firebaseMode = isFirebaseConfigured();
@@ -64,7 +69,25 @@ export const AdminStaff: React.FC = () => {
       setAuditLogs([...dbAdapter.getSecurityAuditEvents(currentRole || undefined)]);
     };
     update();
-    return dbAdapter.subscribe(update);
+    const unsubDb = dbAdapter.subscribe(update);
+    const unsubDiag = notificationEventService.subscribeDiagnostics((snap) => {
+      const err = snap.lastSyncError;
+      if (
+        err &&
+        (err.includes('subscribeToStaff') ||
+          err.includes('subscribeToUsers') ||
+          err.includes('subscribeToAuditLogs') ||
+          err.toLowerCase().includes('permission'))
+      ) {
+        setSyncError(err);
+      } else if (!err) {
+        setSyncError(null);
+      }
+    });
+    return () => {
+      unsubDb();
+      unsubDiag();
+    };
   }, [currentRole]);
 
   const handleCreateStaff = async (e: React.FormEvent) => {
@@ -266,6 +289,32 @@ export const AdminStaff: React.FC = () => {
           </div>
         )}
 
+        {syncError && (
+          <div className="p-4 bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Firestore Directory Sync Restricted</p>
+                <p className="text-amber-800 mt-0.5">{syncError}</p>
+                <p className="text-[11px] text-amber-700 mt-1">
+                  Ensure updated <code className="font-mono bg-amber-100 px-1 rounded">firestore.rules</code> are deployed and your <code className="font-mono bg-amber-100 px-1 rounded">users/{currentProfile?.id || 'uid'}</code> profile is active in Firestore.
+                </p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={() => {
+                setSyncError(null);
+                dbAdapter.reinitializeFirestoreSync(restaurantId, true);
+              }}
+            >
+              Retry Sync
+            </Button>
+          </div>
+        )}
+
         {/* Navigation Tabs */}
         <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
           <button
@@ -309,7 +358,16 @@ export const AdminStaff: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {profiles.map((prof) => (
+                  {profiles.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-10 px-4 text-center text-slate-500">
+                        {syncError
+                          ? 'Unable to load staff accounts until Firestore permissions are synchronized.'
+                          : 'No staff profiles found for this restaurant yet. Click "Add Staff Member" to provision an account.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    profiles.map((prof) => (
                     <tr key={prof.id} className="hover:bg-slate-50/50">
                       <td className="py-3.5 px-3">
                         <div>
@@ -400,7 +458,8 @@ export const AdminStaff: React.FC = () => {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

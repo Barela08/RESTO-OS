@@ -9,6 +9,7 @@ import { Order, Payment, Invoice, PaymentSettings, PaymentVerificationRequest } 
 import { formatCurrency } from '../../utils/currency';
 import { Button } from '../../components/ui/Button';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
+import { QRMatrixPreview, QRRenderFormat } from '../../components/common/QRCard';
 import {
   CreditCard,
   Banknote,
@@ -25,6 +26,7 @@ import {
   ShieldCheck,
   XCircle,
   HelpCircle,
+  Download,
 } from 'lucide-react';
 
 export const CustomerPaymentPage: React.FC = () => {
@@ -40,7 +42,8 @@ export const CustomerPaymentPage: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copiedUpi, setCopiedUpi] = useState(false);
-  const [dynamicQrUrl, setDynamicQrUrl] = useState<string>('');
+  const [qrFormat, setQrFormat] = useState<QRRenderFormat>('svg');
+  const [upiPngDataUrl, setUpiPngDataUrl] = useState<string>('');
   const [stampWon, setStampWon] = useState(false);
 
   const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
@@ -139,20 +142,6 @@ export const CustomerPaymentPage: React.FC = () => {
     };
   }, [id]);
 
-  // Generate dynamic UPI URI and QR code
-  useEffect(() => {
-    if (!order || !paymentSettings.upi_id) return;
-
-    const amountStr = order.total_amount.toFixed(2);
-    const upiUri = `upi://pay?pa=${encodeURIComponent(paymentSettings.upi_id.trim())}&pn=${encodeURIComponent(
-      paymentSettings.merchant_name.trim()
-    )}&am=${amountStr}&cu=INR&tn=${encodeURIComponent(`Order ${order.order_number}`)}`;
-
-    QRService.generateQRCodeDataUrl(upiUri).then((url) => {
-      setDynamicQrUrl(url);
-    });
-  }, [order, paymentSettings]);
-
   if (!order) {
     return (
       <div className="text-center py-12 bg-white rounded-3xl p-8 border border-slate-100">
@@ -166,9 +155,12 @@ export const CustomerPaymentPage: React.FC = () => {
     );
   }
 
-  const upiUri = `upi://pay?pa=${encodeURIComponent(paymentSettings.upi_id.trim())}&pn=${encodeURIComponent(
-    paymentSettings.merchant_name.trim()
-  )}&am=${order.total_amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Order ${order.order_number}`)}`;
+  const trimmedUpiId = (paymentSettings.upi_id || '').trim();
+  const upiUri = trimmedUpiId
+    ? `upi://pay?pa=${encodeURIComponent(trimmedUpiId)}&pn=${encodeURIComponent(
+        (paymentSettings.merchant_name || restaurant.name || 'Merchant').trim()
+      )}&am=${order.total_amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Order ${order.order_number}`)}`
+    : '';
 
   const handleCopyUpiId = () => {
     if (navigator.clipboard) {
@@ -548,32 +540,68 @@ export const CustomerPaymentPage: React.FC = () => {
 
                 {/* QR Code Presentation */}
                 <div className="p-5 bg-gradient-to-b from-slate-50 to-orange-50/30 border border-orange-100 rounded-3xl text-center space-y-3">
-                  <span className="text-xs font-extrabold text-slate-800 block">
-                    Scan with any UPI Application
-                  </span>
+                  <div className="flex items-center justify-between max-w-xs mx-auto">
+                    <span className="text-xs font-extrabold text-slate-800">
+                      Scan with any UPI App
+                    </span>
+                    <div className="inline-flex bg-slate-200/70 p-0.5 rounded-lg text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setQrFormat('svg')}
+                        className={`px-2 py-0.5 rounded-md transition-colors ${
+                          qrFormat === 'svg' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                        }`}
+                      >
+                        SVG
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQrFormat('png')}
+                        className={`px-2 py-0.5 rounded-md transition-colors ${
+                          qrFormat === 'png' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                        }`}
+                      >
+                        PNG
+                      </button>
+                    </div>
+                  </div>
 
-                  <div className="w-48 h-48 mx-auto bg-white p-3 rounded-2xl shadow-sm border border-slate-200 flex items-center justify-center">
-                    {dynamicQrUrl ? (
-                      <img src={dynamicQrUrl} alt="UPI Payment QR" className="w-full h-full object-contain" />
-                    ) : paymentSettings.qr_image_url ? (
-                      <img src={paymentSettings.qr_image_url} alt="Merchant UPI QR" className="w-full h-full object-contain" />
-                    ) : (
-                      <QrCode className="w-24 h-24 text-slate-400 animate-pulse" />
-                    )}
+                  <div className="w-52 h-52 mx-auto bg-white p-3 rounded-2xl shadow-sm border-2 border-[#0B1220] flex items-center justify-center">
+                    <QRMatrixPreview
+                      contentUrl={upiUri}
+                      alt={`UPI Payment QR for Order ${order.order_number}`}
+                      format={qrFormat}
+                      sizeClassName="w-44 h-44"
+                      emptyTitle="Merchant UPI ID Not Configured"
+                      onAssetsChange={(st) => setUpiPngDataUrl(st.assets?.pngDataUrl || '')}
+                    />
                   </div>
 
                   <p className="text-[11px] text-slate-600 max-w-xs mx-auto">
                     Amount: <strong className="text-slate-900">{formatCurrency(order.total_amount)}</strong> • Exact bill amount encoded
                   </p>
 
-                  {/* Intent Link Button (for mobile phones with GPay/PhonePe installed) */}
-                  <a
-                    href={upiUri}
-                    className="inline-flex items-center justify-center gap-2 w-full py-2.5 px-4 bg-brand-purple hover:bg-brand-purple-hover text-white rounded-xl text-xs font-bold transition-all shadow-sm"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Pay Using UPI App on This Phone</span>
-                  </a>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    {upiUri && (
+                      <a
+                        href={upiUri}
+                        className="inline-flex items-center justify-center gap-2 flex-1 py-2.5 px-4 bg-brand-purple hover:bg-brand-purple-hover text-white rounded-xl text-xs font-bold transition-all shadow-sm"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Pay Using UPI App</span>
+                      </a>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!upiPngDataUrl}
+                      leftIcon={<Download className="w-3.5 h-3.5" />}
+                      onClick={() => QRService.downloadPng(upiPngDataUrl, `UPI-${order.order_number}.png`)}
+                    >
+                      Save QR
+                    </Button>
+                  </div>
                 </div>
 
                 {/* Instructions */}

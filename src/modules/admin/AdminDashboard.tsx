@@ -2,12 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { formatCurrency } from '../../utils/currency';
-import { formatTime } from '../../utils/date';
+import { formatTime, getTodayDateString } from '../../utils/date';
 import { TableStatusBadge, OrderStatusBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { WaiterCall } from '../../types';
-import { FirestoreSetupCard } from '../../components/common/FirestoreSetupCard';
 import { Link } from 'react-router-dom';
 import {
   TrendingUp,
@@ -27,6 +26,7 @@ import {
 
 export const AdminDashboard: React.FC = () => {
   const [tables, setTables] = useState(dbAdapter.getTables());
+  const [qrTokens, setQrTokens] = useState(dbAdapter.getQRTokens());
   const [orders, setOrders] = useState(dbAdapter.getOrders());
   const [payments, setPayments] = useState(dbAdapter.getPayments());
   const [tickets, setTickets] = useState(dbAdapter.getKitchenTickets());
@@ -39,6 +39,7 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => {
     const update = () => {
       setTables([...dbAdapter.getTables()]);
+      setQrTokens([...dbAdapter.getQRTokens()]);
       setOrders([...dbAdapter.getOrders()]);
       setPayments([...dbAdapter.getPayments()]);
       setTickets([...dbAdapter.getKitchenTickets()]);
@@ -64,6 +65,13 @@ export const AdminDashboard: React.FC = () => {
   const onlinePayments = payments.filter(p => p.payment_method !== 'CASH' && p.payment_status === 'PAID').reduce((sum, p) => sum + p.amount, 0);
 
   const pendingRepeatScans = repeatScans.filter(r => r.status === 'PENDING').length;
+  const today = getTodayDateString();
+  const activeQrTableIds = new Set(
+    qrTokens
+      .filter((q) => !q.is_revoked && (q.is_permanent || q.valid_date === today || !q.valid_date))
+      .map((q) => q.table_id)
+  );
+  const activeQrCount = tables.filter((t) => activeQrTableIds.has(t.id)).length;
 
   const analytics = dbAdapter.getWaiterCallAnalytics();
   const activeCalls = waiterCalls.filter(c => c.status !== 'COMPLETED' && c.status !== 'CANCELLED');
@@ -99,9 +107,6 @@ export const AdminDashboard: React.FC = () => {
             </Link>
           </div>
         </div>
-
-        {/* One-click Firestore Baseline Database Initializer (auto-hides once initialized) */}
-        <FirestoreSetupCard alwaysShow={false} />
 
         {/* Top 4 KPI Metrics */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -146,17 +151,21 @@ export const AdminDashboard: React.FC = () => {
 
           <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
             <div className="flex items-center justify-between text-slate-400 mb-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Daily QR Status</span>
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Table QR Status</span>
               <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
                 <QrCode className="w-4 h-4" />
               </div>
             </div>
-            <p className="text-2xl font-extrabold text-slate-900">{tables.length} <span className="text-sm font-normal text-slate-400">active</span></p>
+            <p className="text-2xl font-extrabold text-slate-900">
+              {activeQrCount} <span className="text-sm font-normal text-slate-400">/ {tables.length} active</span>
+            </p>
             <p className="text-[11px] text-slate-500 mt-1">
               {pendingRepeatScans > 0 ? (
                 <span className="text-amber-600 font-bold">{pendingRepeatScans} Repeat Scans Pending</span>
+              ) : tables.length > 0 && activeQrCount === 0 ? (
+                <span className="text-amber-600 font-bold">No active QR tokens synced</span>
               ) : (
-                <span className="text-slate-400">Tokens valid till 11:59 PM</span>
+                <span className="text-slate-400">Permanent &amp; daily QRs active</span>
               )}
             </p>
           </div>
@@ -234,9 +243,11 @@ export const AdminDashboard: React.FC = () => {
                 {orders.slice(0, 5).map((order) => (
                   <tr key={order.id} className="hover:bg-slate-50/50">
                     <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{order.order_number}</td>
-                    <td className="py-2.5 px-3 font-semibold text-slate-800">Table {order.table?.table_number}</td>
+                    <td className="py-2.5 px-3 font-semibold text-slate-800">
+                      Table {order.table?.table_number || (order as any).table_number || '—'}
+                    </td>
                     <td className="py-2.5 px-3 text-slate-600">{order.customer_name || 'Guest'}</td>
-                    <td className="py-2.5 px-3 text-slate-600">{order.items.length} items</td>
+                    <td className="py-2.5 px-3 text-slate-600">{(order.items || []).length} items</td>
                     <td className="py-2.5 px-3 font-extrabold text-slate-900">{formatCurrency(order.total_amount)}</td>
                     <td className="py-2.5 px-3"><OrderStatusBadge status={order.status} /></td>
                   </tr>

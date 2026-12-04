@@ -248,14 +248,14 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
           return {
             valid: true,
-            isRepeatScan: false,
+            isRepeatScan: Boolean(fbRes.isRepeatScan),
             message: fbRes.message || 'Table session verified successfully.',
           };
         }
 
         return {
           valid: false,
-          errorCode: 'INVALID_TOKEN',
+          errorCode: fbRes.errorCode || 'INVALID_TOKEN',
           message: fbRes.message || 'Invalid or expired QR token.',
         };
       }

@@ -9,6 +9,7 @@ import {
   getAuth,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  sendEmailVerification,
   signOut,
   onAuthStateChanged,
   User as FirebaseUser,
@@ -133,7 +134,18 @@ export class FirebaseAuthService {
       };
     }
 
+    const tokenResult = await fbUser.getIdTokenResult().catch(() => null);
+    const tokenRole =
+      typeof tokenResult?.claims?.role === 'string'
+        ? (tokenResult.claims.role as StaffRoleType)
+        : undefined;
+    const tokenRestaurantId =
+      typeof tokenResult?.claims?.restaurantId === 'string'
+        ? tokenResult.claims.restaurantId.trim()
+        : '';
+
     const rawUser = userDocSnap.data() as FirestoreUser & { name?: string };
+    const effectiveRole = (rawUser.role || tokenRole || 'customer') as FirestoreUser['role'];
     const isDeactivated =
       rawUser.isActive === false ||
       rawUser.status === 'inactive' ||
@@ -142,9 +154,11 @@ export class FirebaseAuthService {
     const defaultRestId =
       ((import.meta.env.VITE_DEFAULT_RESTAURANT_ID as string) || '').trim() || 'rest-001-main';
     const isPrivilegedAdminRole =
-      rawUser.role === 'master_admin' || rawUser.role === 'owner' || rawUser.role === 'admin';
+      effectiveRole === 'master_admin' || effectiveRole === 'owner' || effectiveRole === 'admin';
     const resolvedRestaurantId =
-      (rawUser.restaurantId || '').trim() || (isPrivilegedAdminRole ? defaultRestId : '');
+      (rawUser.restaurantId || '').trim() ||
+      tokenRestaurantId ||
+      (isPrivilegedAdminRole ? defaultRestId : '');
     const resolvedName =
       rawUser.fullName || rawUser.displayName || rawUser.name || fbUser.displayName || 'Staff Member';
 
@@ -157,13 +171,13 @@ export class FirebaseAuthService {
       username: rawUser.username || (fbUser.email ? fbUser.email.split('@')[0] : fbUser.uid),
       fullName: resolvedName,
       displayName: rawUser.displayName || resolvedName,
-      role: rawUser.role,
+      role: effectiveRole,
       isActive: !isDeactivated,
       status: isDeactivated ? 'deactivated' : 'active',
       permissions:
         Array.isArray(rawUser.permissions) && rawUser.permissions.length > 0
           ? rawUser.permissions
-          : getDefaultPermissionsForRole(rawUser.role),
+          : getDefaultPermissionsForRole(effectiveRole),
     };
 
     if (!profile.restaurantId && profile.role !== 'master_admin') {
@@ -180,24 +194,30 @@ export class FirebaseAuthService {
       };
     }
 
-    // Self-heal missing required metadata on manually created admin/owner docs (never touches role/isActive)
-    if (
-      isPrivilegedAdminRole &&
-      (!rawUser.restaurantId || !rawUser.userId || !rawUser.fullName)
-    ) {
+    // Self-heal missing required metadata on manually created admin/owner docs without altering privilege fields
+    const needsMetadataHeal =
+      !rawUser.restaurantId ||
+      !rawUser.userId ||
+      !rawUser.fullName ||
+      !rawUser.email ||
+      (rawUser.isActive === undefined && effectiveRole === 'master_admin');
+
+    if (isPrivilegedAdminRole && !isDeactivated && profile.email && needsMetadataHeal) {
       try {
-        await setDoc(
-          userDocRef,
-          {
-            userId: userDocSnap.id,
-            uid: userDocSnap.id,
-            restaurantId: profile.restaurantId,
-            fullName: profile.fullName,
-            displayName: profile.displayName,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
+        const healPayload: Record<string, any> = {
+          userId: userDocSnap.id,
+          uid: userDocSnap.id,
+          restaurantId: profile.restaurantId,
+          email: profile.email,
+          fullName: profile.fullName,
+          displayName: profile.displayName,
+          updatedAt: serverTimestamp(),
+        };
+        if (rawUser.isActive === undefined && effectiveRole === 'master_admin') {
+          healPayload.isActive = true;
+          healPayload.status = 'active';
+        }
+        await setDoc(userDocRef, healPayload, { merge: true });
       } catch (healErr) {
         console.warn('[Firebase Auth] Non-fatal profile normalization warning:', healErr);
       }
@@ -394,7 +414,7 @@ export class FirebaseAuthService {
     username: string;
     email: string;
     password: string;
-    role: StaffRoleType | 'customer';
+    role: StaffRoleType;
     phone?: string;
     designation?: string;
     employeeCode?: string;
@@ -419,8 +439,7 @@ export class FirebaseAuthService {
       const employeeCode =
         params.employeeCode ||
         `EMP-${params.role.toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
-      const staffId =
-        params.role === 'customer' ? uid : `st-${params.role.slice(0, 3)}-${uid.slice(0, 8)}`;
+      const staffId = `st-${params.role.slice(0, 3)}-${uid.slice(0, 8)}`;
 
       const batch = writeBatch(db);
       batch.set(doc(db, 'users', uid), {
@@ -433,7 +452,7 @@ export class FirebaseAuthService {
         displayName: params.fullName.trim(),
         phone: params.phone?.trim() || '',
         role: params.role,
-        ...(params.role !== 'customer' ? { employeeId: employeeCode } : {}),
+        employeeId: employeeCode,
         isActive: true,
         status: 'active',
         permissions: getDefaultPermissionsForRole(params.role),
@@ -441,19 +460,7 @@ export class FirebaseAuthService {
         updatedAt: serverTimestamp(),
       });
 
-      if (params.role === 'customer') {
-        batch.set(doc(db, 'customers', uid), {
-          customerId: uid,
-          restaurantId: params.restaurantId,
-          phone: params.phone?.trim() || '+91 98000 00009',
-          fullName: params.fullName.trim(),
-          email: cleanEmail,
-          totalVisits: 0,
-          totalSpend: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else if (params.role !== 'master_admin') {
+      if (params.role !== 'master_admin') {
         batch.set(doc(db, 'staff', staffId), {
           staffId,
           restaurantId: params.restaurantId,
@@ -558,6 +565,104 @@ export class FirebaseAuthService {
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${params.userId}`);
       throw err;
+    }
+  }
+
+  /**
+   * Send Firebase email verification link to the currently signed-in user
+   */
+  public static async sendVerificationEmailToCurrentUser(): Promise<{
+    success: boolean;
+    alreadyVerified?: boolean;
+    message: string;
+  }> {
+    if (!auth || !auth.currentUser) {
+      return {
+        success: false,
+        message: 'No active Firebase session found. Sign in first to verify your email.',
+      };
+    }
+
+    try {
+      await auth.currentUser.reload().catch(() => {});
+      if (auth.currentUser.emailVerified) {
+        return {
+          success: true,
+          alreadyVerified: true,
+          message: 'Your email address is already verified. Click Refresh Permissions to sync.',
+        };
+      }
+
+      await sendEmailVerification(auth.currentUser);
+      return {
+        success: true,
+        alreadyVerified: false,
+        message: `Verification link sent to ${auth.currentUser.email || 'your email'}. Open the link, then click Refresh Permissions.`,
+      };
+    } catch (err: any) {
+      if (err?.code === 'auth/too-many-requests') {
+        return {
+          success: false,
+          message: 'Verification email was already requested recently. Check your inbox/spam folder or wait a minute before retrying.',
+        };
+      }
+      return {
+        success: false,
+        message: err?.message || 'Failed to send verification email.',
+      };
+    }
+  }
+
+  /**
+   * Reload Firebase Auth user, force-refresh ID token claims, and re-resolve Firestore profile
+   */
+  public static async refreshCurrentUserTokenAndProfile(): Promise<{
+    success: boolean;
+    emailVerified: boolean;
+    token?: string;
+    profile?: FirestoreUser;
+    staffId?: string;
+    message: string;
+  }> {
+    if (!auth || !auth.currentUser) {
+      return {
+        success: false,
+        emailVerified: false,
+        message: 'No active Firebase session found.',
+      };
+    }
+
+    try {
+      await auth.currentUser.reload();
+      const token = await auth.currentUser.getIdToken(true);
+      const emailVerified = Boolean(auth.currentUser.emailVerified);
+      const resolution = await this.resolveFirebaseUserProfile(auth.currentUser);
+
+      if (!resolution.success || !resolution.data) {
+        return {
+          success: false,
+          emailVerified,
+          token,
+          message: resolution.error || 'Could not resolve Firestore user profile after refresh.',
+        };
+      }
+
+      return {
+        success: true,
+        emailVerified,
+        token,
+        profile: resolution.data.profile,
+        staffId: resolution.data.staffId,
+        message: emailVerified
+          ? 'Email verified and Firestore session permissions refreshed.'
+          : 'Session token refreshed, but email is still unverified in Firebase Auth.',
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        emailVerified: Boolean(auth.currentUser?.emailVerified),
+        message: err?.message || 'Failed to refresh Firebase session.',
+      };
     }
   }
 

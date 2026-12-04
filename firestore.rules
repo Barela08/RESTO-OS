@@ -127,13 +127,13 @@ service cloud.firestore {
 
     function isActiveUser() {
       return hasUserDoc() &&
-             getUserData().isActive == true &&
-             (!('status' in getUserData()) || !(getUserData().status in ['inactive', 'deactivated']));
+             (!('isActive' in getUserData()) || getUserData().isActive == true) &&
+             (!('status' in getUserData()) || getUserData().status == 'active');
     }
 
     function isMasterAdmin() {
       return isAuthenticated() && (
-        (isActiveUser() && getUserData().role == 'master_admin') ||
+        (isActiveUser() && ('role' in getUserData()) && getUserData().role == 'master_admin') ||
         ('role' in request.auth.token && request.auth.token.role == 'master_admin' && (!hasUserDoc() || isActiveUser())) ||
         (request.auth.token.email_verified == true &&
          request.auth.token.email in ['nbgamer126@gmail.com', 'hackifypro@gmail.com'] &&
@@ -173,23 +173,23 @@ service cloud.firestore {
 
     // Multi-tenant Restaurant Scoped Isolation Helpers
     function isStaffOf(restaurantId) {
-      return isStaff() && (isMasterAdmin() || (isActiveUser() && getUserData().restaurantId == restaurantId));
+      return isStaff() && (isMasterAdmin() || (isActiveUser() && ('restaurantId' in getUserData()) && getUserData().restaurantId == restaurantId));
     }
 
     function isOwnerOrAdminOf(restaurantId) {
-      return isOwnerOrAdmin() && (isMasterAdmin() || (isActiveUser() && getUserData().restaurantId == restaurantId));
+      return isOwnerOrAdmin() && (isMasterAdmin() || (isActiveUser() && ('restaurantId' in getUserData()) && getUserData().restaurantId == restaurantId));
     }
 
     function isCounterOf(restaurantId) {
-      return isCounter() && (isMasterAdmin() || (isActiveUser() && getUserData().restaurantId == restaurantId));
+      return isCounter() && (isMasterAdmin() || (isActiveUser() && ('restaurantId' in getUserData()) && getUserData().restaurantId == restaurantId));
     }
 
     function isWaiterOf(restaurantId) {
-      return isWaiter() && (isMasterAdmin() || (isActiveUser() && getUserData().restaurantId == restaurantId));
+      return isWaiter() && (isMasterAdmin() || (isActiveUser() && ('restaurantId' in getUserData()) && getUserData().restaurantId == restaurantId));
     }
 
     function isKitchenOf(restaurantId) {
-      return isKitchen() && (isMasterAdmin() || (isActiveUser() && getUserData().restaurantId == restaurantId));
+      return isKitchen() && (isMasterAdmin() || (isActiveUser() && ('restaurantId' in getUserData()) && getUserData().restaurantId == restaurantId));
     }
 
     // General Field & Type Validators
@@ -625,7 +625,7 @@ service cloud.firestore {
       allow read: if true;
       allow create: if isAuthenticated() &&
                        isValidRestaurant(request.resource.data) &&
-                       (isMasterAdmin() || isOwnerOrAdminOf(restaurantId));
+                       (isMasterAdmin() || (hasRole('owner') && (getUserData().restaurantId == restaurantId || getUserData().restaurantId == '')));
       allow update: if isAuthenticated() &&
                        isValidRestaurant(request.resource.data) &&
                        areImmutableFieldsUnchanged(['restaurantId', 'createdAt']) &&
@@ -1093,7 +1093,7 @@ service cloud.firestore {
     match /auditLogs/{logId} {
       // Strictly restricted to active owner (own restaurant) or master_admin
       allow read: if isMasterAdmin() ||
-                     (hasRole('owner') && (getUserData().restaurantId == resource.data.restaurantId || getUserData().restaurantId == ''));
+                     (hasRole('owner') && ('restaurantId' in getUserData()) && (getUserData().restaurantId == resource.data.restaurantId || getUserData().restaurantId == ''));
 
       // Append-only creation restricted to authenticated actors
       allow create: if isAuthenticated() && isValidAuditLog(request.resource.data);
