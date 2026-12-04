@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
+import { QRService } from '../../services/qrService';
 import { Customer, LoyaltyAccount, LoyaltyReward, Order, RewardRedemption } from '../../types';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
-import { QRMatrixPreview } from '../../components/common/QRCard';
 import { formatDate, formatDateTime } from '../../utils/date';
 import { formatCurrency } from '../../utils/currency';
 import { useSessionStore } from '../../store/sessionStore';
@@ -49,6 +49,7 @@ export const CustomerLoyaltyPage: React.FC = () => {
 
   // Claim Modal State
   const [claimedReward, setClaimedReward] = useState<{ reward: LoyaltyReward; redemption: RewardRedemption } | null>(null);
+  const [claimQrUrl, setClaimQrUrl] = useState<string>('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [loyaltyFeedback, setLoyaltyFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -211,6 +212,12 @@ export const CustomerLoyaltyPage: React.FC = () => {
       });
 
       setClaimedReward(res);
+
+      // Generate visual QR code for redemption
+      const qrData = await QRService.generateQRCodeDataUrl(
+        res.reward.redemption_code || res.reward.voucher_code
+      );
+      setClaimQrUrl(qrData);
     } catch (err: unknown) {
       setLoyaltyFeedback({
         type: 'error',
@@ -748,14 +755,9 @@ export const CustomerLoyaltyPage: React.FC = () => {
             </div>
 
             {/* QR Code Presentation for Waiter Scanning */}
-            {(claimedReward.reward.redemption_code || claimedReward.reward.voucher_code) && (
-              <div className="w-44 h-44 mx-auto bg-white p-2.5 rounded-xl border-2 border-[#0B1220] shadow-sm flex items-center justify-center">
-                <QRMatrixPreview
-                  contentUrl={claimedReward.reward.redemption_code || claimedReward.reward.voucher_code || ''}
-                  alt="Reward Redemption QR"
-                  format="svg"
-                  sizeClassName="w-36 h-36"
-                />
+            {claimQrUrl && (
+              <div className="w-40 h-40 mx-auto bg-white p-2 rounded-xl border border-slate-200 shadow-sm flex items-center justify-center">
+                <img src={claimQrUrl} alt="Reward Redemption QR" className="w-full h-full object-contain" />
               </div>
             )}
 

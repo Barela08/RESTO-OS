@@ -10,12 +10,8 @@ export const AdminInventory: React.FC = () => {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
 
   useEffect(() => {
-    const update = () => {
-      setItems([...dbAdapter.getInventoryItems()]);
-      setSuppliers([...dbAdapter.getSuppliers()]);
-    };
-    update();
-    return dbAdapter.subscribe(update);
+    setItems([...dbAdapter.getInventoryItems()]);
+    setSuppliers([...dbAdapter.getSuppliers()]);
   }, []);
 
   return (

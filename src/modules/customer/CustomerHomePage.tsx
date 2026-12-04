@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useSessionStore } from '../../store/sessionStore';
 import { useCartStore } from '../../store/cartStore';
@@ -30,21 +30,10 @@ export const CustomerHomePage: React.FC = () => {
   const { addItem } = useCartStore();
   const { customer, isLoggedIn } = useCustomerAuthStore();
 
-  const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
-  const [categories, setCategories] = useState(() => dbAdapter.getCategories());
-  const [allMenuItems, setAllMenuItems] = useState(() => dbAdapter.getMenuItems());
-  const [orders, setOrders] = useState(() => dbAdapter.getOrders());
-
-  useEffect(() => {
-    const sync = () => {
-      setRestaurant({ ...dbAdapter.getRestaurant() });
-      setCategories([...dbAdapter.getCategories()]);
-      setAllMenuItems([...dbAdapter.getMenuItems()]);
-      setOrders([...dbAdapter.getOrders()]);
-    };
-    sync();
-    return dbAdapter.subscribe(sync);
-  }, []);
+  const restaurant = dbAdapter.getRestaurant();
+  const categories = dbAdapter.getCategories();
+  const allMenuItems = dbAdapter.getMenuItems();
+  const orders = dbAdapter.getOrders();
 
   // Find active order for this table/session if any
   const activeOrder = useMemo(

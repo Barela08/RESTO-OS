@@ -1,21 +1,30 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { RestaurantTable, TableQRToken, RepeatScanRequest } from '../../types';
 import { AdminLayout } from '../../components/layout/AdminLayout';
-import { QRCard, EntryQRCard } from '../../components/common/QRCard';
+import { QRCard, DestinationQRCard } from '../../components/common/QRCard';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
-import { QRService } from '../../services/qrService';
-import { formatTime, getTodayDateString } from '../../utils/date';
+import {
+  QRService,
+  buildRestaurantQRUrl,
+  buildMenuQRUrl,
+} from '../../services/qrService';
+import { formatTime } from '../../utils/date';
 import {
   Printer,
   RefreshCw,
   AlertTriangle,
   Clock,
   CheckCircle2,
-  QrCode,
+  Store,
+  UtensilsCrossed,
 } from 'lucide-react';
-import { notificationEventService } from '../../services/firebase/notificationEventService';
+
+interface BannerFeedback {
+  type: 'success' | 'warning' | 'error';
+  message: string;
+}
 
 export const AdminDailyQR: React.FC = () => {
   const [tables, setTables] = useState<RestaurantTable[]>([]);
@@ -24,15 +33,14 @@ export const AdminDailyQR: React.FC = () => {
   const [revokingToken, setRevokingToken] = useState<TableQRToken | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
-  const [busyTableId, setBusyTableId] = useState<string | null>(null);
+  const [regeneratingTableIds, setRegeneratingTableIds] = useState<Record<string, boolean>>({});
   const [qrMode, setQrMode] = useState<'permanent' | 'daily'>('permanent');
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [lastFailedTableId, setLastFailedTableId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<BannerFeedback | null>(null);
   const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
+  const [isHydrated, setIsHydrated] = useState(() => dbAdapter.isQRTokensHydratedFromFirestore());
 
+  const autoEnsuredSignatureRef = useRef<string>('');
   const timeRemaining = QRService.getTimeUntilMidnight();
-  const today = getTodayDateString();
 
   useEffect(() => {
     const update = () => {
@@ -40,101 +48,173 @@ export const AdminDailyQR: React.FC = () => {
       setQrTokens([...dbAdapter.getQRTokens()]);
       setRepeatScans([...dbAdapter.getRepeatScanRequests()]);
       setRestaurant({ ...dbAdapter.getRestaurant() });
+      setIsHydrated(dbAdapter.isQRTokensHydratedFromFirestore());
     };
     update();
-    const unsubDb = dbAdapter.subscribe(update);
-    const unsubDiag = notificationEventService.subscribeDiagnostics((snap) => {
-      const err = snap.lastSyncError;
-      if (err && (err.includes('QR') || err.includes('Tables') || err.toLowerCase().includes('permission'))) {
-        setErrorMessage((prev) => prev || err);
-      }
-    });
+    const unsub = dbAdapter.subscribe(update);
+
+    // Fallback hydration release if Firestore snapshot hasn't arrived within 1200ms
+    const timer = window.setTimeout(() => {
+      setIsHydrated(true);
+    }, 1200);
+
     return () => {
-      unsubDb();
-      unsubDiag();
+      unsub();
+      window.clearTimeout(timer);
     };
   }, []);
+
+  const activeTables = useMemo(
+    () => tables.filter((t) => t.is_active !== false),
+    [tables]
+  );
+
+  // Auto-provision missing permanent & daily tokens once after initial hydration
+  // so table QR cards display immediately instead of getting stuck waiting.
+  useEffect(() => {
+    if (!isHydrated || activeTables.length === 0) return;
+
+    const signature = `${restaurant.id}:${activeTables.map((t) => t.id).sort().join(',')}`;
+    if (autoEnsuredSignatureRef.current === signature) return;
+
+    const hasMissing = activeTables.some(
+      (tbl) => !dbAdapter.getPermanentQRForTable(tbl.id) || !dbAdapter.getDailyQRForTable(tbl.id)
+    );
+    autoEnsuredSignatureRef.current = signature;
+
+    if (!hasMissing) return;
+
+    let cancelled = false;
+    setIsGenerating(true);
+    dbAdapter
+      .ensureQRTokensAsync('both')
+      .then((res) => {
+        if (cancelled) return;
+        if (res.warning) {
+          setFeedback({ type: 'warning', message: res.warning });
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setFeedback({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Failed to provision table QR tokens.',
+        });
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsGenerating(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isHydrated, activeTables, restaurant.id]);
+
+  const restaurantQrUrl = useMemo(
+    () => buildRestaurantQRUrl({ restaurantId: restaurant.id }),
+    [restaurant.id]
+  );
+
+  const menuQrUrl = useMemo(
+    () => buildMenuQRUrl({ restaurantId: restaurant.id }),
+    [restaurant.id]
+  );
 
   const handleBulkPrint = () => {
     window.print();
   };
 
-  const handleBatchGenerate = async () => {
+  const handleSyncAndGenerateQRs = useCallback(async () => {
     if (isGenerating) return;
     setIsGenerating(true);
-    setStatusMessage(null);
-    setErrorMessage(null);
-    setLastFailedTableId(null);
+    setFeedback(null);
     try {
-      if (qrMode === 'permanent') {
-        const res = await dbAdapter.ensurePermanentQRsAsync(false);
-        if (res.generated > 0) {
-          setStatusMessage(
-            `Generated and synced permanent QR tokens for ${res.generated} table(s).`
-          );
-        } else {
-          setStatusMessage('All active tables already have active permanent QR tokens synced.');
-        }
+      const modeToSync = qrMode === 'permanent' ? 'permanent' : 'daily';
+      const result = await dbAdapter.ensureQRTokensAsync(modeToSync);
+      if (result.warning) {
+        setFeedback({ type: 'warning', message: result.warning });
+      } else if (result.created > 0) {
+        setFeedback({
+          type: 'success',
+          message: `Generated and verified ${result.created} ${
+            modeToSync === 'permanent' ? 'permanent' : 'daily'
+          } table QR token${result.created === 1 ? '' : 's'}${
+            result.syncedToFirestore ? ' (synced to Firestore)' : ''
+          }.`,
+        });
       } else {
-        const res = await dbAdapter.ensureTodayQRsAsync(true);
-        setStatusMessage(
-          `Generated and synced ${res.generated} fresh daily QR token(s) expiring at 11:59:59 PM.`
-        );
+        setFeedback({
+          type: 'success',
+          message: `All ${activeTables.length} active tables already have valid ${
+            modeToSync === 'permanent' ? 'Permanent' : 'Daily'
+          } QR codes ready to scan.`,
+        });
       }
-    } catch (err: any) {
-      setErrorMessage(
-        err?.message ||
-          'Failed to generate QR tokens in Firebase. Verify your Admin/Owner sign-in and Firestore permissions.'
-      );
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to generate QR tokens. Please retry.',
+      });
     } finally {
       setIsGenerating(false);
     }
-  };
+  }, [isGenerating, qrMode, activeTables.length]);
 
-  const handleRegenerateTableQR = async (tableId: string) => {
-    if (busyTableId === tableId) return;
-    setBusyTableId(tableId);
-    setStatusMessage(null);
-    setErrorMessage(null);
-    setLastFailedTableId(null);
-    try {
-      await dbAdapter.regenerateQRForTableAsync(tableId, qrMode);
-      const tbl = tables.find((t) => t.id === tableId);
-      setStatusMessage(
-        `New ${qrMode} QR token generated for Table ${tbl?.table_number || tableId}. Previous token revoked.`
-      );
-    } catch (err: any) {
-      setLastFailedTableId(tableId);
-      setErrorMessage(
-        err?.message ||
-          'Unable to regenerate QR token for this table. Please verify permissions and retry.'
-      );
-    } finally {
-      setBusyTableId(null);
-    }
-  };
+  const handleRegenerateSingleTable = useCallback(
+    async (tableId: string, mode: 'permanent' | 'daily') => {
+      if (regeneratingTableIds[tableId]) return;
+      setRegeneratingTableIds((prev) => ({ ...prev, [tableId]: true }));
+      setFeedback(null);
+      try {
+        const res = await dbAdapter.regenerateTableQRAsync(tableId, mode);
+        const tbl = tables.find((t) => t.id === tableId);
+        if (res.warning) {
+          setFeedback({ type: 'warning', message: res.warning });
+        } else {
+          setFeedback({
+            type: 'success',
+            message: `Fresh ${mode === 'permanent' ? 'Permanent' : 'Daily'} QR code generated for Table ${
+              tbl?.table_number || tableId
+            }${res.syncedToFirestore ? ' and saved to Firestore' : ''}.`,
+          });
+        }
+      } catch (err: unknown) {
+        setFeedback({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to regenerate QR token for this table.',
+        });
+      } finally {
+        setRegeneratingTableIds((prev) => ({ ...prev, [tableId]: false }));
+      }
+    },
+    [regeneratingTableIds, tables]
+  );
 
-  const handleConfirmRevoke = async () => {
+  const handleConfirmRevoke = () => {
     if (!revokingToken || !revokeReason.trim()) return;
-    setErrorMessage(null);
-    setStatusMessage(null);
-    try {
-      await dbAdapter.revokeQRTokenAsync(revokingToken.id, revokeReason.trim());
-      setRevokingToken(null);
-      setRevokeReason('');
-      setStatusMessage('QR token revoked across all devices. Generate a replacement QR when ready.');
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'Failed to revoke QR token.');
-    }
+    dbAdapter.revokeQRToken(revokingToken.id, revokeReason.trim());
+    setRevokingToken(null);
+    setRevokeReason('');
+    setFeedback({
+      type: 'success',
+      message: 'QR token revoked across all terminals. Click "Generate QR" on the table card to issue a replacement.',
+    });
   };
 
-  const activeTokens = qrTokens.filter((t) => !t.is_revoked);
-  const permanentActiveCount = activeTokens.filter((t) => t.is_permanent).length;
-  const dailyActiveCount = activeTokens.filter(
-    (t) => !t.is_permanent && (t.valid_date === today || !t.valid_date)
+  const activeTokens = qrTokens.filter(
+    (t) => !t.is_revoked && (!t.restaurant_id || t.restaurant_id === restaurant.id)
+  );
+  const permanentActiveCount = activeTables.filter((tbl) =>
+    Boolean(dbAdapter.getPermanentQRForTable(tbl.id))
   ).length;
-  const restaurantQrUrl = QRService.buildRestaurantQrUrl({ restaurantId: restaurant.id });
-  const menuQrUrl = QRService.buildMenuQrUrl({ restaurantId: restaurant.id });
+  const dailyActiveCount = activeTables.filter((tbl) =>
+    Boolean(dbAdapter.getDailyQRForTable(tbl.id))
+  ).length;
 
   return (
     <AdminLayout>
@@ -142,12 +222,14 @@ export const AdminDailyQR: React.FC = () => {
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
           <div>
-            <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Table QR Management</h1>
+            <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+              QR Code Management & Standees
+            </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Permanent table standees and rotating daily SHA-256 QR tokens synced across devices
+              Restaurant, digital menu, permanent acrylic table standees, and daily dynamic SHA-256 QR codes
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               leftIcon={<Printer className="w-4 h-4" />}
@@ -159,115 +241,129 @@ export const AdminDailyQR: React.FC = () => {
               variant="primary"
               isLoading={isGenerating}
               disabled={isGenerating}
-              leftIcon={qrMode === 'permanent' ? <QrCode className="w-4 h-4" /> : <RefreshCw className="w-4 h-4" />}
-              onClick={handleBatchGenerate}
+              leftIcon={<RefreshCw className="w-4 h-4" />}
+              onClick={handleSyncAndGenerateQRs}
             >
-              {qrMode === 'permanent' ? 'Sync Missing Permanent QRs' : 'Generate / Rotate Daily QRs'}
+              {qrMode === 'permanent' ? 'Sync Permanent QRs' : 'Sync Daily QRs'}
             </Button>
           </div>
         </div>
 
-        {errorMessage && (
-          <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+        {/* Honest Status Feedback Banner */}
+        {feedback && (
+          <div
+            role="status"
+            className={`p-3.5 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-3 no-print ${
+              feedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : feedback.type === 'warning'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-red-50 border-red-200 text-red-800'
+            }`}
+          >
             <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-              <span>{errorMessage}</span>
+              {feedback.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertTriangle
+                  className={`w-4 h-4 shrink-0 ${
+                    feedback.type === 'warning' ? 'text-amber-600' : 'text-red-600'
+                  }`}
+                />
+              )}
+              <span>{feedback.message}</span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <Button
-                size="sm"
-                variant="danger"
-                isLoading={isGenerating || Boolean(busyTableId)}
-                onClick={() =>
-                  lastFailedTableId ? handleRegenerateTableQR(lastFailedTableId) : handleBatchGenerate()
-                }
-              >
-                Retry Generation
-              </Button>
-              <button onClick={() => setErrorMessage(null)} className="underline font-bold px-1">
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
-
-        {statusMessage && (
-          <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-center justify-between gap-3 no-print">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{statusMessage}</span>
-            </div>
-            <button onClick={() => setStatusMessage(null)} className="underline font-bold shrink-0">
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="underline font-bold shrink-0"
+            >
               Dismiss
             </button>
           </div>
         )}
 
-        {/* QR Status Banner */}
-        <div className="bg-slate-900 text-white p-5 rounded-2xl border border-slate-800 shadow-md flex flex-col sm:flex-row items-center justify-between gap-4 no-print">
+        {/* Daily Schedule & Coverage Banner */}
+        <div className="bg-gradient-to-r from-slate-900 to-[#111827] text-white p-5 rounded-2xl border border-slate-800 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-brand-purple/20 border border-brand-purple/40 text-brand-purple flex items-center justify-center font-bold">
+            <div className="w-12 h-12 rounded-xl bg-brand-purple/20 border border-brand-purple/40 text-brand-purple flex items-center justify-center font-bold shrink-0">
               <Clock className="w-6 h-6" />
             </div>
             <div>
               <span className="px-2 py-0.5 bg-green-900/60 text-green-300 text-[10px] font-bold uppercase rounded-full">
-                Cryptographic Verification Active
+                Scheduler Active • Idempotent
               </span>
               <h3 className="font-extrabold text-base text-white mt-0.5">
                 Daily Expiry Countdown:{' '}
-                <span className="text-amber-400 font-mono tabular-nums">{timeRemaining}</span>
+                <span className="text-amber-400 font-mono">{timeRemaining}</span>
               </h3>
               <p className="text-xs text-slate-400">
-                Permanent QRs remain valid across days unless revoked; daily QRs reset at midnight.
+                Daily tokens rotate automatically at 00:00:01 local time. Permanent QRs stay active until revoked.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
+          <div className="grid grid-cols-3 gap-2.5 text-xs font-mono">
             <div className="px-3 py-2 bg-slate-800/80 rounded-xl border border-slate-700">
-              <span className="text-slate-400 block text-[10px]">Tables:</span>
-              <strong className="text-white text-sm">{tables.length} Active</strong>
+              <span className="text-slate-400 block text-[10px]">Active Tables</span>
+              <strong className="text-white text-sm">{activeTables.length} Active</strong>
             </div>
             <div className="px-3 py-2 bg-slate-800/80 rounded-xl border border-slate-700">
-              <span className="text-slate-400 block text-[10px]">
-                {qrMode === 'permanent' ? 'Permanent QRs:' : 'Daily QRs Today:'}
-              </span>
+              <span className="text-slate-400 block text-[10px]">Permanent QRs</span>
+              <strong className="text-emerald-400 text-sm">
+                {permanentActiveCount}/{activeTables.length} Ready
+              </strong>
+            </div>
+            <div className="px-3 py-2 bg-slate-800/80 rounded-xl border border-slate-700">
+              <span className="text-slate-400 block text-[10px]">Daily QRs</span>
               <strong className="text-brand-purple text-sm">
-                {qrMode === 'permanent' ? permanentActiveCount : dailyActiveCount} Issued
+                {dailyActiveCount}/{activeTables.length} Ready
               </strong>
             </div>
           </div>
         </div>
 
-        {/* Restaurant & Customer Menu Entry QRs */}
-        <div className="space-y-3">
-          <div className="no-print">
-            <h3 className="font-extrabold text-slate-900 text-sm">
-              Restaurant Entrance & Digital Menu QRs
-            </h3>
-            <p className="text-xs text-slate-500">
-              Place at host stands or flyers so guests can inspect the restaurant page or browse the full menu immediately.
-            </p>
+        {/* Restaurant QR & Customer Digital Menu QR */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between no-print">
+            <div>
+              <h2 className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                <Store className="w-4 h-4 text-brand-purple" />
+                <span>Restaurant & Customer Digital Menu QR Codes</span>
+              </h2>
+              <p className="text-xs text-slate-500">
+                Direct storefront check-in and public menu QR codes linked to{' '}
+                <strong className="text-slate-700">{restaurant.name}</strong> ({restaurant.id})
+              </p>
+            </div>
           </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <EntryQRCard
-              badgeText="Restaurant QR"
-              title="Restaurant Entrance QR"
-              subtitle="Opens your restaurant storefront with specials, reviews, and quick ordering"
-              targetUrl={restaurantQrUrl}
+
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <DestinationQRCard
+              testId="qr-card-restaurant"
+              badgeLabel="RESTAURANT QR"
+              title={`${restaurant.name} — Storefront QR`}
+              subtitle="Opens the restaurant welcome & dining experience page for guests."
               restaurantName={restaurant.name}
-              downloadFilename={`QR-${restaurant.id}-RESTAURANT.png`}
+              targetUrl={restaurantQrUrl.ok ? restaurantQrUrl.url : ''}
+              urlError={restaurantQrUrl.ok ? undefined : restaurantQrUrl.error}
+              fileNamePrefix={`QR-Restaurant-${restaurant.id}`}
+              footerNote="Ideal for front desk signage, entrance posters, and takeaway packaging."
             />
-            <EntryQRCard
-              badgeText="Customer Menu QR"
-              title="Digital Menu QR"
-              subtitle="Opens the live digital menu directly for walk-in and takeaway guests"
-              targetUrl={menuQrUrl}
+
+            <DestinationQRCard
+              testId="qr-card-menu"
+              badgeLabel="CUSTOMER MENU QR"
+              title={`${restaurant.name} — Digital Menu QR`}
+              subtitle="Opens the live interactive customer menu directly for instant browsing."
               restaurantName={restaurant.name}
-              downloadFilename={`QR-${restaurant.id}-MENU.png`}
+              targetUrl={menuQrUrl.ok ? menuQrUrl.url : ''}
+              urlError={menuQrUrl.ok ? undefined : menuQrUrl.error}
+              fileNamePrefix={`QR-Customer-Menu-${restaurant.id}`}
+              footerNote="Ideal for lounge counters, waiting areas, and printed menu flyers."
             />
           </div>
-        </div>
+        </section>
 
         {/* Repeat Scan Alert Section */}
         {repeatScans.length > 0 && (
@@ -290,13 +386,21 @@ export const AdminDailyQR: React.FC = () => {
                 <tbody className="divide-y divide-slate-100">
                   {repeatScans.slice(0, 6).map((req) => (
                     <tr key={req.id}>
-                      <td className="py-2.5 px-3 font-bold text-slate-900">Table {req.table?.table_number}</td>
-                      <td className="py-2.5 px-3 text-slate-500 font-mono tabular-nums">{formatTime(req.new_scan_time)}</td>
-                      <td className="py-2.5 px-3 text-slate-500">{req.customer_identifier || 'Mobile Browser'}</td>
+                      <td className="py-2.5 px-3 font-bold text-slate-900">
+                        Table {req.table?.table_number}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-500 font-mono">
+                        {formatTime(req.new_scan_time)}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-500">
+                        {req.customer_identifier || 'Mobile Browser'}
+                      </td>
                       <td className="py-2.5 px-3">
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                            req.status === 'PENDING' ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-800'
+                            req.status === 'PENDING'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-green-100 text-green-800'
                           }`}
                         >
                           {req.status}
@@ -311,12 +415,17 @@ export const AdminDailyQR: React.FC = () => {
         )}
 
         {/* Printable All Table QR Cards Grid */}
-        <div className="space-y-3">
+        <section className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
             <div>
-              <h3 className="font-extrabold text-slate-900 text-sm">
-                {qrMode === 'permanent' ? 'Permanent Table QR Standees (Standard)' : 'Today’s Dynamic QR Standees (Daily)'}
-              </h3>
+              <h2 className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                <UtensilsCrossed className="w-4 h-4 text-brand-orange" />
+                <span>
+                  {qrMode === 'permanent'
+                    ? 'Permanent Table QR Standees (Standard)'
+                    : 'Today’s Dynamic QR Standees (Daily)'}
+                </span>
+              </h2>
               <p className="text-xs text-slate-500">
                 {qrMode === 'permanent'
                   ? 'Cryptographically linked permanent table QR codes. Print once for acrylic table stands.'
@@ -349,31 +458,29 @@ export const AdminDailyQR: React.FC = () => {
             </div>
           </div>
 
-          {tables.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center space-y-2 no-print">
-              <p className="text-sm font-bold text-slate-900">No dining tables synced from Firestore yet</p>
-              <p className="text-xs text-slate-500">
-                Add tables in Live Floor & Tables first to generate table standee QR codes.
-              </p>
+          {activeTables.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">
+              No active dining tables found for {restaurant.name}. Add tables in Table Management to generate Table QR codes.
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-              {tables.map((table) => {
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              {activeTables.map((table) => {
                 const token =
                   qrMode === 'permanent'
-                    ? activeTokens.find((t) => t.table_id === table.id && t.is_permanent)
-                    : activeTokens.find(
-                        (t) => t.table_id === table.id && !t.is_permanent && t.valid_date === today
-                      ) || activeTokens.find((t) => t.table_id === table.id && !t.is_permanent);
+                    ? dbAdapter.getPermanentQRForTable(table.id) ||
+                      activeTokens.find((t) => t.table_id === table.id && t.is_permanent)
+                    : dbAdapter.getDailyQRForTable(table.id) ||
+                      activeTokens.find((t) => t.table_id === table.id && !t.is_permanent);
 
                 return (
-                  <div key={table.id} className="print-break-inside-avoid">
+                  <div key={`${table.id}-${qrMode}`} className="print-break-inside-avoid">
                     <QRCard
                       table={table}
                       token={token}
+                      expectedMode={qrMode}
                       restaurantName={restaurant.name}
-                      isLoading={busyTableId === table.id}
-                      onRegenerate={() => handleRegenerateTableQR(table.id)}
+                      isRegenerating={Boolean(regeneratingTableIds[table.id])}
+                      onRegenerate={() => handleRegenerateSingleTable(table.id, qrMode)}
                       onRevoke={token ? () => setRevokingToken(token) : undefined}
                     />
                   </div>
@@ -381,7 +488,7 @@ export const AdminDailyQR: React.FC = () => {
               })}
             </div>
           )}
-        </div>
+        </section>
       </div>
 
       {/* Revoke Token Modal */}
@@ -393,7 +500,7 @@ export const AdminDailyQR: React.FC = () => {
       >
         <div className="space-y-4">
           <p className="text-xs text-slate-600">
-            Revoking will immediately reject any future scans using this token hash. After revocation, use Generate QR on the table card to issue a replacement.
+            Revoking will reject any future scans with this token hash. You can immediately generate a fresh replacement token from the table QR card.
           </p>
 
           <div>
@@ -413,7 +520,12 @@ export const AdminDailyQR: React.FC = () => {
             <Button size="sm" variant="outline" onClick={() => setRevokingToken(null)}>
               Cancel
             </Button>
-            <Button size="sm" variant="danger" disabled={!revokeReason.trim()} onClick={handleConfirmRevoke}>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={!revokeReason.trim()}
+              onClick={handleConfirmRevoke}
+            >
               Confirm Invalidation
             </Button>
           </div>

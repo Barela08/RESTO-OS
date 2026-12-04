@@ -8,7 +8,7 @@ import { formatDate, formatTime } from '../../utils/date';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { OrderStatusBadge } from '../../components/ui/Badge';
-import { QRMatrixPreview } from '../../components/common/QRCard';
+import { QRService } from '../../services/qrService';
 import {
   User,
   Phone,
@@ -83,6 +83,7 @@ export const CustomerProfilePage: React.FC = () => {
   // Claim Reward Modal state
   const [selectedRewardToClaim, setSelectedRewardToClaim] = useState<any>(null);
   const [claimedCode, setClaimedCode] = useState<string | null>(null);
+  const [claimQrUrl, setClaimQrUrl] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
   // Feedback State
@@ -223,6 +224,10 @@ export const CustomerProfilePage: React.FC = () => {
       });
       setSelectedRewardToClaim(res.reward);
       setClaimedCode(res.redemption.redemption_code);
+      if (res.redemption.redemption_code) {
+        const qrUrl = await QRService.generateQRCodeDataUrl(res.redemption.redemption_code);
+        setClaimQrUrl(qrUrl);
+      }
       refreshLoyaltyData();
     } catch (err: unknown) {
       setProfileFeedback({
@@ -1091,14 +1096,9 @@ export const CustomerProfilePage: React.FC = () => {
               </Button>
             </div>
 
-            {claimedCode && (
-              <div className="w-44 h-44 mx-auto bg-white p-2.5 rounded-2xl border-2 border-[#0B1220] shadow-sm flex items-center justify-center">
-                <QRMatrixPreview
-                  contentUrl={claimedCode}
-                  alt="Reward QR"
-                  format="svg"
-                  sizeClassName="w-36 h-36"
-                />
+            {claimQrUrl && (
+              <div className="w-40 h-40 mx-auto bg-white p-2 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-center">
+                <img src={claimQrUrl} alt="Reward QR" className="w-full h-full object-contain" />
               </div>
             )}
 
@@ -1112,6 +1112,7 @@ export const CustomerProfilePage: React.FC = () => {
               onClick={() => {
                 setClaimedCode(null);
                 setSelectedRewardToClaim(null);
+                setClaimQrUrl(null);
               }}
             >
               Done

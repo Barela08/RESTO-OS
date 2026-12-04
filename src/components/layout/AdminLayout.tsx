@@ -20,20 +20,11 @@ import {
   FileText,
   UserCheck,
   ChevronRight,
-  AlertTriangle,
-  MailCheck,
-  RefreshCw,
-  CheckCircle2,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { audioService } from '../../services/audioService';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { StaffRoleType } from '../../types';
-import { isFirebaseConfigured } from '../../lib/firebase';
-import {
-  notificationEventService,
-  NotificationDiagnosticsSnapshot,
-} from '../../services/firebase/notificationEventService';
 
 interface NavItem {
   label: string;
@@ -45,24 +36,10 @@ interface NavItem {
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const {
-    currentProfile,
-    role,
-    emailVerified,
-    logout,
-    loginAsRole,
-    sendVerificationEmail,
-    refreshAuthSession,
-  } = useAuthStore();
+  const { currentProfile, role, logout, loginAsRole } = useAuthStore();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isMuted, setIsMuted] = useState(audioService.getIsMuted());
   const [activeRequestsCount, setActiveRequestsCount] = useState(0);
-  const [diagnostics, setDiagnostics] = useState<NotificationDiagnosticsSnapshot>(() =>
-    notificationEventService.getDiagnosticsSnapshot()
-  );
-  const [isSendingVerification, setIsSendingVerification] = useState(false);
-  const [isRefreshingPermissions, setIsRefreshingPermissions] = useState(false);
-  const [bannerFeedback, setBannerFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     const updateCounts = () => {
@@ -71,49 +48,8 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
       setActiveRequestsCount(pendingScans + pendingCalls);
     };
     updateCounts();
-    const unsubDb = dbAdapter.subscribe(updateCounts);
-    const unsubDiag = notificationEventService.subscribeDiagnostics(setDiagnostics);
-    return () => {
-      unsubDb();
-      unsubDiag();
-    };
+    return dbAdapter.subscribe(updateCounts);
   }, []);
-
-  const isFirebaseLive = isFirebaseConfigured();
-  const hasPermissionError = Boolean(
-    diagnostics.lastSyncError && diagnostics.lastSyncError.toLowerCase().includes('permission')
-  );
-  const needsEmailVerification = isFirebaseLive && !emailVerified && Boolean(currentProfile?.email);
-
-  const handleSendVerification = async () => {
-    if (isSendingVerification) return;
-    setIsSendingVerification(true);
-    setBannerFeedback(null);
-    try {
-      const res = await sendVerificationEmail();
-      setBannerFeedback({
-        type: res.success ? 'success' : 'error',
-        text: res.message,
-      });
-    } finally {
-      setIsSendingVerification(false);
-    }
-  };
-
-  const handleRefreshPermissions = async () => {
-    if (isRefreshingPermissions) return;
-    setIsRefreshingPermissions(true);
-    setBannerFeedback(null);
-    try {
-      const res = await refreshAuthSession();
-      setBannerFeedback({
-        type: res.success && res.emailVerified ? 'success' : res.success ? 'success' : 'error',
-        text: res.message,
-      });
-    } finally {
-      setIsRefreshingPermissions(false);
-    }
-  };
 
   const navItems: NavItem[] = [
     { label: 'Overview', href: '/admin', icon: LayoutDashboard },
@@ -317,94 +253,6 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
 
         {/* Dynamic Page Content */}
         <main className="flex-1 p-6 md:p-8 max-w-7xl w-full mx-auto">
-          {(needsEmailVerification || hasPermissionError || bannerFeedback) && (
-            <div
-              className={`mb-6 rounded-2xl border p-4 shadow-sm ${
-                hasPermissionError || needsEmailVerification
-                  ? 'bg-amber-50 border-amber-200 text-amber-950'
-                  : bannerFeedback?.type === 'error'
-                  ? 'bg-red-50 border-red-200 text-red-900'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              }`}
-            >
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  {hasPermissionError || needsEmailVerification ? (
-                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                  ) : (
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                  )}
-                  <div className="text-xs space-y-1">
-                    <p className="font-bold text-sm">
-                      {needsEmailVerification
-                        ? `Email verification required for ${currentProfile?.email}`
-                        : hasPermissionError
-                        ? 'Firestore permission error detected'
-                        : 'Session Permissions Updated'}
-                    </p>
-                    {needsEmailVerification && (
-                      <p className="text-amber-800">
-                        Your Firebase Auth account currently has <span className="font-mono font-semibold">emailVerified: false</span>. Firestore security rules require a verified email (or custom role claims) before allowing staff/QR writes.
-                      </p>
-                    )}
-                    {hasPermissionError && (
-                      <p className="text-amber-900 font-mono text-[11px] break-all">
-                        {diagnostics.lastSyncError}
-                      </p>
-                    )}
-                    {hasPermissionError && !needsEmailVerification && (
-                      <p className="text-amber-800">
-                        Deploy <span className="font-mono font-semibold">firestore.rules</span> and provision role claims on project <span className="font-mono font-semibold">resto-os-99a43</span> via <span className="font-mono">./scripts/cloud-shell-provision.sh</span>, then refresh permissions.
-                      </p>
-                    )}
-                    {bannerFeedback && (
-                      <p
-                        className={`font-semibold ${
-                          bannerFeedback.type === 'error' ? 'text-red-700' : 'text-emerald-700'
-                        }`}
-                      >
-                        {bannerFeedback.text}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {needsEmailVerification && (
-                    <button
-                      type="button"
-                      onClick={handleSendVerification}
-                      disabled={isSendingVerification}
-                      className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <MailCheck className="w-3.5 h-3.5" />
-                      <span>{isSendingVerification ? 'Sending...' : 'Send Verification Email'}</span>
-                    </button>
-                  )}
-                  {(needsEmailVerification || hasPermissionError) && (
-                    <button
-                      type="button"
-                      onClick={handleRefreshPermissions}
-                      disabled={isRefreshingPermissions}
-                      className="px-3 py-2 rounded-xl bg-white hover:bg-amber-100/70 border border-amber-300 text-amber-900 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingPermissions ? 'animate-spin' : ''}`} />
-                      <span>{isRefreshingPermissions ? 'Refreshing...' : 'Refresh Permissions'}</span>
-                    </button>
-                  )}
-                  {!needsEmailVerification && !hasPermissionError && bannerFeedback && (
-                    <button
-                      type="button"
-                      onClick={() => setBannerFeedback(null)}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold hover:bg-black/5"
-                    >
-                      Dismiss
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
           {children}
         </main>
       </div>

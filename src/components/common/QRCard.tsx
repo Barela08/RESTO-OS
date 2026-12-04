@@ -1,530 +1,254 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { RestaurantTable, TableQRToken } from '../../types';
-import { QRCodeAssets, QRService } from '../../services/qrService';
+import { QRService, buildTableQRUrl } from '../../services/qrService';
 import { Button } from '../ui/Button';
 import {
   Download,
   RefreshCw,
   AlertTriangle,
+  Printer,
   Copy,
   Check,
-  QrCode,
-  Printer,
-  CheckCircle2,
   Loader2,
+  ExternalLink,
+  QrCode,
 } from 'lucide-react';
 
-export type QRRenderFormat = 'svg' | 'png';
+type QRDisplayStatus = 'loading' | 'ready' | 'missing' | 'error';
+type QRDisplayFormat = 'svg' | 'png';
 
-interface QRMatrixState {
-  status: 'idle' | 'loading' | 'ready' | 'error';
-  assets: QRCodeAssets | null;
-  error: string | null;
-}
-
-const RENDER_TIMEOUT_MS = 6000;
-
-export function triggerSingleCardPrint(cardEl: HTMLElement | null) {
-  if (typeof window === 'undefined' || !cardEl) {
-    window?.print?.();
-    return;
+async function copyTextSafe(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below for iframe or non-HTTPS contexts
   }
-  document.body.setAttribute('data-print-single', 'true');
-  cardEl.setAttribute('data-print-active', 'true');
-
-  const cleanup = () => {
-    document.body.removeAttribute('data-print-single');
-    cardEl.removeAttribute('data-print-active');
-    window.removeEventListener('afterprint', cleanup);
-  };
-
-  window.addEventListener('afterprint', cleanup);
-  window.print();
-  // Fallback cleanup if browser does not fire afterprint
-  setTimeout(cleanup, 1200);
+  try {
+    if (typeof document === 'undefined') return false;
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
-interface QRMatrixPreviewProps {
-  contentUrl: string;
-  alt: string;
-  format: QRRenderFormat;
-  sizeClassName?: string;
-  emptyTitle?: string;
-  emptyAction?: React.ReactNode;
-  onAssetsChange?: (state: QRMatrixState) => void;
-  retrySignal?: number;
-}
-
-export const QRMatrixPreview: React.FC<QRMatrixPreviewProps> = ({
-  contentUrl,
-  alt,
-  format,
-  sizeClassName = 'w-44 h-44',
-  emptyTitle = 'No Active QR',
-  emptyAction,
-  onAssetsChange,
-  retrySignal = 0,
-}) => {
-  const [state, setState] = useState<QRMatrixState>({
-    status: contentUrl ? 'loading' : 'idle',
-    assets: null,
-    error: null,
+function useGeneratedQRCode(
+  targetUrl: string,
+  urlError?: string,
+  isMissingToken?: boolean
+) {
+  const [status, setStatus] = useState<QRDisplayStatus>(() => {
+    if (isMissingToken) return 'missing';
+    if (urlError || !targetUrl) return 'error';
+    return 'loading';
   });
-  const [localRetryTick, setLocalRetryTick] = useState(0);
+  const [pngDataUrl, setPngDataUrl] = useState<string>('');
+  const [svgDataUrl, setSvgDataUrl] = useState<string>('');
+  const [errorMessage, setErrorMessage] = useState<string>(urlError || '');
+  const [retryNonce, setRetryNonce] = useState(0);
 
-  const emitState = useCallback(
-    (next: QRMatrixState) => {
-      setState(next);
-      onAssetsChange?.(next);
-    },
-    [onAssetsChange]
-  );
+  const retry = useCallback(() => {
+    if (targetUrl) {
+      QRService.clearCache(targetUrl);
+    }
+    setRetryNonce((n) => n + 1);
+  }, [targetUrl]);
 
   useEffect(() => {
     let cancelled = false;
-    const trimmed = (contentUrl || '').trim();
 
-    if (!trimmed) {
-      emitState({ status: 'idle', assets: null, error: null });
-      return () => {
-        cancelled = true;
-      };
+    if (isMissingToken) {
+      setPngDataUrl('');
+      setSvgDataUrl('');
+      setErrorMessage('');
+      setStatus('missing');
+      return;
     }
 
-    const forceRefresh = localRetryTick > 0 || retrySignal > 0;
-    emitState({ status: 'loading', assets: null, error: null });
+    if (urlError || !targetUrl) {
+      setPngDataUrl('');
+      setSvgDataUrl('');
+      setErrorMessage(urlError || 'Invalid QR destination URL.');
+      setStatus('error');
+      return;
+    }
 
-    let timeoutId: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-      if (!cancelled) {
-        emitState({
-          status: 'error',
-          assets: null,
-          error: 'QR rendering timed out. Please retry.',
-        });
+    setStatus('loading');
+    setErrorMessage('');
+    setPngDataUrl('');
+    setSvgDataUrl('');
+
+    QRService.generateQRAssets(targetUrl, {
+      requireHttpUrl: true,
+      bypassCache: retryNonce > 0,
+    }).then((result) => {
+      if (cancelled) return;
+      if (result.ok && result.pngDataUrl && result.svgMarkup) {
+        const encodedSvg = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.svgMarkup)}`;
+        setPngDataUrl(result.pngDataUrl);
+        setSvgDataUrl(encodedSvg);
+        setErrorMessage('');
+        setStatus('ready');
+      } else {
+        setPngDataUrl('');
+        setSvgDataUrl('');
+        setErrorMessage(result.error || 'Failed to render QR code image.');
+        setStatus('error');
       }
-    }, RENDER_TIMEOUT_MS);
-
-    QRService.generateQRCodeAssets(trimmed, { forceRefresh })
-      .then((assets) => {
-        if (cancelled) return;
-        if (timeoutId) {
-          clearTimeout(timeoutId);
-          timeoutId = null;
-        }
-        emitState({ status: 'ready', assets, error: null });
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        if (timeoutId) {
-          clearTimeout(timeoutId);
-          timeoutId = null;
-        }
-        const message = err instanceof Error ? err.message : 'Unable to generate QR code.';
-        emitState({ status: 'error', assets: null, error: message });
-      });
+    });
 
     return () => {
       cancelled = true;
-      if (timeoutId) clearTimeout(timeoutId);
     };
-  }, [contentUrl, localRetryTick, retrySignal, emitState]);
+  }, [targetUrl, urlError, isMissingToken, retryNonce]);
 
-  if (!contentUrl?.trim()) {
-    return (
-      <div
-        className={`${sizeClassName} flex flex-col items-center justify-center gap-2 text-xs text-slate-600 bg-slate-50 rounded-xl p-3 text-center`}
-      >
-        <QrCode className="w-8 h-8 text-slate-400" />
-        <span className="font-semibold text-slate-800">{emptyTitle}</span>
-        {emptyAction}
-      </div>
-    );
-  }
+  const markRenderError = useCallback(() => {
+    setErrorMessage('QR image failed to decode in browser. Click Retry to regenerate.');
+    setStatus('error');
+  }, []);
 
-  if (state.status === 'loading') {
-    return (
-      <div
-        className={`${sizeClassName} flex flex-col items-center justify-center gap-2 text-xs text-slate-600 bg-slate-50 rounded-xl p-3`}
-      >
-        <Loader2 className="w-6 h-6 text-slate-700 animate-spin" />
-        <span className="font-semibold text-slate-700">Generating QR...</span>
-      </div>
-    );
-  }
-
-  if (state.status === 'error' || !state.assets) {
-    return (
-      <div
-        className={`${sizeClassName} flex flex-col items-center justify-center gap-2 text-xs text-red-700 bg-red-50 rounded-xl p-3 text-center`}
-      >
-        <AlertTriangle className="w-6 h-6 text-red-600 shrink-0" />
-        <span className="font-semibold leading-snug">
-          {state.error || 'QR render failed'}
-        </span>
-        <button
-          type="button"
-          onClick={() => setLocalRetryTick((n) => n + 1)}
-          className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold hover:bg-red-700 transition-colors no-print"
-        >
-          Retry Generation
-        </button>
-      </div>
-    );
-  }
-
-  if (format === 'png') {
-    return (
-      <img
-        src={state.assets.pngDataUrl}
-        alt={alt}
-        decoding="async"
-        className={`${sizeClassName} block bg-white object-contain select-none`}
-      />
-    );
-  }
-
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox={state.assets.svgViewBox}
-      shapeRendering="crispEdges"
-      role="img"
-      aria-label={alt}
-      className={`${sizeClassName} block bg-white select-none`}
-    >
-      <rect width="100%" height="100%" fill="#FFFFFF" />
-      <path d={state.assets.svgPath} fill="#0B1220" />
-    </svg>
-  );
-};
+  return {
+    status,
+    pngDataUrl,
+    svgDataUrl,
+    errorMessage,
+    retry,
+    markRenderError,
+  };
+}
 
 interface QRCardProps {
   table: RestaurantTable;
   token?: TableQRToken;
   restaurantName: string;
-  onRegenerate?: () => void | Promise<void>;
+  expectedMode?: 'permanent' | 'daily';
+  isRegenerating?: boolean;
+  onRegenerate?: () => void;
   onRevoke?: () => void;
-  isLoading?: boolean;
-  errorMessage?: string | null;
 }
 
 export const QRCard: React.FC<QRCardProps> = ({
   table,
   token,
   restaurantName,
+  expectedMode,
+  isRegenerating = false,
   onRegenerate,
   onRevoke,
-  isLoading = false,
-  errorMessage = null,
 }) => {
-  const cardRef = useRef<HTMLDivElement | null>(null);
-  const [format, setFormat] = useState<QRRenderFormat>('svg');
-  const [matrixState, setMatrixState] = useState<QRMatrixState>({
-    status: 'idle',
-    assets: null,
-    error: null,
-  });
-  const [isActionBusy, setIsActionBusy] = useState<boolean>(false);
-  const [copied, setCopied] = useState<boolean>(false);
-  const [justGenerated, setJustGenerated] = useState<boolean>(false);
-  const prevTokenIdRef = useRef<string | undefined>(token?.id);
+  const [format, setFormat] = useState<QRDisplayFormat>('svg');
+  const [copied, setCopied] = useState(false);
 
-  const orderUrl = useMemo(() => {
-    if (!token || !token.token_hash) return '';
-    return QRService.buildTableOrderUrl({
-      restaurantId: token.restaurant_id || table.restaurant_id || 'rest-001-main',
+  const restId = table.restaurant_id || 'rest-001-main';
+
+  const urlResult = useMemo(() => {
+    if (!token?.token_hash) {
+      return { ok: false, url: '', error: 'No active QR token found for this table.' };
+    }
+    return buildTableQRUrl({
+      restaurantId: token.restaurant_id || restId,
       tableId: table.id,
       tokenHash: token.token_hash,
     });
-  }, [token, table.id, table.restaurant_id]);
+  }, [token?.token_hash, token?.restaurant_id, restId, table.id]);
 
-  useEffect(() => {
-    if (token?.id && prevTokenIdRef.current && prevTokenIdRef.current !== token.id) {
-      setJustGenerated(true);
-      const t = setTimeout(() => setJustGenerated(false), 3000);
-      prevTokenIdRef.current = token.id;
-      return () => clearTimeout(t);
-    }
-    prevTokenIdRef.current = token?.id;
-  }, [token?.id]);
-
-  const handleDownloadPng = () => {
-    if (!matrixState.assets?.pngDataUrl) return;
-    const suffix = token?.is_permanent ? 'PERMANENT' : token?.valid_date || 'daily';
-    QRService.downloadPng(
-      matrixState.assets.pngDataUrl,
-      `QR-${table.table_number}-${suffix}.png`
+  const { status, pngDataUrl, svgDataUrl, errorMessage, retry, markRenderError } =
+    useGeneratedQRCode(
+      urlResult.ok ? urlResult.url : '',
+      urlResult.ok ? undefined : urlResult.error,
+      !token
     );
-  };
 
-  const handleCopyLink = async () => {
-    if (!orderUrl) return;
-    const ok = await QRService.copyText(orderUrl);
-    if (ok) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    }
+  const isPermanent = token ? Boolean(token.is_permanent) : expectedMode === 'permanent';
+  const activeImageSrc = format === 'svg' ? svgDataUrl : pngDataUrl;
+
+  const handleDownload = () => {
+    if (!pngDataUrl) return;
+    const modeSlug = isPermanent ? 'permanent' : token?.valid_date || 'daily';
+    QRService.downloadPngDataUrl(pngDataUrl, `QR-Table-${table.table_number}-${modeSlug}.png`);
   };
 
   const handlePrint = () => {
-    if (matrixState.status !== 'ready') return;
-    triggerSingleCardPrint(cardRef.current);
+    if (!pngDataUrl) return;
+    QRService.printSingleQRCard({
+      title: `TABLE ${table.table_number}`,
+      subtitle: `${table.floor_area} • ${table.seating_capacity} Seats • ${
+        isPermanent ? 'Permanent Table QR' : 'Daily Dynamic QR'
+      }`,
+      restaurantName,
+      qrDataUrl: pngDataUrl,
+      footerNote: urlResult.url,
+    });
   };
 
-  const handleRegenerateClick = async () => {
-    if (!onRegenerate || isActionBusy || isLoading) return;
-    setIsActionBusy(true);
-    try {
-      await onRegenerate();
-      setJustGenerated(true);
-      setTimeout(() => setJustGenerated(false), 3000);
-    } finally {
-      setIsActionBusy(false);
+  const handleCopyLink = async () => {
+    if (!urlResult.ok || !urlResult.url) return;
+    const ok = await copyTextSafe(urlResult.url);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
     }
   };
 
-  const busy = isLoading || isActionBusy;
-  const isReady = matrixState.status === 'ready' && Boolean(matrixState.assets);
+  const handleRetryAction = () => {
+    if (!token && onRegenerate) {
+      onRegenerate();
+      return;
+    }
+    retry();
+  };
 
   return (
     <div
-      ref={cardRef}
-      className="print-qr-candidate print-break-inside-avoid bg-white rounded-2xl border border-slate-200 shadow-card p-5 flex flex-col items-center text-center relative overflow-hidden transition-all hover:shadow-card-hover print:border-slate-300 print:shadow-none"
+      data-testid={`qr-card-${table.table_number}`}
+      data-qr-status={status}
+      data-qr-format={format}
+      data-qr-url={urlResult.url}
+      className="bg-white rounded-2xl border border-slate-200 shadow-card p-5 flex flex-col items-center text-center relative overflow-hidden transition-all hover:shadow-card-hover print:border-slate-300 print:shadow-none"
     >
-      {/* Header Row */}
-      <div className="w-full flex items-center justify-between mb-3 gap-2">
-        <span className="px-2.5 py-1 bg-slate-900 text-white rounded-md text-xs font-bold tracking-wider">
+      {/* Table Badge */}
+      <div className="w-full flex items-center justify-between gap-2 mb-3">
+        <span className="px-2.5 py-1 bg-slate-900 text-white rounded-lg text-xs font-bold tracking-wider shrink-0">
           TABLE {table.table_number}
         </span>
-        <span className="text-[11px] font-semibold text-slate-600 truncate">
+        <span className="text-[11px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full truncate">
           {table.floor_area} • {table.seating_capacity} Seats
         </span>
       </div>
 
-      {/* Format Switcher (SVG / PNG) */}
-      {token && (
-        <div className="w-full flex items-center justify-between mb-2 no-print">
-          <span className="text-[11px] font-semibold text-slate-500">
-            {justGenerated ? (
-              <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                QR Ready
-              </span>
-            ) : isReady ? (
-              <span className="text-emerald-700 font-semibold">Active & Scannable</span>
-            ) : (
-              <span>Preparing...</span>
-            )}
-          </span>
-          <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold">
-            <button
-              type="button"
-              onClick={() => setFormat('svg')}
-              className={`px-2 py-0.5 rounded-md transition-colors ${
-                format === 'svg' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              SVG
-            </button>
-            <button
-              type="button"
-              onClick={() => setFormat('png')}
-              className={`px-2 py-0.5 rounded-md transition-colors ${
-                format === 'png' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              PNG
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* High-Contrast QR Display Frame */}
-      <div className="p-3 bg-white border-2 border-[#0B1220] rounded-2xl shadow-sm my-1">
-        <QRMatrixPreview
-          contentUrl={orderUrl}
-          alt={`QR code for Table ${table.table_number}`}
-          format={format}
-          sizeClassName="w-40 h-40"
-          emptyTitle={errorMessage ? 'QR Issue Detected' : 'No Active QR'}
-          onAssetsChange={setMatrixState}
-          emptyAction={
-            onRegenerate ? (
-              <Button
-                size="sm"
-                variant="primary"
-                className="text-xs no-print"
-                isLoading={busy}
-                disabled={busy}
-                onClick={handleRegenerateClick}
-              >
-                {errorMessage ? 'Retry Generation' : 'Generate QR'}
-              </Button>
-            ) : undefined
-          }
-        />
-      </div>
-
-      <h4 className="font-bold text-slate-900 text-sm mt-2">{restaurantName}</h4>
-      <p className="text-[11px] text-slate-500 font-medium mt-0.5">Scan with phone camera to order</p>
-
-      {/* Validity Meta */}
-      <div className="w-full my-3 py-2 px-3 bg-slate-50 rounded-xl text-left border border-slate-200/80 text-[11px] space-y-1 font-mono tabular-nums">
-        <div className="flex justify-between text-slate-600 gap-2">
-          <span>Type:</span>
-          <strong className={token?.is_permanent ? 'text-emerald-700' : 'text-slate-900'}>
-            {token ? (token.is_permanent ? 'Permanent Table QR' : 'Daily Dynamic QR') : 'Not Issued'}
-          </strong>
-        </div>
-        <div className="flex justify-between text-slate-600 gap-2">
-          <span>Validity:</span>
-          <span
-            className={
-              !token
-                ? 'text-slate-500 font-semibold'
-                : token.is_permanent
-                ? 'text-emerald-700 font-bold'
-                : 'text-amber-700 font-bold'
-            }
-          >
-            {!token ? 'Generate to activate' : token.is_permanent ? 'Permanent (No Expiry)' : 'Expires 11:59:59 PM'}
-          </span>
-        </div>
-        <div className="flex justify-between text-slate-500 gap-2">
-          <span>Token:</span>
-          <span className="truncate max-w-[140px]">
-            {token?.token_hash ? `${token.token_hash.substring(0, 14)}...` : '—'}
-          </span>
-        </div>
-      </div>
-
-      {/* Primary Action Bar */}
-      <div className="w-full flex flex-wrap gap-1.5 no-print mt-auto">
-        <Button
-          size="sm"
-          variant="outline"
-          className="flex-1 min-w-[78px] text-xs"
-          disabled={!isReady}
-          leftIcon={<Download className="w-3.5 h-3.5" />}
-          onClick={handleDownloadPng}
-          title="Download QR as PNG"
+      {/* Format Toggle (SVG / PNG) */}
+      <div className="w-full flex items-center justify-between text-[10px] mb-1.5 no-print">
+        <span className="font-semibold text-slate-400 uppercase tracking-wider">
+          {status === 'ready'
+            ? 'Ready to Scan'
+            : status === 'loading'
+            ? 'Rendering...'
+            : status === 'missing'
+            ? 'Token Needed'
+            : 'Render Error'}
+        </span>
+        <div
+          className="inline-flex bg-slate-100 p-0.5 rounded-lg font-bold"
+          role="group"
+          aria-label={`QR render format for Table ${table.table_number}`}
         >
-          PNG
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="px-2.5 text-xs"
-          disabled={!isReady}
-          title="Print QR Standee"
-          onClick={handlePrint}
-        >
-          <Printer className="w-3.5 h-3.5" />
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="px-2.5 text-xs"
-          disabled={!orderUrl}
-          title={copied ? 'Copied QR link' : 'Copy QR link'}
-          onClick={handleCopyLink}
-        >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-        </Button>
-        {onRegenerate && (
-          <Button
-            size="sm"
-            variant="secondary"
-            className="px-2.5 text-xs"
-            title={token ? 'Regenerate QR Token' : 'Generate QR Token'}
-            disabled={busy}
-            onClick={handleRegenerateClick}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-          </Button>
-        )}
-        {onRevoke && token && (
-          <Button
-            size="sm"
-            variant="danger"
-            className="px-2.5 text-xs"
-            title="Revoke Compromised QR"
-            disabled={busy}
-            onClick={onRevoke}
-          >
-            <AlertTriangle className="w-3.5 h-3.5" />
-          </Button>
-        )}
-      </div>
-    </div>
-  );
-};
-
-interface EntryQRCardProps {
-  title: string;
-  subtitle: string;
-  badgeText: string;
-  targetUrl: string;
-  restaurantName: string;
-  downloadFilename: string;
-}
-
-export const EntryQRCard: React.FC<EntryQRCardProps> = ({
-  title,
-  subtitle,
-  badgeText,
-  targetUrl,
-  restaurantName,
-  downloadFilename,
-}) => {
-  const cardRef = useRef<HTMLDivElement | null>(null);
-  const [format, setFormat] = useState<QRRenderFormat>('svg');
-  const [matrixState, setMatrixState] = useState<QRMatrixState>({
-    status: 'idle',
-    assets: null,
-    error: null,
-  });
-  const [copied, setCopied] = useState(false);
-
-  const isReady = matrixState.status === 'ready' && Boolean(matrixState.assets);
-
-  const handleDownloadPng = () => {
-    if (!matrixState.assets?.pngDataUrl) return;
-    QRService.downloadPng(matrixState.assets.pngDataUrl, downloadFilename);
-  };
-
-  const handleCopy = async () => {
-    if (!targetUrl) return;
-    const ok = await QRService.copyText(targetUrl);
-    if (ok) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    }
-  };
-
-  return (
-    <div
-      ref={cardRef}
-      className="print-qr-candidate print-break-inside-avoid bg-white rounded-2xl border border-slate-200 shadow-card p-5 flex flex-col sm:flex-row items-center gap-5 print:border-slate-300 print:shadow-none"
-    >
-      {/* Crisp QR Container */}
-      <div className="shrink-0 flex flex-col items-center gap-2">
-        <div className="p-3 bg-white border-2 border-[#0B1220] rounded-2xl shadow-sm">
-          <QRMatrixPreview
-            contentUrl={targetUrl}
-            alt={title}
-            format={format}
-            sizeClassName="w-36 h-36"
-            emptyTitle="URL Missing"
-            onAssetsChange={setMatrixState}
-          />
-        </div>
-        <div className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold no-print">
           <button
             type="button"
             onClick={() => setFormat('svg')}
             className={`px-2 py-0.5 rounded-md transition-colors ${
-              format === 'svg' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+              format === 'svg' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             SVG
@@ -533,7 +257,7 @@ export const EntryQRCard: React.FC<EntryQRCardProps> = ({
             type="button"
             onClick={() => setFormat('png')}
             className={`px-2 py-0.5 rounded-md transition-colors ${
-              format === 'png' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+              format === 'png' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             PNG
@@ -541,49 +265,373 @@ export const EntryQRCard: React.FC<EntryQRCardProps> = ({
         </div>
       </div>
 
-      {/* Info & Controls */}
-      <div className="flex-1 w-full text-center sm:text-left space-y-2.5 min-w-0">
-        <div>
-          <span className="inline-block px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold uppercase tracking-wider">
-            {badgeText}
+      {/* High-Contrast QR Display Box (Pure white background + quiet zone) */}
+      <div className="p-3 bg-white border-2 border-slate-900 rounded-2xl shadow-sm my-1.5 flex items-center justify-center">
+        {status === 'ready' && activeImageSrc ? (
+          <img
+            src={activeImageSrc}
+            alt={`Scannable QR code for Table ${table.table_number}`}
+            decoding="async"
+            onError={markRenderError}
+            className="w-40 h-40 sm:w-44 sm:h-44 object-contain bg-white block"
+          />
+        ) : status === 'loading' ? (
+          <div className="w-40 h-40 sm:w-44 sm:h-44 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 bg-slate-50 rounded-xl">
+            <Loader2 className="w-6 h-6 text-brand-purple animate-spin" />
+            <span className="font-semibold">Rendering QR...</span>
+          </div>
+        ) : status === 'missing' ? (
+          <div className="w-40 h-40 sm:w-44 sm:h-44 flex flex-col items-center justify-center gap-2 px-3 text-xs text-amber-800 bg-amber-50/70 rounded-xl border border-amber-200">
+            <QrCode className="w-7 h-7 text-amber-600" />
+            <span className="font-bold leading-snug">QR Token Not Generated</span>
+            {onRegenerate && (
+              <button
+                type="button"
+                disabled={isRegenerating}
+                onClick={onRegenerate}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold hover:bg-slate-800 disabled:opacity-50"
+              >
+                {isRegenerating ? 'Generating...' : 'Generate QR'}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="w-40 h-40 sm:w-44 sm:h-44 flex flex-col items-center justify-center gap-2 px-3 text-xs text-red-700 bg-red-50 rounded-xl border border-red-200">
+            <AlertTriangle className="w-6 h-6 text-red-600 shrink-0" />
+            <span className="font-semibold leading-snug line-clamp-3">
+              {errorMessage || 'QR rendering failed.'}
+            </span>
+            <button
+              type="button"
+              onClick={handleRetryAction}
+              className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold hover:bg-red-700"
+            >
+              Retry Generation
+            </button>
+          </div>
+        )}
+      </div>
+
+      <h4 className="font-bold text-slate-900 text-sm mt-1.5">{restaurantName}</h4>
+      <p className="text-[11px] text-slate-500 font-medium mt-0.5">Scan with phone camera to order</p>
+
+      {/* Validity Meta */}
+      <div className="w-full my-3 py-2 px-3 bg-slate-50 rounded-xl text-left border border-slate-100 text-[11px] space-y-1 font-mono">
+        <div className="flex items-center justify-between gap-2 text-slate-600">
+          <span className="shrink-0">Type:</span>
+          <strong className={`text-right truncate ${isPermanent ? 'text-green-700' : 'text-slate-900'}`}>
+            {isPermanent ? 'Permanent Table QR' : 'Daily Dynamic QR'}
+          </strong>
+        </div>
+        <div className="flex items-center justify-between gap-2 text-slate-600">
+          <span className="shrink-0">Validity:</span>
+          <span className={`text-right whitespace-nowrap font-bold ${isPermanent ? 'text-green-600' : 'text-amber-600'}`}>
+            {token
+              ? isPermanent
+                ? 'No Expiry'
+                : 'Ends 11:59 PM'
+              : 'Not Issued'}
           </span>
-          <h3 className="text-base font-extrabold text-slate-900 mt-1.5">{title}</h3>
-          <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>
-          <p className="text-[11px] font-semibold text-slate-700 mt-1">{restaurantName}</p>
         </div>
-
-        <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/80 text-[11px] font-mono text-slate-600 truncate">
-          {targetUrl || 'Invalid restaurant URL'}
+        <div className="flex items-center justify-between gap-2 text-slate-500">
+          <span className="shrink-0">Token:</span>
+          <span className="text-right truncate max-w-[130px]" title={token?.token_hash || 'Missing'}>
+            {token?.token_hash ? `${token.token_hash.substring(0, 14)}...` : '—'}
+          </span>
         </div>
+      </div>
 
-        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 no-print">
+      {/* Primary Actions: Download PNG, Print, Copy Link */}
+      <div className="w-full space-y-2 no-print mt-auto">
+        <div className="grid grid-cols-3 gap-1.5">
           <Button
             size="sm"
             variant="outline"
-            disabled={!isReady}
+            className="text-[11px] px-2"
+            disabled={status !== 'ready'}
             leftIcon={<Download className="w-3.5 h-3.5" />}
-            onClick={handleDownloadPng}
+            onClick={handleDownload}
+            aria-label={`Download PNG QR for Table ${table.table_number}`}
+          >
+            PNG
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-[11px] px-2"
+            disabled={status !== 'ready'}
+            leftIcon={<Printer className="w-3.5 h-3.5" />}
+            onClick={handlePrint}
+            aria-label={`Print QR for Table ${table.table_number}`}
+          >
+            Print
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-[11px] px-2"
+            disabled={!urlResult.ok}
+            leftIcon={
+              copied ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )
+            }
+            onClick={handleCopyLink}
+            aria-label={`Copy QR Link for Table ${table.table_number}`}
+          >
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
+        </div>
+
+        {(onRegenerate || (onRevoke && token)) && (
+          <div className="flex gap-1.5">
+            {onRegenerate && (
+              <Button
+                size="sm"
+                variant="secondary"
+                className="flex-1 text-[11px]"
+                disabled={isRegenerating}
+                leftIcon={
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRegenerating ? 'animate-spin' : ''}`} />
+                }
+                onClick={onRegenerate}
+              >
+                {isRegenerating ? 'Generating...' : token ? 'Regenerate' : 'Generate QR'}
+              </Button>
+            )}
+            {onRevoke && token && (
+              <Button
+                size="sm"
+                variant="danger"
+                className="px-2.5"
+                title="Revoke Compromised QR"
+                aria-label={`Revoke QR for Table ${table.table_number}`}
+                onClick={onRevoke}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+interface DestinationQRCardProps {
+  badgeLabel: string;
+  title: string;
+  subtitle: string;
+  restaurantName: string;
+  targetUrl: string;
+  urlError?: string;
+  fileNamePrefix: string;
+  footerNote?: string;
+  testId?: string;
+}
+
+export const DestinationQRCard: React.FC<DestinationQRCardProps> = ({
+  badgeLabel,
+  title,
+  subtitle,
+  restaurantName,
+  targetUrl,
+  urlError,
+  fileNamePrefix,
+  footerNote,
+  testId,
+}) => {
+  const [format, setFormat] = useState<QRDisplayFormat>('svg');
+  const [copied, setCopied] = useState(false);
+
+  const { status, pngDataUrl, svgDataUrl, errorMessage, retry, markRenderError } =
+    useGeneratedQRCode(targetUrl, urlError, false);
+
+  const activeImageSrc = format === 'svg' ? svgDataUrl : pngDataUrl;
+
+  const handleDownload = () => {
+    if (!pngDataUrl) return;
+    QRService.downloadPngDataUrl(pngDataUrl, `${fileNamePrefix}.png`);
+  };
+
+  const handlePrint = () => {
+    if (!pngDataUrl) return;
+    QRService.printSingleQRCard({
+      title: badgeLabel,
+      subtitle,
+      restaurantName,
+      qrDataUrl: pngDataUrl,
+      footerNote: targetUrl,
+    });
+  };
+
+  const handleCopyLink = async () => {
+    if (!targetUrl || urlError) return;
+    const ok = await copyTextSafe(targetUrl);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
+  return (
+    <div
+      data-testid={testId}
+      data-qr-status={status}
+      data-qr-format={format}
+      data-qr-url={targetUrl}
+      className="bg-white rounded-2xl border border-slate-200 shadow-card p-5 flex flex-col sm:flex-row items-center gap-5 transition-all hover:shadow-card-hover print:border-slate-300 print:shadow-none"
+    >
+      {/* Left: QR Image Box */}
+      <div className="flex flex-col items-center shrink-0">
+        <div className="p-3 bg-white border-2 border-slate-900 rounded-2xl shadow-sm flex items-center justify-center">
+          {status === 'ready' && activeImageSrc ? (
+            <img
+              src={activeImageSrc}
+              alt={`${title} QR Code`}
+              decoding="async"
+              onError={markRenderError}
+              className="w-36 h-36 sm:w-40 sm:h-40 object-contain bg-white block"
+            />
+          ) : status === 'loading' ? (
+            <div className="w-36 h-36 sm:w-40 sm:h-40 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 bg-slate-50 rounded-xl">
+              <Loader2 className="w-6 h-6 text-brand-purple animate-spin" />
+              <span className="font-semibold">Rendering QR...</span>
+            </div>
+          ) : (
+            <div className="w-36 h-36 sm:w-40 sm:h-40 flex flex-col items-center justify-center gap-2 px-3 text-center text-xs text-red-700 bg-red-50 rounded-xl border border-red-200">
+              <AlertTriangle className="w-6 h-6 text-red-600 shrink-0" />
+              <span className="font-semibold leading-snug line-clamp-3">
+                {errorMessage || 'Invalid QR URL.'}
+              </span>
+              <button
+                type="button"
+                onClick={retry}
+                className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold hover:bg-red-700"
+              >
+                Retry Generation
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div
+          className="inline-flex bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold mt-2 no-print"
+          role="group"
+          aria-label={`QR render format for ${title}`}
+        >
+          <button
+            type="button"
+            onClick={() => setFormat('svg')}
+            className={`px-2.5 py-0.5 rounded-md transition-colors ${
+              format === 'svg' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            SVG
+          </button>
+          <button
+            type="button"
+            onClick={() => setFormat('png')}
+            className={`px-2.5 py-0.5 rounded-md transition-colors ${
+              format === 'png' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            PNG
+          </button>
+        </div>
+      </div>
+
+      {/* Right: Metadata & Controls */}
+      <div className="flex-1 min-w-0 w-full text-center sm:text-left space-y-2.5">
+        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+          <span className="px-2.5 py-1 bg-slate-900 text-white rounded-lg text-[11px] font-bold tracking-wider">
+            {badgeLabel}
+          </span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+              status === 'ready'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                : status === 'loading'
+                ? 'bg-slate-100 text-slate-600'
+                : 'bg-red-50 text-red-700 border border-red-200'
+            }`}
+          >
+            {status === 'ready' ? 'Scannable' : status === 'loading' ? 'Generating' : 'Error'}
+          </span>
+        </div>
+
+        <div>
+          <h3 className="font-extrabold text-slate-900 text-base leading-snug">{title}</h3>
+          <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>
+        </div>
+
+        <div className="p-2.5 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-mono text-slate-600 break-all">
+          {urlError ? (
+            <span className="text-red-600 font-sans font-semibold">{urlError}</span>
+          ) : (
+            targetUrl
+          )}
+        </div>
+
+        {footerNote && <p className="text-[11px] text-slate-400">{footerNote}</p>}
+
+        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1 no-print">
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={status !== 'ready'}
+            leftIcon={<Download className="w-3.5 h-3.5" />}
+            onClick={handleDownload}
           >
             Download PNG
           </Button>
           <Button
             size="sm"
             variant="outline"
-            disabled={!isReady}
+            disabled={status !== 'ready'}
             leftIcon={<Printer className="w-3.5 h-3.5" />}
-            onClick={() => triggerSingleCardPrint(cardRef.current)}
+            onClick={handlePrint}
           >
             Print QR
           </Button>
           <Button
             size="sm"
             variant="outline"
-            disabled={!targetUrl}
-            leftIcon={copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-            onClick={handleCopy}
+            disabled={!targetUrl || Boolean(urlError)}
+            leftIcon={
+              copied ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )
+            }
+            onClick={handleCopyLink}
           >
-            {copied ? 'Copied Link' : 'Copy Link'}
+            {copied ? 'Link Copied' : 'Copy Link'}
           </Button>
+          {status === 'error' ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={retry}
+            >
+              Retry
+            </Button>
+          ) : (
+            targetUrl &&
+            !urlError && (
+              <a
+                href={targetUrl}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open</span>
+              </a>
+            )
+          )}
         </div>
       </div>
     </div>

@@ -22,7 +22,6 @@ interface AuthState {
   currentProfile: Profile | null;
   role: StaffRoleType | null;
   token: string | null;
-  emailVerified: boolean;
   isAuthenticated: boolean;
   isAuthReady: boolean;
   authError: string | null;
@@ -43,8 +42,6 @@ interface AuthState {
   loginWithCredentials: (loginId: string, passwordOrRole?: string) => boolean;
   loginAsRole: (role: StaffRoleType) => void;
   changePassword: (oldPass: string, newPass: string) => { success: boolean; message: string };
-  sendVerificationEmail: () => Promise<{ success: boolean; alreadyVerified?: boolean; message: string }>;
-  refreshAuthSession: () => Promise<{ success: boolean; emailVerified: boolean; message: string }>;
   logout: () => void;
 }
 
@@ -186,7 +183,6 @@ export const useAuthStore = create<AuthState>((set, get) => {
           currentProfile: null,
           role: null,
           token: null,
-          emailVerified: false,
           isAuthenticated: false,
           isAuthReady: true,
           authError: 'Your account has been deactivated or access was revoked.',
@@ -258,7 +254,6 @@ export const useAuthStore = create<AuthState>((set, get) => {
           currentProfile: null,
           role: null,
           token: null,
-          emailVerified: false,
           isAuthenticated: false,
           isAuthReady: true,
         });
@@ -278,7 +273,6 @@ export const useAuthStore = create<AuthState>((set, get) => {
             currentProfile: null,
             role: null,
             token: null,
-            emailVerified: false,
             isAuthenticated: false,
             isAuthReady: true,
             authError: resolution.error || 'Staff membership not found.',
@@ -297,7 +291,6 @@ export const useAuthStore = create<AuthState>((set, get) => {
           currentProfile: prof,
           role: prof.role_id,
           token,
-          emailVerified: Boolean(fbUser.emailVerified),
           isAuthenticated: true,
           isAuthReady: true,
           authError: null,
@@ -325,7 +318,6 @@ export const useAuthStore = create<AuthState>((set, get) => {
     currentProfile: initialProfile,
     role: initialRole,
     token: initialToken,
-    emailVerified: !isLiveFirebaseAuth,
     isAuthenticated: !!initialProfile,
     isAuthReady: !isLiveFirebaseAuth,
     authError: null,
@@ -359,7 +351,6 @@ export const useAuthStore = create<AuthState>((set, get) => {
               currentProfile: prof,
               role: prof.role_id,
               token,
-              emailVerified: Boolean(fbRes.user?.emailVerified),
               isAuthenticated: true,
               isAuthReady: true,
               authError: null,
@@ -582,59 +573,6 @@ export const useAuthStore = create<AuthState>((set, get) => {
       return res;
     },
 
-    sendVerificationEmail: async () => {
-      if (!isLiveFirebaseAuth) {
-        return {
-          success: true,
-          alreadyVerified: true,
-          message: 'Email verification is only required when Firebase Auth is active.',
-        };
-      }
-      return FirebaseAuthService.sendVerificationEmailToCurrentUser();
-    },
-
-    refreshAuthSession: async () => {
-      if (!isLiveFirebaseAuth) {
-        return {
-          success: true,
-          emailVerified: true,
-          message: 'Local session refreshed.',
-        };
-      }
-
-      notificationEventService.clearSyncError();
-      const res = await FirebaseAuthService.refreshCurrentUserTokenAndProfile();
-      if (res.success && res.profile) {
-        const prof = mapFirestoreUserToProfile(res.profile, res.staffId);
-        safeStorage.set('resto_auth_profile', JSON.stringify(prof));
-        safeStorage.set('resto_active_role', prof.role_id);
-        safeStorage.set('resto_staff_id', prof.staff_id || prof.id);
-
-        set({
-          currentProfile: prof,
-          role: prof.role_id,
-          token: res.token || get().token,
-          emailVerified: res.emailVerified,
-          isAuthenticated: true,
-          isAuthReady: true,
-          authError: null,
-        });
-
-        activateStaffRuntime(prof);
-        watchUserProfileDoc(prof.id, prof.staff_id);
-      } else {
-        set({
-          emailVerified: res.emailVerified,
-          token: res.token || get().token,
-        });
-      }
-      return {
-        success: res.success,
-        emailVerified: res.emailVerified,
-        message: res.message,
-      };
-    },
-
     logout: () => {
       const current = get().currentProfile;
       if (current) {
@@ -660,7 +598,6 @@ export const useAuthStore = create<AuthState>((set, get) => {
         currentProfile: null,
         role: null,
         token: null,
-        emailVerified: !isLiveFirebaseAuth,
         isAuthenticated: false,
         isAuthReady: true,
       });

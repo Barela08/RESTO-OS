@@ -616,7 +616,7 @@ export const CashCounterDashboard: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-slate-800">
                   {filteredRegisterOrders.slice(0, registerLimit).map((ord) => {
-                    const itemCount = (ord.items || []).reduce((s, it) => s + it.quantity, 0);
+                    const itemCount = ord.items.reduce((s, it) => s + it.quantity, 0);
                     return (
                       <tr
                         key={ord.id}

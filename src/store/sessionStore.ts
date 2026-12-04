@@ -248,7 +248,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
           return {
             valid: true,
-            isRepeatScan: Boolean(fbRes.isRepeatScan),
+            isRepeatScan: false,
             message: fbRes.message || 'Table session verified successfully.',
           };
         }

@@ -1,6 +1,7 @@
 // ====================================================================
-// RESTO OS - Cryptographic & High-Contrast QR Code Service
-// Produces deterministic SVG vector paths & PNG data URLs reliably
+// RESTO OS - Cryptographic QR Code Service (SVG & PNG Generation)
+// Reliable local QR generation with high-contrast quiet zones,
+// validation, deduplication, PNG download, and URL builders.
 // ====================================================================
 
 export interface QRVerificationResult {
@@ -14,373 +15,471 @@ export interface QRVerificationResult {
   repeatRequestId?: string;
 }
 
-export interface QRValidationResult {
-  valid: boolean;
-  normalized: string;
-  reason?: string;
-}
-
-export interface QRCodeAssets {
+export interface QRGenerationResult {
+  ok: boolean;
   content: string;
-  moduleCount: number;
-  quietZone: number;
-  svgViewBox: string;
-  svgPath: string;
-  svgString: string;
-  svgDataUrl: string;
   pngDataUrl: string;
+  svgMarkup: string;
+  error?: string;
 }
 
-const DEFAULT_PUBLIC_ORIGIN = 'https://restoos-kohl.vercel.app';
-const QR_DARK_COLOR = '#0B1220';
-const QR_LIGHT_COLOR = '#FFFFFF';
-const QR_QUIET_ZONE = 3;
-const QR_PNG_WIDTH = 440;
+export interface FirestoreQRTokenValidation {
+  valid: boolean;
+  errors: string[];
+}
+
+export interface QRRenderOptions {
+  width?: number;
+  margin?: number;
+  darkColor?: string;
+  lightColor?: string;
+  errorCorrectionLevel?: 'L' | 'M' | 'Q' | 'H';
+}
+
+const DEFAULT_QR_OPTIONS: Required<QRRenderOptions> = {
+  width: 512,
+  margin: 4, // ISO/IEC 18004 standard 4-module quiet zone for fast mobile camera scanning
+  darkColor: '#000000',
+  lightColor: '#FFFFFF',
+  errorCorrectionLevel: 'M', // Optimal density & scannability for URLs on mobile cameras
+};
+
+// Maximum safe QR byte length for crisp mobile camera scanning
+const MAX_QR_CONTENT_LENGTH = 1800;
+
+type QRCodeModuleLike = {
+  toDataURL: (text: string, options?: Record<string, unknown>) => Promise<string>;
+  toString: (text: string, options?: Record<string, unknown>) => Promise<string>;
+};
+
+let qrModulePromise: Promise<QRCodeModuleLike> | null = null;
+
+async function loadQRCodeLib(): Promise<QRCodeModuleLike> {
+  if (!qrModulePromise) {
+    qrModulePromise = import('qrcode')
+      .then((mod: any) => {
+        const lib: QRCodeModuleLike =
+          mod?.default && typeof mod.default.toDataURL === 'function'
+            ? mod.default
+            : mod;
+        if (!lib || typeof lib.toDataURL !== 'function' || typeof lib.toString !== 'function') {
+          throw new Error('QR code generator library failed to initialize.');
+        }
+        return lib;
+      })
+      .catch((err) => {
+        // Reset cached promise so a transient chunk-load failure can be retried
+        qrModulePromise = null;
+        throw err;
+      });
+  }
+  return qrModulePromise;
+}
+
+// Cache & in-flight deduplication to avoid duplicate QR generation work
+const qrAssetCache = new Map<string, QRGenerationResult>();
+const inFlightRequests = new Map<string, Promise<QRGenerationResult>>();
+const MAX_CACHE_ENTRIES = 200;
+
+function makeCacheKey(content: string, opts: Required<QRRenderOptions>): string {
+  return `${content}|${opts.width}|${opts.margin}|${opts.darkColor}|${opts.lightColor}|${opts.errorCorrectionLevel}`;
+}
+
+function setBoundedCache(key: string, value: QRGenerationResult) {
+  if (qrAssetCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = qrAssetCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      qrAssetCache.delete(oldestKey);
+    }
+  }
+  qrAssetCache.set(key, value);
+}
+
+/**
+ * Resolve a safe base origin for generating scannable QR destination URLs.
+ */
+export function resolveQRBaseOrigin(explicitOrigin?: string): string {
+  const candidate =
+    explicitOrigin?.trim() ||
+    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
+  if (!candidate) {
+    return '';
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Validates raw QR content (either an http(s) URL, upi:// URI, or non-empty code)
+ */
+export function validateQRContent(
+  content: string,
+  options?: { requireHttpUrl?: boolean }
+): { valid: boolean; normalized: string; error?: string } {
+  if (typeof content !== 'string') {
+    return { valid: false, normalized: '', error: 'QR content is missing.' };
+  }
+  const normalized = content.trim();
+  if (!normalized) {
+    return { valid: false, normalized: '', error: 'QR content cannot be empty.' };
+  }
+  if (normalized.length > MAX_QR_CONTENT_LENGTH) {
+    return {
+      valid: false,
+      normalized: '',
+      error: `QR content exceeds maximum scannable length (${MAX_QR_CONTENT_LENGTH} characters).`,
+    };
+  }
+  if (options?.requireHttpUrl) {
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return { valid: false, normalized: '', error: 'QR destination URL must use http:// or https://.' };
+      }
+      if (!parsed.hostname) {
+        return { valid: false, normalized: '', error: 'QR destination URL is missing a valid hostname.' };
+      }
+    } catch {
+      return { valid: false, normalized: '', error: 'QR destination URL is malformed.' };
+    }
+  }
+  return { valid: true, normalized };
+}
+
+/**
+ * Build canonical scannable Table QR destination URL
+ */
+export function buildTableQRUrl(params: {
+  origin?: string;
+  restaurantId?: string;
+  tableId?: string;
+  tokenHash?: string;
+}): { ok: boolean; url: string; error?: string } {
+  const baseOrigin = resolveQRBaseOrigin(params.origin);
+  if (!baseOrigin) {
+    return { ok: false, url: '', error: 'Unable to determine a valid web origin for the Table QR URL.' };
+  }
+  const restaurantId = (params.restaurantId || '').trim();
+  const tableId = (params.tableId || '').trim();
+  const tokenHash = (params.tokenHash || '').trim();
+
+  if (!restaurantId) {
+    return { ok: false, url: '', error: 'Missing restaurant ID for Table QR.' };
+  }
+  if (!tableId) {
+    return { ok: false, url: '', error: 'Missing table ID for Table QR.' };
+  }
+  if (!tokenHash) {
+    return { ok: false, url: '', error: 'QR token has not been generated for this table yet.' };
+  }
+
+  const url = `${baseOrigin}/order?restaurantId=${encodeURIComponent(restaurantId)}&tableId=${encodeURIComponent(tableId)}&token=${encodeURIComponent(tokenHash)}`;
+  const check = validateQRContent(url, { requireHttpUrl: true });
+  if (!check.valid) {
+    return { ok: false, url: '', error: check.error };
+  }
+  return { ok: true, url: check.normalized };
+}
+
+/**
+ * Build canonical scannable Restaurant Showcase QR destination URL
+ */
+export function buildRestaurantQRUrl(params: {
+  origin?: string;
+  restaurantId?: string;
+}): { ok: boolean; url: string; error?: string } {
+  const baseOrigin = resolveQRBaseOrigin(params.origin);
+  if (!baseOrigin) {
+    return { ok: false, url: '', error: 'Unable to determine a valid web origin for the Restaurant QR URL.' };
+  }
+  const restaurantId = (params.restaurantId || '').trim();
+  if (!restaurantId) {
+    return { ok: false, url: '', error: 'Missing restaurant ID for Restaurant QR.' };
+  }
+  const url = `${baseOrigin}/home?restaurantId=${encodeURIComponent(restaurantId)}`;
+  return { ok: true, url };
+}
+
+/**
+ * Build canonical scannable Customer Digital Menu QR destination URL
+ */
+export function buildMenuQRUrl(params: {
+  origin?: string;
+  restaurantId?: string;
+}): { ok: boolean; url: string; error?: string } {
+  const baseOrigin = resolveQRBaseOrigin(params.origin);
+  if (!baseOrigin) {
+    return { ok: false, url: '', error: 'Unable to determine a valid web origin for the Menu QR URL.' };
+  }
+  const restaurantId = (params.restaurantId || '').trim();
+  if (!restaurantId) {
+    return { ok: false, url: '', error: 'Missing restaurant ID for Customer Menu QR.' };
+  }
+  const url = `${baseOrigin}/menu?restaurantId=${encodeURIComponent(restaurantId)}`;
+  return { ok: true, url };
+}
+
+/**
+ * Validate Firestore qrTokens document payload against firestore.rules schema constraints
+ * so broken or incomplete QR records are never stored.
+ */
+export function validateFirestoreQRTokenPayload(payload: {
+  tokenId?: string;
+  restaurantId?: string;
+  tableId?: string;
+  tableNumber?: string;
+  tokenHash?: string;
+  isRevoked?: boolean;
+  qrImageUrl?: string;
+}): FirestoreQRTokenValidation {
+  const errors: string[] = [];
+
+  if (!payload.tokenId || typeof payload.tokenId !== 'string' || payload.tokenId.length > 50) {
+    errors.push('tokenId must be a non-empty string up to 50 characters.');
+  }
+  if (!payload.restaurantId || typeof payload.restaurantId !== 'string' || payload.restaurantId.length > 50) {
+    errors.push('restaurantId must be a non-empty string up to 50 characters.');
+  }
+  if (!payload.tableId || typeof payload.tableId !== 'string' || payload.tableId.length > 50) {
+    errors.push('tableId must be a non-empty string up to 50 characters.');
+  }
+  if (!payload.tableNumber || typeof payload.tableNumber !== 'string' || payload.tableNumber.length > 20) {
+    errors.push('tableNumber must be a non-empty string up to 20 characters.');
+  }
+  if (!payload.tokenHash || typeof payload.tokenHash !== 'string' || payload.tokenHash.length > 128) {
+    errors.push('tokenHash must be a non-empty string up to 128 characters.');
+  }
+  if (typeof payload.isRevoked !== 'boolean') {
+    errors.push('isRevoked must be a boolean.');
+  }
+  if (
+    payload.qrImageUrl !== undefined &&
+    payload.qrImageUrl !== null &&
+    (typeof payload.qrImageUrl !== 'string' ||
+      payload.qrImageUrl.length < 5 ||
+      payload.qrImageUrl.length > 500)
+  ) {
+    errors.push('qrImageUrl, when provided, must be between 5 and 500 characters.');
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Generates a compact Firestore-compliant tokenId (guaranteed <= 50 chars)
+ */
+export function createSafeQRTokenId(prefix: string, tableId: string, suffix?: string): string {
+  const cleanPrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 10);
+  const cleanTable = tableId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 18);
+  const cleanSuffix = (suffix || Math.random().toString(36).slice(2, 10))
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 16);
+  const combined = `${cleanPrefix}-${cleanTable}-${cleanSuffix}`;
+  return combined.slice(0, 50);
+}
+
+/**
+ * Ensures SVG output scales cleanly inside responsive containers while preserving
+ * crisp module edges and pure white quiet-zone contrast.
+ */
+function normalizeQrSvg(rawSvg: string, lightColor: string): string {
+  const trimmed = rawSvg.trim();
+  if (!trimmed.startsWith('<svg')) {
+    return '';
+  }
+  return trimmed.replace(
+    /<svg\b([^>]*)>/i,
+    `<svg$1 role="img" style="width:100%;height:100%;display:block;background:${lightColor};shape-rendering:crispEdges;">`
+  );
+}
 
 export class QRService {
-  private static assetCache: Map<string, Promise<QRCodeAssets>> = new Map();
-  private static qrcodeModulePromise: Promise<any> | null = null;
-
-  private static async getQRCodeModule(): Promise<any> {
-    if (!this.qrcodeModulePromise) {
-      this.qrcodeModulePromise = import('qrcode')
-        .then((mod: any) => {
-          const resolved = mod?.default && typeof mod.default.create === 'function' ? mod.default : mod;
-          if (!resolved || typeof resolved.create !== 'function') {
-            throw new Error('QR code library failed to initialize.');
-          }
-          return resolved;
-        })
-        .catch((err) => {
-          this.qrcodeModulePromise = null;
-          throw err;
-        });
-    }
-    return this.qrcodeModulePromise;
-  }
-
-  private static resolveOrigin(explicitOrigin?: string): string {
-    if (explicitOrigin && explicitOrigin.trim()) {
-      return explicitOrigin.trim().replace(/\/+$/, '');
-    }
-    if (typeof window !== 'undefined' && window.location?.origin) {
-      return window.location.origin.replace(/\/+$/, '');
-    }
-    return DEFAULT_PUBLIC_ORIGIN;
-  }
-
   /**
-   * Builds canonical Table Ordering QR URL
+   * Clears cached generated QR assets (useful for retry or testing).
    */
-  public static buildTableOrderUrl(params: {
-    restaurantId: string;
-    tableId: string;
-    tokenHash: string;
-    origin?: string;
-  }): string {
-    const restId = (params.restaurantId || '').trim();
-    const tableId = (params.tableId || '').trim();
-    const tokenHash = (params.tokenHash || '').trim();
-    if (!restId || !tableId || !tokenHash) return '';
-
-    const base = this.resolveOrigin(params.origin);
-    return `${base}/order?restaurantId=${encodeURIComponent(restId)}&tableId=${encodeURIComponent(
-      tableId
-    )}&token=${encodeURIComponent(tokenHash)}`;
-  }
-
-  /**
-   * Builds canonical Restaurant Entry QR URL
-   */
-  public static buildRestaurantQrUrl(params: {
-    restaurantId: string;
-    origin?: string;
-  }): string {
-    const restId = (params.restaurantId || '').trim();
-    if (!restId) return '';
-    const base = this.resolveOrigin(params.origin);
-    return `${base}/home?restaurantId=${encodeURIComponent(restId)}`;
-  }
-
-  /**
-   * Builds canonical Customer Menu QR URL
-   */
-  public static buildMenuQrUrl(params: {
-    restaurantId: string;
-    origin?: string;
-  }): string {
-    const restId = (params.restaurantId || '').trim();
-    if (!restId) return '';
-    const base = this.resolveOrigin(params.origin);
-    return `${base}/menu?restaurantId=${encodeURIComponent(restId)}`;
-  }
-
-  /**
-   * Validates QR payload strings (HTTP(S) URLs, UPI payment URIs, or alphanumeric voucher codes)
-   */
-  public static validateQRContent(rawContent: string | null | undefined): QRValidationResult {
-    if (typeof rawContent !== 'string') {
-      return { valid: false, normalized: '', reason: 'QR content is missing.' };
-    }
-
-    const content = rawContent.trim();
+  public static clearCache(content?: string): void {
     if (!content) {
-      return { valid: false, normalized: '', reason: 'QR content cannot be empty.' };
+      qrAssetCache.clear();
+      return;
     }
-
-    if (content.length > 2048) {
-      return { valid: false, normalized: '', reason: 'QR payload exceeds safe length limit.' };
-    }
-
-    const lower = content.toLowerCase();
-    if (lower.startsWith('javascript:') || lower.startsWith('data:') || lower.startsWith('vbscript:')) {
-      return { valid: false, normalized: '', reason: 'Unsupported or unsafe QR URI scheme.' };
-    }
-
-    if (content.includes('undefined') || content.includes('null')) {
-      try {
-        const parsed = new URL(content);
-        for (const [, v] of parsed.searchParams.entries()) {
-          if (v === 'undefined' || v === 'null' || v.trim() === '') {
-            return {
-              valid: false,
-              normalized: '',
-              reason: 'QR link is missing required restaurant, table, or token parameters.',
-            };
-          }
-        }
-      } catch {
-        // Non-URL code string handled below
+    for (const key of Array.from(qrAssetCache.keys())) {
+      if (key.startsWith(`${content}|`)) {
+        qrAssetCache.delete(key);
       }
     }
-
-    if (/^https?:\/\//i.test(content)) {
-      try {
-        const parsed = new URL(content);
-        if (!parsed.hostname) {
-          return { valid: false, normalized: '', reason: 'QR URL must include a valid host.' };
-        }
-        return { valid: true, normalized: parsed.toString() };
-      } catch {
-        return { valid: false, normalized: '', reason: 'QR link is not a valid HTTP/HTTPS URL.' };
-      }
-    }
-
-    if (lower.startsWith('upi://')) {
-      try {
-        const queryIdx = content.indexOf('?');
-        const params = new URLSearchParams(queryIdx >= 0 ? content.slice(queryIdx + 1) : '');
-        const pa = (params.get('pa') || '').trim();
-        if (!pa || !pa.includes('@')) {
-          return { valid: false, normalized: '', reason: 'UPI payment QR requires a valid merchant UPI ID (pa).' };
-        }
-        return { valid: true, normalized: content };
-      } catch {
-        return { valid: false, normalized: '', reason: 'Invalid UPI payment URI format.' };
-      }
-    }
-
-    // Voucher / redemption codes or custom short payloads
-    if (content.includes('://')) {
-      return { valid: false, normalized: '', reason: 'Unsupported URL protocol in QR data.' };
-    }
-
-    return { valid: true, normalized: content };
-  }
-
-  private static buildSvgPathFromModules(
-    size: number,
-    data: Uint8Array | number[],
-    quietZone: number
-  ): string {
-    const parts: string[] = [];
-    for (let r = 0; r < size; r++) {
-      let runStart = -1;
-      for (let c = 0; c <= size; c++) {
-        const isDark = c < size ? Boolean(data[r * size + c]) : false;
-        if (isDark && runStart === -1) {
-          runStart = c;
-        } else if (!isDark && runStart !== -1) {
-          const width = c - runStart;
-          parts.push(`M${runStart + quietZone} ${r + quietZone}h${width}v1h-${width}z`);
-          runStart = -1;
-        }
-      }
-    }
-    return parts.join('');
-  }
-
-  private static buildSvgDocument(viewBoxSize: number, pathData: string): string {
-    return (
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewBoxSize} ${viewBoxSize}" shape-rendering="crispEdges" role="img" aria-label="QR Code">` +
-      `<rect width="${viewBoxSize}" height="${viewBoxSize}" fill="${QR_LIGHT_COLOR}"/>` +
-      `<path d="${pathData}" fill="${QR_DARK_COLOR}"/>` +
-      `</svg>`
-    );
-  }
-
-  private static renderCanvasPngFallback(
-    size: number,
-    data: Uint8Array | number[],
-    quietZone: number
-  ): string {
-    if (typeof document === 'undefined') return '';
-    const canvas = document.createElement('canvas');
-    const totalModules = size + quietZone * 2;
-    const scale = Math.max(4, Math.floor(QR_PNG_WIDTH / totalModules));
-    const dim = totalModules * scale;
-    canvas.width = dim;
-    canvas.height = dim;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return '';
-
-    ctx.fillStyle = QR_LIGHT_COLOR;
-    ctx.fillRect(0, 0, dim, dim);
-    ctx.fillStyle = QR_DARK_COLOR;
-
-    for (let r = 0; r < size; r++) {
-      for (let c = 0; c < size; c++) {
-        if (data[r * size + c]) {
-          ctx.fillRect((c + quietZone) * scale, (r + quietZone) * scale, scale, scale);
-        }
-      }
-    }
-    return canvas.toDataURL('image/png');
   }
 
   /**
-   * Generates a 256-bit cryptographic daily hash token for a table
+   * Generates a 256-bit cryptographic hash token for a table
    */
   public static async generateDailyTokenHash(
     restaurantId: string,
     tableId: string,
     dateStr: string
   ): Promise<string> {
-    const raw = `${restaurantId}:${tableId}:${dateStr}:${crypto.randomUUID()}`;
-    const encoder = new TextEncoder();
-    const data = encoder.encode(raw);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+    const nonce =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 14)}`;
+    const raw = `${restaurantId}:${tableId}:${dateStr}:${nonce}`;
+    if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
+      const encoder = new TextEncoder();
+      const data = encoder.encode(raw);
+      const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return `qr-${tableId}-${dateStr}-${Math.random().toString(36).slice(2, 12)}`;
   }
 
   /**
-   * Generates crisp high-contrast SVG & PNG QR code assets with deduplicated caching.
-   * Throws descriptive error on invalid input so callers can show Retry states.
+   * Generates BOTH high-resolution PNG Data URL and crisp SVG markup in a single deduplicated call.
+   * Guarantees valid non-empty output or returns a structured error (never silent blank state).
    */
-  public static async generateQRCodeAssets(
+  public static async generateQRAssets(
     contentUrl: string,
-    options?: { forceRefresh?: boolean }
-  ): Promise<QRCodeAssets> {
-    const validation = this.validateQRContent(contentUrl);
+    options?: QRRenderOptions & { requireHttpUrl?: boolean; bypassCache?: boolean }
+  ): Promise<QRGenerationResult> {
+    const validation = validateQRContent(contentUrl, {
+      requireHttpUrl: options?.requireHttpUrl,
+    });
     if (!validation.valid) {
-      throw new Error(validation.reason || 'Invalid QR content.');
-    }
-
-    const normalized = validation.normalized;
-    if (options?.forceRefresh) {
-      this.assetCache.delete(normalized);
-    }
-
-    const cached = this.assetCache.get(normalized);
-    if (cached) {
-      return cached;
-    }
-
-    const job = (async (): Promise<QRCodeAssets> => {
-      const QRCode = await this.getQRCodeModule();
-      const matrix = QRCode.create(normalized, { errorCorrectionLevel: 'H' });
-      const moduleCount = Number(matrix?.modules?.size || 0);
-      const moduleData = matrix?.modules?.data as Uint8Array | undefined;
-
-      if (!moduleCount || !moduleData) {
-        throw new Error('Unable to encode QR matrix modules.');
-      }
-
-      const viewBoxSize = moduleCount + QR_QUIET_ZONE * 2;
-      const svgPath = this.buildSvgPathFromModules(moduleCount, moduleData, QR_QUIET_ZONE);
-      const svgString = this.buildSvgDocument(viewBoxSize, svgPath);
-      const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgString)}`;
-
-      let pngDataUrl = '';
-      if (typeof QRCode.toDataURL === 'function') {
-        try {
-          pngDataUrl = await QRCode.toDataURL(normalized, {
-            width: QR_PNG_WIDTH,
-            margin: QR_QUIET_ZONE,
-            color: {
-              dark: QR_DARK_COLOR,
-              light: QR_LIGHT_COLOR,
-            },
-            errorCorrectionLevel: 'H',
-          });
-        } catch {
-          pngDataUrl = this.renderCanvasPngFallback(moduleCount, moduleData, QR_QUIET_ZONE);
-        }
-      } else {
-        pngDataUrl = this.renderCanvasPngFallback(moduleCount, moduleData, QR_QUIET_ZONE);
-      }
-
-      if (!pngDataUrl || !pngDataUrl.startsWith('data:image/png')) {
-        pngDataUrl = this.renderCanvasPngFallback(moduleCount, moduleData, QR_QUIET_ZONE);
-      }
-
       return {
-        content: normalized,
-        moduleCount,
-        quietZone: QR_QUIET_ZONE,
-        svgViewBox: `0 0 ${viewBoxSize} ${viewBoxSize}`,
-        svgPath,
-        svgString,
-        svgDataUrl,
-        pngDataUrl,
+        ok: false,
+        content: '',
+        pngDataUrl: '',
+        svgMarkup: '',
+        error: validation.error || 'Invalid QR content.',
       };
+    }
+
+    const opts: Required<QRRenderOptions> = {
+      width: options?.width ?? DEFAULT_QR_OPTIONS.width,
+      margin: options?.margin ?? DEFAULT_QR_OPTIONS.margin,
+      darkColor: options?.darkColor ?? DEFAULT_QR_OPTIONS.darkColor,
+      lightColor: options?.lightColor ?? DEFAULT_QR_OPTIONS.lightColor,
+      errorCorrectionLevel:
+        options?.errorCorrectionLevel ?? DEFAULT_QR_OPTIONS.errorCorrectionLevel,
+    };
+
+    const cacheKey = makeCacheKey(validation.normalized, opts);
+    if (!options?.bypassCache) {
+      const cached = qrAssetCache.get(cacheKey);
+      if (cached && cached.ok && cached.pngDataUrl && cached.svgMarkup) {
+        return cached;
+      }
+      const inFlight = inFlightRequests.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
+    }
+
+    const task = (async (): Promise<QRGenerationResult> => {
+      try {
+        const QRCode = await loadQRCodeLib();
+        const qrLibOptions = {
+          width: opts.width,
+          margin: opts.margin,
+          color: {
+            dark: opts.darkColor,
+            light: opts.lightColor,
+          },
+          errorCorrectionLevel: opts.errorCorrectionLevel,
+        };
+
+        const [pngDataUrl, rawSvg] = await Promise.all([
+          QRCode.toDataURL(validation.normalized, { ...qrLibOptions, type: 'image/png' }),
+          QRCode.toString(validation.normalized, { ...qrLibOptions, type: 'svg' }),
+        ]);
+
+        const svgMarkup = normalizeQrSvg(rawSvg, opts.lightColor);
+        const isValidPng =
+          typeof pngDataUrl === 'string' && pngDataUrl.startsWith('data:image/png;base64,') && pngDataUrl.length > 100;
+        const isValidSvg = typeof svgMarkup === 'string' && svgMarkup.includes('<svg') && svgMarkup.includes('</svg>');
+
+        if (!isValidPng || !isValidSvg) {
+          return {
+            ok: false,
+            content: validation.normalized,
+            pngDataUrl: isValidPng ? pngDataUrl : '',
+            svgMarkup: isValidSvg ? svgMarkup : '',
+            error: 'Generated QR image data was incomplete. Please retry.',
+          };
+        }
+
+        const result: QRGenerationResult = {
+          ok: true,
+          content: validation.normalized,
+          pngDataUrl,
+          svgMarkup,
+        };
+        setBoundedCache(cacheKey, result);
+        return result;
+      } catch (err) {
+        console.error('[QRService] Failed to generate QR code:', err);
+        return {
+          ok: false,
+          content: validation.normalized,
+          pngDataUrl: '',
+          svgMarkup: '',
+          error: err instanceof Error ? err.message : 'Unable to generate QR code.',
+        };
+      } finally {
+        inFlightRequests.delete(cacheKey);
+      }
     })();
 
-    this.assetCache.set(normalized, job);
-    try {
-      return await job;
-    } catch (err) {
-      this.assetCache.delete(normalized);
-      throw err;
-    }
+    inFlightRequests.set(cacheKey, task);
+    return task;
   }
 
   /**
-   * Generates a high-resolution QR Code PNG Data URL for download or display
+   * Generates a high-resolution PNG QR Code Data URL for print or display.
+   * Preserved for backward compatibility with existing callers.
    */
-  public static async generateQRCodeDataUrl(contentUrl: string): Promise<string> {
-    try {
-      const assets = await this.generateQRCodeAssets(contentUrl);
-      return assets.pngDataUrl;
-    } catch (err) {
-      console.error('Error generating QR code PNG:', err);
-      return '';
-    }
+  public static async generateQRCodeDataUrl(
+    contentUrl: string,
+    options?: QRRenderOptions
+  ): Promise<string> {
+    const result = await this.generateQRAssets(contentUrl, options);
+    return result.ok ? result.pngDataUrl : '';
   }
 
   /**
-   * Generates a crisp vector SVG string for QR display
+   * Generates crisp vector SVG QR Code markup for lossless display and print.
    */
-  public static async generateQRCodeSvg(contentUrl: string): Promise<string> {
-    try {
-      const assets = await this.generateQRCodeAssets(contentUrl);
-      return assets.svgString;
-    } catch (err) {
-      console.error('Error generating QR code SVG:', err);
-      return '';
-    }
+  public static async generateQRCodeSvg(
+    contentUrl: string,
+    options?: QRRenderOptions
+  ): Promise<string> {
+    const result = await this.generateQRAssets(contentUrl, options);
+    return result.ok ? result.svgMarkup : '';
   }
 
   /**
-   * Triggers safe browser download of a QR PNG asset
+   * Downloads a generated PNG Data URL cleanly with a sanitized filename.
    */
-  public static downloadPng(pngDataUrl: string, filename: string): boolean {
-    if (!pngDataUrl || typeof document === 'undefined') return false;
-    const safeName = filename.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'resto-qr.png';
+  public static downloadPngDataUrl(pngDataUrl: string, fileName: string): boolean {
+    if (
+      typeof document === 'undefined' ||
+      !pngDataUrl ||
+      !pngDataUrl.startsWith('data:image/png;base64,')
+    ) {
+      return false;
+    }
+    const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '-');
+    const finalName = safeName.endsWith('.png') ? safeName : `${safeName}.png`;
     const link = document.createElement('a');
     link.href = pngDataUrl;
-    link.download = safeName.endsWith('.png') ? safeName : `${safeName}.png`;
+    link.download = finalName;
+    link.rel = 'noopener';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -388,33 +487,101 @@ export class QRService {
   }
 
   /**
-   * Copies text safely to clipboard with textarea fallback
+   * Prints a single standalone QR standee card without using window.open()
+   * (uses a hidden print iframe so it works inside sandboxed iframes too).
    */
-  public static async copyText(value: string): Promise<boolean> {
-    if (!value || typeof window === 'undefined') return false;
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(value);
-        return true;
-      }
-    } catch {
-      // Fallback below
-    }
-
-    try {
-      const textarea = document.createElement('textarea');
-      textarea.value = value;
-      textarea.setAttribute('readonly', 'true');
-      textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
-      document.body.appendChild(textarea);
-      textarea.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(textarea);
-      return ok;
-    } catch {
+  public static printSingleQRCard(params: {
+    title: string;
+    subtitle?: string;
+    restaurantName: string;
+    qrDataUrl: string;
+    footerNote?: string;
+    url?: string;
+  }): boolean {
+    if (typeof document === 'undefined' || !params.qrDataUrl) {
       return false;
     }
+
+    const escapeHtml = (value: string) =>
+      value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (!doc) {
+      document.body.removeChild(iframe);
+      window.print();
+      return true;
+    }
+
+    doc.open();
+    doc.write(`<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>${escapeHtml(params.title)} – ${escapeHtml(params.restaurantName)}</title>
+    <style>
+      body { margin: 0; padding: 32px; font-family: system-ui, -apple-system, sans-serif; background: #fff; color: #0f172a; display: flex; justify-content: center; }
+      .card { width: 340px; border: 2px solid #0f172a; border-radius: 20px; padding: 28px 24px; text-align: center; background: #fff; }
+      .badge { display: inline-block; background: #0f172a; color: #fff; padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 800; letter-spacing: 0.06em; margin-bottom: 14px; }
+      .qr-box { background: #fff; padding: 14px; border: 2px solid #0f172a; border-radius: 16px; display: inline-block; margin: 8px 0 16px; }
+      .qr-box img { width: 240px; height: 240px; display: block; }
+      h1 { margin: 0 0 6px; font-size: 19px; font-weight: 800; }
+      p { margin: 0 0 6px; font-size: 13px; color: #475569; }
+      .foot { margin-top: 12px; padding-top: 10px; border-top: 1px dashed #cbd5e1; font-size: 11px; color: #64748b; word-break: break-all; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge">${escapeHtml(params.title)}</div>
+      <div class="qr-box">
+        <img src="${params.qrDataUrl}" alt="${escapeHtml(params.title)} QR Code" />
+      </div>
+      <h1>${escapeHtml(params.restaurantName)}</h1>
+      ${params.subtitle ? `<p>${escapeHtml(params.subtitle)}</p>` : ''}
+      <p><strong>Scan with your phone camera</strong></p>
+      ${params.footerNote ? `<div class="foot">${escapeHtml(params.footerNote)}</div>` : ''}
+    </div>
+  </body>
+</html>`);
+    doc.close();
+
+    const triggerPrint = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        window.print();
+      } finally {
+        setTimeout(() => {
+          if (iframe.parentNode) {
+            iframe.parentNode.removeChild(iframe);
+          }
+        }, 1000);
+      }
+    };
+
+    const img = doc.querySelector('img');
+    if (img && !img.complete) {
+      img.onload = triggerPrint;
+      img.onerror = triggerPrint;
+    } else {
+      setTimeout(triggerPrint, 100);
+    }
+
+    return true;
   }
 
   /**

@@ -51,14 +51,6 @@
     break-inside: avoid;
     page-break-inside: avoid;
   }
-  body[data-print-single="true"] .print-qr-candidate:not([data-print-active="true"]) {
-    display: none !important;
-  }
-  body[data-print-single="true"] .print-qr-candidate[data-print-active="true"] {
-    margin: 24px auto !important;
-    max-width: 380px !important;
-    box-shadow: none !important;
-  }
 }
 
 /* Subtle pulses & badges */

@@ -3,7 +3,7 @@
 // Handles table state, cryptographic QR verification & dining sessions
 // ====================================================================
 
-import { auth, db, handleFirestoreError, isFirebaseConfigured, OperationType } from '../../lib/firebase';
+import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   collection,
   doc,
@@ -29,6 +29,7 @@ import {
 import { TableStatus } from '../../types';
 import { notificationEventService } from './notificationEventService';
 import { getTodayDateString } from '../../utils/date';
+import { validateFirestoreQRTokenPayload } from '../qrService';
 
 export class TableRepository {
   /**
@@ -73,99 +74,6 @@ export class TableRepository {
     );
   }
 
-  private static assertFirebaseSession(): void {
-    if (isFirebaseConfigured() && !auth?.currentUser) {
-      throw new Error(
-        'Your admin Firebase session is not active. Please sign out and log in again with your Owner or Admin account.'
-      );
-    }
-  }
-
-  private static throwContextualWriteError(
-    err: unknown,
-    operationType: OperationType,
-    path: string,
-    restaurantId?: string
-  ): never {
-    handleFirestoreError(err, operationType, path);
-    const code = (err as any)?.code || '';
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    if (code === 'permission-denied' || rawMsg.toLowerCase().includes('missing or insufficient permissions')) {
-      const restNote = restaurantId ? ` for restaurant "${restaurantId}"` : '';
-      throw new Error(
-        `Permission denied writing ${path}${restNote}. Ensure your account is signed in with an active Owner or Admin role assigned to this restaurant.`
-      );
-    }
-    if (code === 'unavailable' || rawMsg.toLowerCase().includes('offline')) {
-      throw new Error('Network unavailable while saving QR data to Firebase. Check your connection and retry.');
-    }
-    throw err instanceof Error ? err : new Error(rawMsg);
-  }
-
-  /**
-   * Ensure parent restaurant & physical table documents exist in Firestore before issuing QR tokens,
-   * so cross-device QR scans never fail with TABLE_NOT_FOUND.
-   */
-  public static async ensureRestaurantAndTable(params: {
-    restaurant: {
-      restaurantId: string;
-      name: string;
-      address: string;
-      city: string;
-      phone: string;
-      currency: string;
-      tagline?: string;
-    };
-    table: FirestoreRestaurantTable;
-  }): Promise<void> {
-    if (!db) return;
-    this.assertFirebaseSession();
-
-    const restId = params.restaurant.restaurantId.trim().slice(0, 50);
-    if (!restId) {
-      throw new Error('Cannot persist table QR without a valid restaurant ID.');
-    }
-
-    try {
-      const restRef = doc(db, 'restaurants', restId);
-      const restSnap = await getDoc(restRef).catch(() => null);
-      if (restSnap && !restSnap.exists()) {
-        await setDoc(restRef, {
-          restaurantId: restId,
-          name: (params.restaurant.name || 'Restaurant').trim().slice(0, 100),
-          address: (params.restaurant.address || 'Main Street').trim().slice(0, 200),
-          city: (params.restaurant.city || 'Bengaluru').trim().slice(0, 100),
-          phone: (params.restaurant.phone || '+91 00000 00000').trim().slice(0, 25),
-          currency: (params.restaurant.currency || 'INR').trim().slice(0, 10),
-          isActive: true,
-          ...(params.restaurant.tagline ? { tagline: params.restaurant.tagline.trim().slice(0, 200) } : {}),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }).catch(() => {
-          // Non-fatal if caller has 'admin' role (restaurants create requires 'owner' or 'master_admin')
-        });
-      }
-    } catch {
-      // Non-fatal baseline check
-    }
-
-    const tableRef = doc(db, 'restaurantTables', params.table.tableId);
-    let tableExists = false;
-    try {
-      const tableSnap = await getDoc(tableRef);
-      tableExists = tableSnap.exists();
-    } catch {
-      tableExists = false;
-    }
-
-    if (!tableExists) {
-      await this.upsertTable({
-        ...params.table,
-        restaurantId: restId,
-      });
-    }
-  }
-
   /**
    * Update table status (e.g. AVAILABLE, OCCUPIED, PAYMENT_PENDING, CLEANING)
    */
@@ -187,11 +95,7 @@ export class TableRepository {
     if (currentWaiterId !== undefined) {
       updatePayload.currentWaiterId = currentWaiterId;
     }
-    try {
-      await updateDoc(tableRef, updatePayload);
-    } catch (err) {
-      this.throwContextualWriteError(err, OperationType.UPDATE, `restaurantTables/${tableId}`, restaurantId);
-    }
+    await updateDoc(tableRef, updatePayload);
   }
 
   /**
@@ -297,110 +201,100 @@ export class TableRepository {
    */
   public static async upsertTable(table: FirestoreRestaurantTable): Promise<void> {
     if (!db) return;
-    this.assertFirebaseSession();
-    const safeTableId = table.tableId.trim().slice(0, 50);
-    const safeRestId = table.restaurantId.trim().slice(0, 50);
-    const safeTableNum = table.tableNumber.trim().slice(0, 20);
-    if (!safeTableId || !safeRestId || !safeTableNum) {
-      throw new Error('Cannot save table: missing tableId, restaurantId, or tableNumber.');
-    }
-
-    const payload: Record<string, any> = {
-      tableId: safeTableId,
-      restaurantId: safeRestId,
-      tableNumber: safeTableNum,
-      seatingCapacity: Math.max(1, Math.min(100, Number(table.seatingCapacity) || 4)),
-      status: table.status || 'AVAILABLE',
-      isActive: table.isActive !== false,
-      createdAt: table.createdAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (typeof table.floorArea === 'string' && table.floorArea.trim().length > 0) {
-      payload.floorArea = table.floorArea.trim().slice(0, 50);
-    }
-    if (typeof table.currentWaiterId === 'string' && table.currentWaiterId.trim().length > 0) {
-      payload.currentWaiterId = table.currentWaiterId.trim().slice(0, 50);
-    }
-    if (typeof table.currentSessionId === 'string' && table.currentSessionId.trim().length > 0) {
-      payload.currentSessionId = table.currentSessionId.trim().slice(0, 50);
-    }
-    try {
-      await setDoc(doc(db, 'restaurantTables', safeTableId), payload, { merge: true });
-    } catch (err) {
-      this.throwContextualWriteError(
-        err,
-        OperationType.WRITE,
-        `restaurantTables/${safeTableId}`,
-        safeRestId
-      );
-    }
+    await setDoc(
+      doc(db, 'restaurantTables', table.tableId),
+      {
+        ...table,
+        createdAt: table.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   }
 
   /**
-   * Persist QR token to Firestore cleanly within firestore.rules constraints
+   * Persist validated QR token document to Firestore (never writes incomplete/invalid records
+   * and avoids mutating immutable fields on existing tokens).
    */
   public static async saveQRToken(token: FirestoreQRToken): Promise<void> {
     if (!db) return;
-    this.assertFirebaseSession();
-    const safeTokenId = (token.tokenId || '').trim().slice(0, 50);
-    const safeRestId = (token.restaurantId || '').trim().slice(0, 50);
-    const safeTableId = (token.tableId || '').trim().slice(0, 50);
-    const safeTableNumber = (token.tableNumber || '').trim().slice(0, 20);
-    const safeTokenHash = (token.tokenHash || '').trim().slice(0, 128);
 
-    if (!safeTokenId || !safeRestId || !safeTableId || !safeTableNumber || !safeTokenHash) {
-      throw new Error('Cannot store incomplete QR token record: missing required QR fields.');
-    }
-
-    const payload: Record<string, any> = {
-      tokenId: safeTokenId,
-      restaurantId: safeRestId,
-      tableId: safeTableId,
-      tableNumber: safeTableNumber,
-      tokenHash: safeTokenHash,
+    const cleanPayload: Record<string, unknown> = {
+      tokenId: token.tokenId.trim(),
+      restaurantId: token.restaurantId.trim(),
+      tableId: token.tableId.trim(),
+      tableNumber: token.tableNumber.trim(),
+      tokenHash: token.tokenHash.trim(),
       isPermanent: Boolean(token.isPermanent),
+      validDate: token.validDate || getTodayDateString(),
       isRevoked: Boolean(token.isRevoked),
-      createdAt: token.createdAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
     };
-    if (typeof token.validDate === 'string' && token.validDate.trim().length > 0) {
-      payload.validDate = token.validDate.trim();
-    }
+
     if (token.expiresAt !== undefined && token.expiresAt !== null) {
-      payload.expiresAt = token.expiresAt;
+      cleanPayload.expiresAt = token.expiresAt;
     }
     if (
       typeof token.qrImageUrl === 'string' &&
       token.qrImageUrl.trim().length >= 5 &&
-      token.qrImageUrl.trim().length <= 500
+      token.qrImageUrl.trim().length <= 500 &&
+      !token.qrImageUrl.includes('api.qrserver.com')
     ) {
-      payload.qrImageUrl = token.qrImageUrl.trim();
+      cleanPayload.qrImageUrl = token.qrImageUrl.trim();
     }
-    if (typeof token.revokedReason === 'string' && token.revokedReason.trim().length > 0) {
-      payload.revokedReason = token.revokedReason.trim().slice(0, 200);
+
+    const validation = validateFirestoreQRTokenPayload({
+      tokenId: cleanPayload.tokenId as string,
+      restaurantId: cleanPayload.restaurantId as string,
+      tableId: cleanPayload.tableId as string,
+      tableNumber: cleanPayload.tableNumber as string,
+      tokenHash: cleanPayload.tokenHash as string,
+      isRevoked: cleanPayload.isRevoked as boolean,
+      qrImageUrl: cleanPayload.qrImageUrl as string | undefined,
+    });
+    if (!validation.valid) {
+      throw new Error(`Invalid QR token record: ${validation.errors.join(' ')}`);
     }
+
+    const tokenRef = doc(db, 'qrTokens', cleanPayload.tokenId as string);
     try {
-      await setDoc(doc(db, 'qrTokens', safeTokenId), payload);
+      const existingSnap = await getDoc(tokenRef).catch(() => null);
+      if (existingSnap && existingSnap.exists()) {
+        const existingData = existingSnap.data();
+        if (existingData?.tokenHash === cleanPayload.tokenHash) {
+          // Idempotent: identical token already persisted
+          return;
+        }
+      }
+
+      await setDoc(tokenRef, {
+        ...cleanPayload,
+        createdAt: token.createdAt || serverTimestamp(),
+      });
     } catch (err) {
-      this.throwContextualWriteError(err, OperationType.CREATE, `qrTokens/${safeTokenId}`, safeRestId);
+      handleFirestoreError(err, OperationType.CREATE, `qrTokens/${cleanPayload.tokenId}`);
+      throw err;
     }
   }
 
   /**
-   * Revoke QR token in Firestore without touching immutable token fields
+   * Revoke QR token in Firestore without modifying immutable token fields.
    */
   public static async revokeQRToken(tokenId: string, reason: string): Promise<void> {
     if (!db || !tokenId) return;
-    this.assertFirebaseSession();
+    const tokenRef = doc(db, 'qrTokens', tokenId);
     try {
-      await updateDoc(doc(db, 'qrTokens', tokenId), {
+      const snap = await getDoc(tokenRef).catch(() => null);
+      if (!snap || !snap.exists()) {
+        return;
+      }
+      await updateDoc(tokenRef, {
         isRevoked: true,
         revokedAt: serverTimestamp(),
-        revokedReason: (reason || 'Revoked by administrator').trim().slice(0, 200),
-        updatedAt: serverTimestamp(),
+        revokedReason: (reason || 'Revoked by administrator').slice(0, 200),
       });
     } catch (err) {
-      this.throwContextualWriteError(err, OperationType.UPDATE, `qrTokens/${tokenId}`);
+      handleFirestoreError(err, OperationType.UPDATE, `qrTokens/${tokenId}`);
+      throw err;
     }
   }
 
@@ -421,7 +315,6 @@ export class TableRepository {
         callback(tokens);
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'qrTokens');
         if (onError) onError(err);
       }
     );
@@ -595,20 +488,15 @@ export class TableRepository {
     updates: Partial<FirestoreRestaurant>
   ): Promise<void> {
     if (!db || !restaurantId) return;
-    this.assertFirebaseSession();
-    try {
-      await setDoc(
-        doc(db, 'restaurants', restaurantId),
-        {
-          ...updates,
-          restaurantId,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    } catch (err) {
-      this.throwContextualWriteError(err, OperationType.WRITE, `restaurants/${restaurantId}`, restaurantId);
-    }
+    await setDoc(
+      doc(db, 'restaurants', restaurantId),
+      {
+        ...updates,
+        restaurantId,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   }
 
   /**
@@ -643,7 +531,11 @@ export class TableRepository {
 
     try {
       const tokensRef = collection(db, 'qrTokens');
-      const q = query(tokensRef, where('tokenHash', '==', cleanToken), limit(5));
+      const q = query(
+        tokensRef,
+        where('tokenHash', '==', cleanToken),
+        where('isRevoked', '==', false)
+      );
       const snap = await getDocs(q);
 
       if (snap.empty) {
@@ -654,16 +546,8 @@ export class TableRepository {
         };
       }
 
-      const activeDoc = snap.docs.find((d) => d.data()?.isRevoked !== true);
-      if (!activeDoc) {
-        return {
-          valid: false,
-          errorCode: 'REVOKED_TOKEN',
-          message: 'This QR code has been revoked by restaurant staff. Please scan the updated table QR standee.',
-        };
-      }
-
-      const token = { ...activeDoc.data(), tokenId: activeDoc.id } as FirestoreQRToken;
+      const tokenDoc = snap.docs[0];
+      const token = { ...tokenDoc.data(), tokenId: tokenDoc.id } as FirestoreQRToken;
 
       if (expected?.restaurantId && token.restaurantId !== expected.restaurantId) {
         return {
@@ -680,32 +564,12 @@ export class TableRepository {
         };
       }
 
-      const todayStr = getTodayDateString();
-      if (!token.isPermanent) {
-        const isPastValidDate =
-          typeof token.validDate === 'string' &&
-          token.validDate.length >= 10 &&
-          token.validDate !== 'PERMANENT' &&
-          token.validDate < todayStr;
-
-        let isPastExpiresAt = false;
-        if (token.expiresAt) {
-          const expMs =
-            typeof (token.expiresAt as any)?.toMillis === 'function'
-              ? (token.expiresAt as any).toMillis()
-              : Date.parse(String(token.expiresAt));
-          if (!Number.isNaN(expMs) && Date.now() > expMs) {
-            isPastExpiresAt = true;
-          }
-        }
-
-        if (isPastValidDate || isPastExpiresAt) {
-          return {
-            valid: false,
-            errorCode: 'EXPIRED_TOKEN',
-            message: 'This QR code has expired. Please scan today’s table QR standee.',
-          };
-        }
+      if (!token.isPermanent && token.validDate && token.validDate < getTodayDateString()) {
+        return {
+          valid: false,
+          errorCode: 'EXPIRED_TOKEN',
+          message: 'This QR code has expired. Please scan today’s table QR standee.',
+        };
       }
 
       const [restSnap, tableSnap] = await Promise.all([
@@ -762,68 +626,22 @@ export class TableRepository {
         };
       }
 
+      const sessionQuery = query(
+        collection(db, 'tableSessions'),
+        where('restaurantId', '==', table.restaurantId),
+        where('tableId', '==', table.tableId),
+        where('status', '==', 'ACTIVE'),
+        limit(5)
+      );
+      const sessionSnap = await getDocs(sessionQuery);
+
       let activeSession: FirestoreTableSession | undefined;
       let isRepeatScan = false;
-
-      // 1. Try direct lookup via table.currentSessionId (zero index requirement)
-      if (table.currentSessionId) {
-        try {
-          const directSnap = await getDoc(doc(db, 'tableSessions', table.currentSessionId));
-          if (directSnap.exists()) {
-            const dData = directSnap.data() as FirestoreTableSession;
-            if (dData.status === 'ACTIVE') {
-              activeSession = { ...dData, sessionId: directSnap.id };
-              isRepeatScan = true;
-            }
-          }
-        } catch {
-          // Continue to query lookup
-        }
-      }
-
-      // 2. Query existing active sessions for this table
-      if (!activeSession) {
-        try {
-          const sessionQuery = query(
-            collection(db, 'tableSessions'),
-            where('restaurantId', '==', table.restaurantId),
-            where('tableId', '==', table.tableId),
-            where('status', '==', 'ACTIVE'),
-            limit(5)
-          );
-          const sessionSnap = await getDocs(sessionQuery);
-          if (!sessionSnap.empty) {
-            const sDoc = sessionSnap.docs[0];
-            activeSession = { ...sDoc.data(), sessionId: sDoc.id } as FirestoreTableSession;
-            isRepeatScan = true;
-          }
-        } catch (sessionQueryErr: any) {
-          // Fallback if composite index is not deployed yet
-          if (sessionQueryErr?.code === 'failed-precondition') {
-            try {
-              const fallbackSnap = await getDocs(
-                query(
-                  collection(db, 'tableSessions'),
-                  where('tableId', '==', table.tableId),
-                  where('status', '==', 'ACTIVE'),
-                  limit(5)
-                )
-              );
-              const matched = fallbackSnap.docs.find(
-                (d) => d.data()?.restaurantId === table.restaurantId
-              );
-              if (matched) {
-                activeSession = { ...(matched.data() as FirestoreTableSession), sessionId: matched.id };
-                isRepeatScan = true;
-              }
-            } catch {
-              // Proceed to open a new session
-            }
-          }
-        }
-      }
-
-      if (!activeSession) {
+      if (!sessionSnap.empty) {
+        const sDoc = sessionSnap.docs[0];
+        activeSession = { ...sDoc.data(), sessionId: sDoc.id } as FirestoreTableSession;
+        isRepeatScan = true;
+      } else {
         const newSessionId = `ses-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
         const newSessionRef = doc(db, 'tableSessions', newSessionId);
         const sessionPayload: FirestoreTableSession = {
@@ -852,23 +670,7 @@ export class TableRepository {
         isRepeatScan,
         message: 'Table session active. You can start dining and ordering.',
       };
-    } catch (err: any) {
-      console.error('[TableRepository.verifyQRToken] Error:', err);
-      const code = err?.code || '';
-      if (code === 'unavailable' || err?.message?.includes('offline')) {
-        return {
-          valid: false,
-          errorCode: 'DB_UNAVAILABLE',
-          message: 'Unable to reach server to verify table QR. Please check your internet connection and retry.',
-        };
-      }
-      if (code === 'permission-denied') {
-        return {
-          valid: false,
-          errorCode: 'PERMISSION_DENIED',
-          message: 'QR verification was blocked by server security rules. Please contact restaurant staff.',
-        };
-      }
+    } catch {
       return {
         valid: false,
         errorCode: 'INVALID_TOKEN',

@@ -414,23 +414,6 @@ export class NotificationEventService {
     this.emitDiagnostics();
   }
 
-  public clearSyncError() {
-    if (!this.diagnostics.lastSyncError && this.diagnostics.firestoreConnected !== 'ERROR') {
-      return;
-    }
-    const anyActive = Object.values(this.diagnostics.listenerStatus).some((s) => s === 'ACTIVE');
-    this.diagnostics = {
-      ...this.diagnostics,
-      lastSyncError: null,
-      firestoreConnected: isFirebaseConfigured()
-        ? anyActive
-          ? 'CONNECTED'
-          : 'CONNECTING'
-        : 'DISCONNECTED',
-    };
-    this.emitDiagnostics();
-  }
-
   public getDiagnosticsSnapshot(): NotificationDiagnosticsSnapshot {
     return {
       ...this.diagnostics,

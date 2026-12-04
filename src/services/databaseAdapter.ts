@@ -54,7 +54,7 @@ import {
   StaffAccountCreateParams,
   StaffAccountUpdateParams,
 } from '../types';
-import { QRService } from './qrService';
+import { QRService, createSafeQRTokenId, validateFirestoreQRTokenPayload } from './qrService';
 import { audioService } from './audioService';
 import { voiceAnnouncementService } from './voiceAnnouncementService';
 import { getTodayDateString } from '../utils/date';
@@ -374,13 +374,10 @@ class DatabaseAdapter {
   } | null = null;
   private activeListenerLabels: string[] = [];
   private isOnlineReconnectBound = false;
-  private hasLoadedFirestoreTables = false;
-  private hasPersistedFirestoreTables = false;
-  private hasLoadedFirestoreQRTokens = false;
-  private autoProvisionedQrsForRestaurant: string | null = null;
-  private qrGenerationInFlight: Map<string, Promise<any>> = new Map();
   private orderItemsByOrderId: Map<string, OrderItem[]> = new Map();
   private storageFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private qrGenerationInFlight: Map<string, Promise<any>> = new Map();
+  private qrTokensHydratedFromFirestore = false;
 
   private isFirebaseMode(): boolean {
     return isFirebaseConfigured() && Boolean(db);
@@ -403,13 +400,9 @@ class DatabaseAdapter {
       this.ensurePermanentQRs();
     } else {
       this.loadSettingsOnlyFromStorage();
-      // Never expose unpersisted local mock tables, staff, or audit logs in Firebase mode.
-      this.tables = [];
-      this.profiles = [];
-      this.staff = [];
-      this.securityAuditEvents = [];
-      // Never start unauthenticated Firestore snapshot listeners or synthesize local QR tokens
-      // at boot in Firebase mode. Role-scoped listeners attach only after verified Auth or QR session.
+      this.loadLocalQRTokenCache();
+      // Never start unauthenticated Firestore snapshot listeners at boot in Firebase mode.
+      // Role-scoped listeners attach only after verified Auth or QR session.
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', () => {
@@ -424,11 +417,6 @@ class DatabaseAdapter {
 
   public resetOperationalState() {
     if (!this.isFirebaseMode()) return;
-    this.tables = [];
-    this.profiles = [];
-    this.staff = [];
-    this.qrTokens = [];
-    this.sessions = [];
     this.orders = [];
     this.kitchenTickets = [];
     this.waiterCalls = [];
@@ -438,7 +426,6 @@ class DatabaseAdapter {
     this.repeatScanRequests = [];
     this.notifications = [];
     this.notificationEvents = [];
-    this.securityAuditEvents = [];
     this.orderItemsByOrderId.clear();
     this.notify(false);
   }
@@ -455,11 +442,6 @@ class DatabaseAdapter {
     this.activeListenerLabels = [];
     this.activeFirestoreRestaurantId = null;
     this.activeSyncContext = null;
-    this.hasLoadedFirestoreTables = false;
-    this.hasPersistedFirestoreTables = false;
-    this.hasLoadedFirestoreQRTokens = false;
-    this.autoProvisionedQrsForRestaurant = null;
-    this.qrGenerationInFlight.clear();
     this.isRealtimeConnected = false;
   }
 
@@ -520,9 +502,6 @@ class DatabaseAdapter {
 
     this.cleanupFirestoreSync();
     this.restaurant.id = restId;
-    if (!this.hasLoadedFirestoreTables) {
-      this.tables = this.tables.map((t) => ({ ...t, restaurant_id: restId }));
-    }
     this.activeFirestoreRestaurantId = restId;
     this.activeSyncContext = {
       role: ctx.role,
@@ -818,50 +797,34 @@ class DatabaseAdapter {
         )
       );
 
-      // Shared Tables Status (replaces fallback table IDs cleanly with authoritative Firestore tableIds)
+      // Shared Tables Status (Firestore is authoritative when present so tableId matches qrTokens.tableId)
       pushUnsub(
         'tables',
         TableRepository.subscribeToTables(
           restId,
           (firestoreTables) => {
-            if (firestoreTables.length > 0) {
-              const prevById = new Map<string, RestaurantTable>(
-                this.tables.map((t) => [t.id, t])
-              );
-              const mappedTables: RestaurantTable[] = firestoreTables
-                .map((ft) => {
-                  const prev = prevById.get(ft.tableId);
-                  return {
-                    id: ft.tableId,
-                    restaurant_id: ft.restaurantId || restId,
-                    table_number: ft.tableNumber,
-                    seating_capacity: ft.seatingCapacity ?? prev?.seating_capacity ?? 4,
-                    floor_area: ft.floorArea || prev?.floor_area || 'Main Dining',
-                    description: prev?.description,
-                    status: ft.status || 'AVAILABLE',
-                    current_waiter_id: ft.currentWaiterId,
-                    is_active: ft.isActive !== false,
-                    created_at: this.parseFirestoreTimestamp(ft.createdAt),
-                    updated_at: this.parseFirestoreTimestamp(ft.updatedAt),
-                  };
-                })
-                .sort((a, b) =>
-                  a.table_number.localeCompare(b.table_number, undefined, { numeric: true })
-                );
-
-              this.tables = mappedTables;
-              this.hasLoadedFirestoreTables = true;
-              this.hasPersistedFirestoreTables = true;
-              this.notify(false);
-              this.autoProvisionMissingQRsIfNeeded(restId);
-            } else {
-              // In Firebase mode, never keep unpersisted local fallback tables (tbl-1..tbl-8)
-              // once Firestore confirms the collection is empty for this restaurant.
-              this.tables = [];
-              this.hasLoadedFirestoreTables = true;
-              this.hasPersistedFirestoreTables = false;
-              this.notify(false);
+            if (firestoreTables.length === 0) {
+              return;
             }
+            const authoritativeTables: RestaurantTable[] = firestoreTables
+              .map((ft) => ({
+                id: ft.tableId,
+                restaurant_id: ft.restaurantId || restId,
+                table_number: ft.tableNumber,
+                seating_capacity: ft.seatingCapacity ?? 4,
+                floor_area: ft.floorArea || 'Main Dining',
+                status: ft.status || 'AVAILABLE',
+                current_waiter_id: ft.currentWaiterId,
+                is_active: ft.isActive !== false,
+                created_at: this.parseFirestoreTimestamp(ft.createdAt),
+                updated_at: this.parseFirestoreTimestamp(ft.updatedAt),
+              }))
+              .sort((a, b) =>
+                a.table_number.localeCompare(b.table_number, undefined, { numeric: true })
+              );
+
+            this.tables = authoritativeTables;
+            this.notify(false);
           },
           (err) => notificationEventService.reportSyncError('subscribeToTables', err)
         )
@@ -1228,30 +1191,33 @@ class DatabaseAdapter {
           TableRepository.subscribeToQRTokens(
             restId,
             (fsTokens) => {
-              const midnight = new Date();
-              midnight.setHours(23, 59, 59, 999);
-              const midnightIso = midnight.toISOString();
+              this.qrTokensHydratedFromFirestore = true;
+              const mapped: TableQRToken[] = fsTokens
+                .filter((t) => Boolean(t.tokenId && t.tableId && t.tokenHash && t.restaurantId === restId))
+                .map((t) => ({
+                  id: t.tokenId,
+                  restaurant_id: t.restaurantId,
+                  table_id: t.tableId,
+                  token_hash: t.tokenHash,
+                  valid_date: t.validDate || getTodayDateString(),
+                  expires_at: t.isPermanent
+                    ? '9999-12-31T23:59:59.000Z'
+                    : this.parseFirestoreTimestamp(t.expiresAt),
+                  is_permanent: Boolean(t.isPermanent),
+                  is_revoked: Boolean(t.isRevoked),
+                  qr_image_url:
+                    t.qrImageUrl && !t.qrImageUrl.includes('api.qrserver.com')
+                      ? t.qrImageUrl
+                      : undefined,
+                  revoked_reason: t.revokedReason,
+                  created_at: this.parseFirestoreTimestamp(t.createdAt),
+                }));
 
-              this.qrTokens = fsTokens.map((t) => ({
-                id: t.tokenId,
-                restaurant_id: t.restaurantId,
-                table_id: t.tableId,
-                token_hash: t.tokenHash,
-                valid_date: t.validDate || (t.isPermanent ? 'PERMANENT' : getTodayDateString()),
-                expires_at: t.expiresAt
-                  ? this.parseFirestoreTimestamp(t.expiresAt)
-                  : t.isPermanent
-                  ? '9999-12-31T23:59:59.000Z'
-                  : midnightIso,
-                is_permanent: Boolean(t.isPermanent),
-                is_revoked: Boolean(t.isRevoked),
-                qr_image_url: t.qrImageUrl,
-                revoked_reason: t.revokedReason,
-                created_at: this.parseFirestoreTimestamp(t.createdAt),
-              }));
-              this.hasLoadedFirestoreQRTokens = true;
+              if (mapped.length > 0) {
+                this.qrTokens = mapped;
+                this.saveLocalQRTokenCache();
+              }
               this.notify(false);
-              this.autoProvisionMissingQRsIfNeeded(restId);
             },
             (err) => notificationEventService.reportSyncError('subscribeToQRTokens', err)
           )
@@ -1262,11 +1228,7 @@ class DatabaseAdapter {
           onSnapshot(
             query(collection(db, 'staff'), where('restaurantId', '==', restId)),
             (snap) => {
-              if (snap.empty) {
-                this.staff = [];
-                this.notify(false);
-                return;
-              }
+              if (snap.empty) return;
               const staffList: Staff[] = [];
               const profileList: Profile[] = [];
               snap.docs.forEach((d) => {
@@ -1315,15 +1277,17 @@ class DatabaseAdapter {
           )
         );
 
-        const usersQuery = restId
-          ? query(collection(db, 'users'), where('restaurantId', '==', restId), limit(200))
-          : query(collection(db, 'users'), limit(200));
+        const usersQuery =
+          ctx.role === 'master_admin'
+            ? query(collection(db, 'users'), limit(200))
+            : query(collection(db, 'users'), where('restaurantId', '==', restId), limit(200));
 
         pushUnsub(
           'users',
           onSnapshot(
             usersQuery,
             (snap) => {
+              if (snap.empty) return;
               const mappedUsers: Profile[] = snap.docs.map((d) => {
                 const ud = d.data() as any;
                 const isDeactivated =
@@ -1360,14 +1324,15 @@ class DatabaseAdapter {
         );
 
         if (ctx.role === 'owner' || ctx.role === 'master_admin') {
-          const auditQuery = restId
-            ? query(
-                collection(db, 'auditLogs'),
-                where('restaurantId', '==', restId),
-                orderBy('createdAt', 'desc'),
-                limit(100)
-              )
-            : query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(100));
+          const auditQuery =
+            ctx.role === 'master_admin'
+              ? query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(100))
+              : query(
+                  collection(db, 'auditLogs'),
+                  where('restaurantId', '==', restId),
+                  orderBy('createdAt', 'desc'),
+                  limit(100)
+                );
 
           pushUnsub(
             'auditLogs',
@@ -1619,146 +1584,105 @@ class DatabaseAdapter {
   }
 
   // ------------------------------------------------------------------
-  // 1. DYNAMIC QR GENERATION & VERIFICATION
+  // 1. DYNAMIC & PERMANENT QR GENERATION & VERIFICATION
   // ------------------------------------------------------------------
-  private buildUniqueTokenId(prefix: string, tableId: string): string {
-    const cleanTbl = tableId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 18) || 'tbl';
-    const stamp = Date.now().toString(36);
-    const rand = Math.random().toString(36).substring(2, 6);
-    return `${prefix}-${cleanTbl}-${stamp}-${rand}`.slice(0, 50);
-  }
+  private static readonly LOCAL_QR_CACHE_KEY = 'resto_os_qr_tokens_cache_v1';
 
-  private autoProvisionMissingQRsIfNeeded(restaurantId: string) {
-    if (!this.isFirebaseMode()) return;
-    if (!auth?.currentUser) return;
-    if (!this.hasLoadedFirestoreTables || !this.hasPersistedFirestoreTables || !this.hasLoadedFirestoreQRTokens) return;
-    if (this.tables.length === 0) return;
-    const role = this.activeSyncContext?.role;
-    if (role !== 'admin' && role !== 'owner' && role !== 'master_admin') return;
-    if (this.autoProvisionedQrsForRestaurant === restaurantId) return;
-
-    const existingSyncError = (notificationEventService.getDiagnosticsSnapshot().lastSyncError || '').toLowerCase();
-    if (existingSyncError.includes('permission')) {
-      this.autoProvisionedQrsForRestaurant = restaurantId;
-      return;
+  private loadLocalQRTokenCache(): void {
+    if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(DatabaseAdapter.LOCAL_QR_CACHE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      const validTokens = parsed.filter(
+        (t: any): t is TableQRToken =>
+          Boolean(
+            t &&
+              typeof t.id === 'string' &&
+              typeof t.table_id === 'string' &&
+              typeof t.token_hash === 'string' &&
+              t.token_hash.length > 0
+          )
+      );
+      if (validTokens.length > 0) {
+        this.qrTokens = validTokens;
+      }
+    } catch {
+      // Ignore corrupt cache
     }
+  }
 
-    const missingPermanent = this.tables.some(
+  private saveLocalQRTokenCache(): void {
+    if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(DatabaseAdapter.LOCAL_QR_CACHE_KEY, JSON.stringify(this.qrTokens));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
+  public isQRTokensHydratedFromFirestore(): boolean {
+    return !this.isFirebaseMode() || this.qrTokensHydratedFromFirestore;
+  }
+
+  public getDailyQRForTable(tableId: string): TableQRToken | undefined {
+    const today = getTodayDateString();
+    return this.qrTokens.find(
       (t) =>
-        t.is_active !== false &&
-        !this.qrTokens.some((q) => q.table_id === t.id && q.is_permanent && !q.is_revoked)
-    );
-    this.autoProvisionedQrsForRestaurant = restaurantId;
-    if (!missingPermanent) return;
-
-    this.ensurePermanentQRsAsync(false).catch((err) =>
-      notificationEventService.reportSyncError('autoProvisionPermanentQRs', err)
+        t.table_id === tableId &&
+        !t.is_permanent &&
+        !t.is_revoked &&
+        t.valid_date >= today &&
+        (!t.restaurant_id || t.restaurant_id === this.restaurant.id)
     );
   }
 
-  private getResolvedRestaurantId(): string {
-    return (this.activeSyncContext?.restaurantId || this.restaurant.id || 'rest-001-main').trim();
-  }
-
-  private async ensureParentTableExistsInFirestore(table: RestaurantTable, restId: string): Promise<void> {
-    if (!this.isFirebaseMode()) return;
-    await TableRepository.ensureRestaurantAndTable({
-      restaurant: {
-        restaurantId: restId,
-        name: this.restaurant.name || 'Restaurant',
-        address: this.restaurant.address || 'Main Street',
-        city: this.restaurant.city || 'Bengaluru',
-        phone: this.restaurant.phone || '+91 00000 00000',
-        currency: this.restaurant.currency || 'INR',
-        tagline: this.restaurant.tagline,
-      },
-      table: {
-        tableId: table.id,
-        restaurantId: restId,
-        tableNumber: table.table_number,
-        seatingCapacity: table.seating_capacity || 4,
-        floorArea: table.floor_area || 'Main Dining',
-        status: table.status || 'AVAILABLE',
-        currentWaiterId: table.current_waiter_id,
-        isActive: table.is_active !== false,
-      },
-    });
-  }
-
-  private createDailyTokenObject(table: RestaurantTable, today: string): {
-    token: TableQRToken;
-    firestoreToken: {
-      tokenId: string;
-      restaurantId: string;
-      tableId: string;
-      tableNumber: string;
-      tokenHash: string;
-      validDate: string;
-      isPermanent: boolean;
-      isRevoked: boolean;
-      expiresAt: string;
-    };
-  } {
-    const midnight = new Date();
-    midnight.setHours(23, 59, 59, 999);
-    const rand = Math.random().toString(36).substring(2, 10);
-    const tokenId = this.buildUniqueTokenId('qrd', table.id);
-    const tokenHash = `qr-${table.id}-${today}-${Date.now().toString(36)}-${rand}`.slice(0, 128);
-    const restId = this.activeSyncContext?.restaurantId || table.restaurant_id || this.restaurant.id;
-
-    const token: TableQRToken = {
-      id: tokenId,
-      restaurant_id: restId,
-      table_id: table.id,
-      token_hash: tokenHash,
-      valid_date: today,
-      expires_at: midnight.toISOString(),
-      is_permanent: false,
-      is_revoked: false,
-      created_at: new Date().toISOString(),
-    };
-
-    return {
-      token,
-      firestoreToken: {
-        tokenId: token.id,
-        restaurantId: restId,
-        tableId: table.id,
-        tableNumber: table.table_number,
-        tokenHash: token.token_hash,
-        validDate: today,
-        isPermanent: false,
-        isRevoked: false,
-        expiresAt: midnight.toISOString(),
-      },
-    };
-  }
-
-  public ensureTodayQRs(forceRegenerate = false) {
+  public ensureTodayQRs() {
     const today = getTodayDateString();
     let changed = false;
 
     for (const table of this.tables) {
       if (table.is_active === false) continue;
-      const existingList = this.qrTokens.filter(
+      const existing = this.qrTokens.find(
         (t) =>
           t.table_id === table.id &&
           !t.is_permanent &&
           t.valid_date === today &&
           !t.is_revoked
       );
-      if (forceRegenerate && existingList.length > 0) {
-        existingList.forEach((oldTok) => this.revokeQRToken(oldTok.id, 'Regenerated daily QR'));
-      }
-      if (forceRegenerate || existingList.length === 0) {
-        const { token, firestoreToken } = this.createDailyTokenObject(table, today);
-        this.qrTokens.push(token);
+      if (!existing) {
+        const midnight = new Date();
+        midnight.setHours(23, 59, 59, 999);
+        const nonce = Math.random().toString(36).substring(2, 12);
+        const tokenHash = `qr-${table.id}-${today}-${nonce}`;
+        const tokenId = createSafeQRTokenId('qrtd', table.id, `${today.replace(/-/g, '')}${nonce.slice(0, 4)}`);
+        const newTok: TableQRToken = {
+          id: tokenId,
+          restaurant_id: table.restaurant_id || this.restaurant.id,
+          table_id: table.id,
+          token_hash: tokenHash,
+          valid_date: today,
+          expires_at: midnight.toISOString(),
+          is_permanent: false,
+          is_revoked: false,
+          created_at: new Date().toISOString(),
+        };
+        this.qrTokens.push(newTok);
         changed = true;
 
-        if (this.isFirebaseMode()) {
-          TableRepository.saveQRToken(firestoreToken).catch((err) =>
-            notificationEventService.reportSyncError('ensureTodayQRs', err)
-          );
+        if (this.isFirebaseMode() && auth?.currentUser) {
+          TableRepository.saveQRToken({
+            tokenId: newTok.id,
+            restaurantId: newTok.restaurant_id,
+            tableId: table.id,
+            tableNumber: table.table_number,
+            tokenHash: newTok.token_hash,
+            validDate: today,
+            isPermanent: false,
+            isRevoked: false,
+            expiresAt: midnight.toISOString(),
+          }).catch((err) => notificationEventService.reportSyncError('ensureTodayQRs', err));
         }
       }
     }
@@ -1768,92 +1692,13 @@ class DatabaseAdapter {
     }
   }
 
-  public async ensureTodayQRsAsync(
-    forceRegenerate = false
-  ): Promise<{ generated: number; tokens: TableQRToken[] }> {
-    const lockKey = `daily:${forceRegenerate ? 'force' : 'missing'}`;
-    const existingFlight = this.qrGenerationInFlight.get(lockKey);
-    if (existingFlight) {
-      return existingFlight;
-    }
-
-    const run = async (): Promise<{ generated: number; tokens: TableQRToken[] }> => {
-      const today = getTodayDateString();
-      const restId = this.getResolvedRestaurantId();
-      const createdTokens: TableQRToken[] = [];
-      const revokedIds: string[] = [];
-
-      for (const table of this.tables) {
-        if (table.is_active === false) continue;
-        const existingList = this.qrTokens.filter(
-          (t) =>
-            t.table_id === table.id &&
-            !t.is_permanent &&
-            t.valid_date === today &&
-            !t.is_revoked
-        );
-
-        const needsNew = forceRegenerate || existingList.length === 0;
-        if (!needsNew) continue;
-
-        if (this.isFirebaseMode()) {
-          await this.ensureParentTableExistsInFirestore(table, restId);
-        }
-
-        if (forceRegenerate && existingList.length > 0) {
-          for (const oldTok of existingList) {
-            if (this.isFirebaseMode()) {
-              await TableRepository.revokeQRToken(oldTok.id, 'Regenerated by administrator');
-            }
-            revokedIds.push(oldTok.id);
-          }
-        }
-
-        const { token, firestoreToken } = this.createDailyTokenObject(
-          { ...table, restaurant_id: restId },
-          today
-        );
-        if (this.isFirebaseMode()) {
-          await TableRepository.saveQRToken(firestoreToken);
-        }
-        createdTokens.push(token);
-      }
-
-      if (revokedIds.length > 0) {
-        const nowIso = new Date().toISOString();
-        const revokedSet = new Set(revokedIds);
-        this.qrTokens.forEach((t) => {
-          if (revokedSet.has(t.id)) {
-            t.is_revoked = true;
-            t.revoked_at = nowIso;
-            t.revoked_reason = 'Regenerated by administrator';
-          }
-        });
-      }
-
-      if (createdTokens.length > 0) {
-        this.qrTokens.push(...createdTokens);
-      }
-      if (createdTokens.length > 0 || revokedIds.length > 0) {
-        this.notify();
-      }
-      return { generated: createdTokens.length, tokens: createdTokens };
-    };
-
-    const promise = run().finally(() => {
-      this.qrGenerationInFlight.delete(lockKey);
-    });
-    this.qrGenerationInFlight.set(lockKey, promise);
-    return promise;
-  }
-
-  public ensurePermanentQRs(forceRegenerate = false) {
+  public ensurePermanentQRs() {
     let changed = false;
     for (const table of this.tables) {
       if (table.is_active === false) continue;
       const existing = this.getPermanentQRForTable(table.id);
-      if (forceRegenerate || !existing) {
-        this.generatePermanentQRForTable(table.id, forceRegenerate);
+      if (!existing) {
+        this.generatePermanentQRForTable(table.id);
         changed = true;
       }
     }
@@ -1862,139 +1707,295 @@ class DatabaseAdapter {
     }
   }
 
-  public async ensurePermanentQRsAsync(
-    forceRegenerate = false
-  ): Promise<{ generated: number; tokens: TableQRToken[] }> {
-    const lockKey = `permanent:${forceRegenerate ? 'force' : 'missing'}`;
-    const existingFlight = this.qrGenerationInFlight.get(lockKey);
-    if (existingFlight) {
-      return existingFlight;
+  /**
+   * Deduplicated, authoritative async QR provisioning for permanent and/or daily tokens.
+   * Validates restaurant ownership, prevents duplicate token creation, and reports real
+   * Firestore persistence status instead of faking success.
+   */
+  public async ensureQRTokensAsync(
+    mode: 'permanent' | 'daily' | 'both' = 'both'
+  ): Promise<{
+    created: number;
+    totalActive: number;
+    syncedToFirestore: boolean;
+    warning?: string;
+  }> {
+    const lockKey = `ensure:${this.restaurant.id}:${mode}`;
+    const existingPromise = this.qrGenerationInFlight.get(lockKey);
+    if (existingPromise) {
+      return existingPromise;
     }
 
-    const run = async (): Promise<{ generated: number; tokens: TableQRToken[] }> => {
-      const restId = this.getResolvedRestaurantId();
-      const createdTokens: TableQRToken[] = [];
-      const revokedIds: string[] = [];
+    const task = (async () => {
+      const today = getTodayDateString();
+      const activeTables = this.tables.filter((t) => t.is_active !== false);
+      const newlyCreated: Array<{ token: TableQRToken; table: RestaurantTable }> = [];
 
-      for (const table of this.tables) {
-        if (table.is_active === false) continue;
-        const existingList = this.qrTokens.filter(
-          (t) => t.table_id === table.id && t.is_permanent && !t.is_revoked
-        );
+      for (const table of activeTables) {
+        const restId = table.restaurant_id || this.restaurant.id;
 
-        const needsNew = forceRegenerate || existingList.length === 0;
-        if (!needsNew) continue;
-
-        if (this.isFirebaseMode()) {
-          await this.ensureParentTableExistsInFirestore(table, restId);
-        }
-
-        if (forceRegenerate && existingList.length > 0) {
-          for (const oldTok of existingList) {
-            if (this.isFirebaseMode()) {
-              await TableRepository.revokeQRToken(oldTok.id, 'Regenerated permanent QR');
+        if (mode === 'permanent' || mode === 'both') {
+          const existingPerm = this.getPermanentQRForTable(table.id);
+          if (!existingPerm) {
+            const hashHex = await QRService.generateDailyTokenHash(restId, table.id, 'permanent');
+            const permHash = `perm-${hashHex.slice(0, 40)}`;
+            const tokenId = createSafeQRTokenId('qrtp', table.id, hashHex.slice(0, 8));
+            const permTok: TableQRToken = {
+              id: tokenId,
+              restaurant_id: restId,
+              table_id: table.id,
+              token_hash: permHash,
+              valid_date: today,
+              expires_at: '9999-12-31T23:59:59.000Z',
+              is_permanent: true,
+              is_revoked: false,
+              print_metadata: {
+                table_number: table.table_number,
+                floor_area: table.floor_area,
+                capacity: table.seating_capacity,
+              },
+              created_at: new Date().toISOString(),
+            };
+            const check = validateFirestoreQRTokenPayload({
+              tokenId: permTok.id,
+              restaurantId: permTok.restaurant_id,
+              tableId: permTok.table_id,
+              tableNumber: table.table_number,
+              tokenHash: permTok.token_hash,
+              isRevoked: false,
+            });
+            if (check.valid) {
+              this.qrTokens.push(permTok);
+              newlyCreated.push({ token: permTok, table });
             }
-            revokedIds.push(oldTok.id);
           }
         }
 
-        const { token, firestoreToken } = this.buildPermanentTokenObject({
-          ...table,
-          restaurant_id: restId,
-        });
-        if (this.isFirebaseMode()) {
-          await TableRepository.saveQRToken(firestoreToken);
-        }
-        createdTokens.push(token);
-      }
-
-      if (revokedIds.length > 0) {
-        const nowIso = new Date().toISOString();
-        const revokedSet = new Set(revokedIds);
-        this.qrTokens.forEach((t) => {
-          if (revokedSet.has(t.id)) {
-            t.is_revoked = true;
-            t.revoked_at = nowIso;
-            t.revoked_reason = 'Regenerated permanent QR';
+        if (mode === 'daily' || mode === 'both') {
+          const existingDaily = this.getDailyQRForTable(table.id);
+          if (!existingDaily) {
+            const midnight = new Date();
+            midnight.setHours(23, 59, 59, 999);
+            const hashHex = await QRService.generateDailyTokenHash(restId, table.id, today);
+            const dailyHash = `qr-${hashHex.slice(0, 40)}`;
+            const tokenId = createSafeQRTokenId('qrtd', table.id, `${today.replace(/-/g, '')}${hashHex.slice(0, 6)}`);
+            const dailyTok: TableQRToken = {
+              id: tokenId,
+              restaurant_id: restId,
+              table_id: table.id,
+              token_hash: dailyHash,
+              valid_date: today,
+              expires_at: midnight.toISOString(),
+              is_permanent: false,
+              is_revoked: false,
+              created_at: new Date().toISOString(),
+            };
+            const check = validateFirestoreQRTokenPayload({
+              tokenId: dailyTok.id,
+              restaurantId: dailyTok.restaurant_id,
+              tableId: dailyTok.table_id,
+              tableNumber: table.table_number,
+              tokenHash: dailyTok.token_hash,
+              isRevoked: false,
+            });
+            if (check.valid) {
+              this.qrTokens.push(dailyTok);
+              newlyCreated.push({ token: dailyTok, table });
+            }
           }
-        });
+        }
       }
 
-      if (createdTokens.length > 0) {
-        this.qrTokens.push(...createdTokens);
-      }
-      if (createdTokens.length > 0 || revokedIds.length > 0) {
+      if (newlyCreated.length > 0) {
+        this.saveLocalQRTokenCache();
         this.notify();
       }
-      return { generated: createdTokens.length, tokens: createdTokens };
-    };
 
-    const promise = run().finally(() => {
-      this.qrGenerationInFlight.delete(lockKey);
-    });
-    this.qrGenerationInFlight.set(lockKey, promise);
-    return promise;
-  }
+      let syncedToFirestore = false;
+      let warning: string | undefined;
 
-  public async regenerateQRForTableAsync(
-    tableId: string,
-    mode: 'permanent' | 'daily'
-  ): Promise<TableQRToken> {
-    const lockKey = `table:${tableId}:${mode}`;
-    const existingFlight = this.qrGenerationInFlight.get(lockKey);
-    if (existingFlight) {
-      return existingFlight;
-    }
-
-    const run = async (): Promise<TableQRToken> => {
-      const table = this.tables.find((t) => t.id === tableId);
-      if (!table) throw new Error('Table not found');
-
-      const restId = this.getResolvedRestaurantId();
-      const today = getTodayDateString();
-      const existingList = this.qrTokens.filter((t) =>
-        mode === 'permanent'
-          ? t.table_id === table.id && t.is_permanent && !t.is_revoked
-          : t.table_id === table.id && !t.is_permanent && !t.is_revoked
-      );
-
-      if (this.isFirebaseMode()) {
-        await this.ensureParentTableExistsInFirestore(table, restId);
+      if (this.isFirebaseMode() && newlyCreated.length > 0) {
+        if (!auth?.currentUser) {
+          warning =
+            'QR codes generated locally. Sign in with an authorized Firebase admin account to persist tokens to Cloud Firestore.';
+        } else {
+          const results = await Promise.allSettled(
+            newlyCreated.map(({ token, table }) =>
+              TableRepository.saveQRToken({
+                tokenId: token.id,
+                restaurantId: token.restaurant_id,
+                tableId: table.id,
+                tableNumber: table.table_number,
+                tokenHash: token.token_hash,
+                validDate: token.valid_date,
+                isPermanent: Boolean(token.is_permanent),
+                isRevoked: false,
+                expiresAt: token.expires_at,
+              })
+            )
+          );
+          const failures = results.filter((r) => r.status === 'rejected');
+          if (failures.length === 0) {
+            syncedToFirestore = true;
+          } else {
+            warning = `${newlyCreated.length - failures.length} of ${newlyCreated.length} QR tokens synced to Firestore. Check admin permissions and retry.`;
+          }
+        }
+      } else if (this.isFirebaseMode() && auth?.currentUser) {
+        syncedToFirestore = true;
       }
 
-      for (const oldTok of existingList) {
-        if (this.isFirebaseMode()) {
-          await TableRepository.revokeQRToken(oldTok.id, `Replaced with new ${mode} QR`);
+      const totalActive = this.qrTokens.filter(
+        (t) => !t.is_revoked && (!t.restaurant_id || t.restaurant_id === this.restaurant.id)
+      ).length;
+
+      return {
+        created: newlyCreated.length,
+        totalActive,
+        syncedToFirestore,
+        warning,
+      };
+    })();
+
+    this.qrGenerationInFlight.set(lockKey, task);
+    try {
+      return await task;
+    } finally {
+      this.qrGenerationInFlight.delete(lockKey);
+    }
+  }
+
+  /**
+   * Regenerates a single table's QR token cleanly: revokes the previous active token
+   * (preserving immutable fields in Firestore) and issues a brand-new cryptographic token.
+   */
+  public async regenerateTableQRAsync(
+    tableId: string,
+    mode: 'permanent' | 'daily',
+    reason = 'Regenerated by administrator'
+  ): Promise<{ token: TableQRToken; syncedToFirestore: boolean; warning?: string }> {
+    const lockKey = `regen:${tableId}:${mode}`;
+    const existingPromise = this.qrGenerationInFlight.get(lockKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const task = (async () => {
+      const table = this.tables.find((t) => t.id === tableId);
+      if (!table) {
+        throw new Error('Table not found.');
+      }
+
+      const restId = table.restaurant_id || this.restaurant.id;
+      const today = getTodayDateString();
+
+      // Revoke existing active tokens for this table & mode
+      const previousTokens = this.qrTokens.filter(
+        (t) =>
+          t.table_id === tableId &&
+          !t.is_revoked &&
+          (mode === 'permanent' ? Boolean(t.is_permanent) : !t.is_permanent)
+      );
+
+      for (const prev of previousTokens) {
+        prev.is_revoked = true;
+        prev.revoked_at = new Date().toISOString();
+        prev.revoked_reason = reason;
+      }
+
+      const hashHex = await QRService.generateDailyTokenHash(
+        restId,
+        table.id,
+        `${mode}-${Date.now()}`
+      );
+      const isPermanent = mode === 'permanent';
+      const midnight = new Date();
+      midnight.setHours(23, 59, 59, 999);
+
+      const tokenHash = isPermanent ? `perm-${hashHex.slice(0, 40)}` : `qr-${hashHex.slice(0, 40)}`;
+      const tokenId = createSafeQRTokenId(
+        isPermanent ? 'qrtp' : 'qrtd',
+        table.id,
+        hashHex.slice(0, 10)
+      );
+
+      const newToken: TableQRToken = {
+        id: tokenId,
+        restaurant_id: restId,
+        table_id: table.id,
+        token_hash: tokenHash,
+        valid_date: today,
+        expires_at: isPermanent ? '9999-12-31T23:59:59.000Z' : midnight.toISOString(),
+        is_permanent: isPermanent,
+        is_revoked: false,
+        print_metadata: {
+          table_number: table.table_number,
+          floor_area: table.floor_area,
+          capacity: table.seating_capacity,
+        },
+        created_at: new Date().toISOString(),
+      };
+
+      const validation = validateFirestoreQRTokenPayload({
+        tokenId: newToken.id,
+        restaurantId: newToken.restaurant_id,
+        tableId: newToken.table_id,
+        tableNumber: table.table_number,
+        tokenHash: newToken.token_hash,
+        isRevoked: false,
+      });
+      if (!validation.valid) {
+        throw new Error(`Invalid generated QR token: ${validation.errors.join(' ')}`);
+      }
+
+      this.qrTokens.push(newToken);
+      this.saveLocalQRTokenCache();
+      this.notify();
+
+      let syncedToFirestore = false;
+      let warning: string | undefined;
+
+      if (this.isFirebaseMode()) {
+        if (!auth?.currentUser) {
+          warning =
+            'New QR code generated locally. Sign in with an authorized Firebase admin account to save to Firestore.';
+        } else {
+          try {
+            await Promise.all(
+              previousTokens.map((prev) =>
+                TableRepository.revokeQRToken(prev.id, reason).catch(() => {})
+              )
+            );
+            await TableRepository.saveQRToken({
+              tokenId: newToken.id,
+              restaurantId: newToken.restaurant_id,
+              tableId: table.id,
+              tableNumber: table.table_number,
+              tokenHash: newToken.token_hash,
+              validDate: newToken.valid_date,
+              isPermanent,
+              isRevoked: false,
+              expiresAt: newToken.expires_at,
+            });
+            syncedToFirestore = true;
+          } catch (err) {
+            warning =
+              err instanceof Error
+                ? `QR generated locally, but Firestore sync failed: ${err.message}`
+                : 'QR generated locally, but Firestore sync failed.';
+          }
         }
       }
 
-      const scopedTable: RestaurantTable = { ...table, restaurant_id: restId };
-      const { token, firestoreToken } =
-        mode === 'permanent'
-          ? this.buildPermanentTokenObject(scopedTable)
-          : this.createDailyTokenObject(scopedTable, today);
+      return { token: newToken, syncedToFirestore, warning };
+    })();
 
-      if (this.isFirebaseMode()) {
-        await TableRepository.saveQRToken(firestoreToken);
-      }
-
-      const nowIso = new Date().toISOString();
-      for (const oldTok of existingList) {
-        oldTok.is_revoked = true;
-        oldTok.revoked_at = nowIso;
-        oldTok.revoked_reason = `Replaced with new ${mode} QR`;
-      }
-
-      this.qrTokens.push(token);
-      this.notify();
-      return token;
-    };
-
-    const promise = run().finally(() => {
+    this.qrGenerationInFlight.set(lockKey, task);
+    try {
+      return await task;
+    } finally {
       this.qrGenerationInFlight.delete(lockKey);
-    });
-    this.qrGenerationInFlight.set(lockKey, promise);
-    return promise;
+    }
   }
 
   public verifyQRToken(
@@ -5229,37 +5230,36 @@ class DatabaseAdapter {
 
   // Permanent Table QR methods
   public getPermanentQRForTable(tableId: string): TableQRToken | undefined {
-    return this.qrTokens.find(t => t.table_id === tableId && t.is_permanent && !t.is_revoked);
+    return this.qrTokens.find(
+      (t) =>
+        t.table_id === tableId &&
+        Boolean(t.is_permanent) &&
+        !t.is_revoked &&
+        (!t.restaurant_id || t.restaurant_id === this.restaurant.id)
+    );
   }
 
   public getPermanentQR(tableId: string): TableQRToken | undefined {
     return this.getPermanentQRForTable(tableId);
   }
 
-  private buildPermanentTokenObject(table: RestaurantTable): {
-    token: TableQRToken;
-    firestoreToken: {
-      tokenId: string;
-      restaurantId: string;
-      tableId: string;
-      tableNumber: string;
-      tokenHash: string;
-      validDate: string;
-      isPermanent: boolean;
-      isRevoked: boolean;
-      expiresAt: string;
-    };
-  } {
+  public generatePermanentQRForTable(tableId: string): TableQRToken {
+    const table = this.tables.find((t) => t.id === tableId);
+    if (!table) throw new Error('Table not found');
+
+    const existing = this.getPermanentQRForTable(tableId);
+    if (existing) return existing;
+
     const restId = table.restaurant_id || this.restaurant.id;
-    const rand = Math.random().toString(36).substring(2, 10);
-    const tokenId = this.buildUniqueTokenId('qrp', table.id);
-    const permHash = `perm-${restId}-${table.id}-${Date.now().toString(36)}-${rand}`.slice(0, 128);
+    const nonce = Math.random().toString(36).substring(2, 10);
+    const permHash = `perm-${restId}-${table.id}-${table.table_number.toLowerCase()}-${nonce}`.slice(0, 128);
+    const tokenId = createSafeQRTokenId('qrtp', table.id, nonce);
     const token: TableQRToken = {
       id: tokenId,
       restaurant_id: restId,
       table_id: table.id,
       token_hash: permHash,
-      valid_date: 'PERMANENT',
+      valid_date: getTodayDateString(),
       expires_at: '9999-12-31T23:59:59.000Z',
       is_permanent: true,
       is_revoked: false,
@@ -5270,9 +5270,9 @@ class DatabaseAdapter {
       },
       created_at: new Date().toISOString(),
     };
-    return {
-      token,
-      firestoreToken: {
+    this.qrTokens.push(token);
+    if (this.isFirebaseMode() && auth?.currentUser) {
+      TableRepository.saveQRToken({
         tokenId: token.id,
         restaurantId: restId,
         tableId: table.id,
@@ -5282,26 +5282,7 @@ class DatabaseAdapter {
         isPermanent: true,
         isRevoked: false,
         expiresAt: token.expires_at,
-      },
-    };
-  }
-
-  public generatePermanentQRForTable(tableId: string, forceRegenerate = false): TableQRToken {
-    const table = this.tables.find(t => t.id === tableId);
-    if (!table) throw new Error('Table not found');
-
-    const existing = this.getPermanentQRForTable(tableId);
-    if (existing && !forceRegenerate) return existing;
-    if (existing && forceRegenerate) {
-      this.revokeQRToken(existing.id, 'Regenerated permanent QR');
-    }
-
-    const { token, firestoreToken } = this.buildPermanentTokenObject(table);
-    this.qrTokens.push(token);
-    if (this.isFirebaseMode()) {
-      TableRepository.saveQRToken(firestoreToken).catch((err) =>
-        notificationEventService.reportSyncError('generatePermanentQRForTable', err)
-      );
+      }).catch((err) => notificationEventService.reportSyncError('generatePermanentQRForTable', err));
     }
     this.notify();
     return token;
@@ -5963,7 +5944,7 @@ class DatabaseAdapter {
   // Admin Mutations
   public addTable(table: Omit<RestaurantTable, 'id' | 'restaurant_id' | 'created_at' | 'updated_at'>): RestaurantTable {
     const newTable: RestaurantTable = {
-      id: `tbl-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 5)}`,
+      id: `tbl-${Date.now()}`,
       restaurant_id: this.restaurant.id,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -5986,101 +5967,6 @@ class DatabaseAdapter {
     }
     this.notify();
     return newTable;
-  }
-
-  public async addTableAsync(
-    table: Omit<RestaurantTable, 'id' | 'restaurant_id' | 'created_at' | 'updated_at'>
-  ): Promise<RestaurantTable> {
-    const restId = this.getResolvedRestaurantId();
-    const newTable: RestaurantTable = {
-      id: `tbl-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 5)}`,
-      restaurant_id: restId,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      ...table,
-    };
-
-    const { token: permToken, firestoreToken: permFs } = this.buildPermanentTokenObject(newTable);
-    const { token: dailyToken, firestoreToken: dailyFs } = this.createDailyTokenObject(
-      newTable,
-      getTodayDateString()
-    );
-
-    if (this.isFirebaseMode()) {
-      await TableRepository.ensureRestaurantAndTable({
-        restaurant: {
-          restaurantId: restId,
-          name: this.restaurant.name || 'Restaurant',
-          address: this.restaurant.address || 'Main Street',
-          city: this.restaurant.city || 'Bengaluru',
-          phone: this.restaurant.phone || '+91 00000 00000',
-          currency: this.restaurant.currency || 'INR',
-          tagline: this.restaurant.tagline,
-        },
-        table: {
-          tableId: newTable.id,
-          restaurantId: restId,
-          tableNumber: newTable.table_number,
-          seatingCapacity: newTable.seating_capacity,
-          floorArea: newTable.floor_area,
-          status: newTable.status,
-          currentWaiterId: newTable.current_waiter_id,
-          isActive: newTable.is_active !== false,
-        },
-      });
-      await Promise.all([
-        TableRepository.saveQRToken(permFs),
-        TableRepository.saveQRToken(dailyFs),
-      ]);
-    }
-
-    this.tables.push(newTable);
-    this.hasPersistedFirestoreTables = true;
-    this.qrTokens.push(permToken, dailyToken);
-    this.notify();
-    return newTable;
-  }
-
-  public async seedStarterTablesAsync(): Promise<{ created: number }> {
-    if (this.tables.length > 0) {
-      return { created: 0 };
-    }
-    const starters: Array<Omit<RestaurantTable, 'id' | 'restaurant_id' | 'created_at' | 'updated_at'>> = [
-      { table_number: 'T-01', seating_capacity: 2, floor_area: 'Main Dining', status: 'AVAILABLE', is_active: true },
-      { table_number: 'T-02', seating_capacity: 4, floor_area: 'Main Dining', status: 'AVAILABLE', is_active: true },
-      { table_number: 'T-03', seating_capacity: 4, floor_area: 'Main Dining', status: 'AVAILABLE', is_active: true },
-      { table_number: 'T-04', seating_capacity: 6, floor_area: 'Patio Garden', status: 'AVAILABLE', is_active: true },
-      { table_number: 'T-05', seating_capacity: 4, floor_area: 'Patio Garden', status: 'AVAILABLE', is_active: true },
-      { table_number: 'T-06', seating_capacity: 8, floor_area: 'First Floor Lounge', status: 'AVAILABLE', is_active: true },
-      { table_number: 'T-07', seating_capacity: 2, floor_area: 'Terrace Deck', status: 'AVAILABLE', is_active: true },
-      { table_number: 'T-08', seating_capacity: 4, floor_area: 'Terrace Deck', status: 'AVAILABLE', is_active: true },
-    ];
-    let created = 0;
-    for (const starter of starters) {
-      await this.addTableAsync(starter);
-      created += 1;
-    }
-    return { created };
-  }
-
-  public async updateTableAsync(id: string, updates: Partial<RestaurantTable>): Promise<void> {
-    const tbl = this.tables.find((t) => t.id === id);
-    if (!tbl) throw new Error('Table not found');
-    Object.assign(tbl, updates, { updated_at: new Date().toISOString() });
-    this.notify();
-
-    if (this.isFirebaseMode()) {
-      await TableRepository.upsertTable({
-        tableId: tbl.id,
-        restaurantId: tbl.restaurant_id || this.restaurant.id,
-        tableNumber: tbl.table_number,
-        seatingCapacity: tbl.seating_capacity,
-        floorArea: tbl.floor_area,
-        status: tbl.status,
-        currentWaiterId: tbl.current_waiter_id,
-        isActive: tbl.is_active !== false,
-      });
-    }
   }
 
   public updateTable(id: string, updates: Partial<RestaurantTable>) {
@@ -6182,26 +6068,14 @@ class DatabaseAdapter {
       token.is_revoked = true;
       token.revoked_at = new Date().toISOString();
       token.revoked_reason = reason;
-      if (this.isFirebaseMode()) {
+      this.saveLocalQRTokenCache();
+      if (this.isFirebaseMode() && auth?.currentUser) {
         TableRepository.revokeQRToken(tokenId, reason).catch((err) =>
           notificationEventService.reportSyncError('revokeQRToken', err)
         );
       }
       this.notify();
     }
-  }
-
-  public async revokeQRTokenAsync(tokenId: string, reason: string): Promise<void> {
-    if (this.isFirebaseMode()) {
-      await TableRepository.revokeQRToken(tokenId, reason);
-    }
-    const token = this.qrTokens.find((t) => t.id === tokenId);
-    if (token) {
-      token.is_revoked = true;
-      token.revoked_at = new Date().toISOString();
-      token.revoked_reason = reason;
-    }
-    this.notify();
   }
 
   public addMenuItem(item: Omit<MenuItem, 'id' | 'restaurant_id'>) {

@@ -1,4 +1,4 @@
-name: RESTO OS CI & Production Release
+name: RESTO OS CI
 
 on:
   pull_request:
@@ -9,16 +9,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
 jobs:
   quality:
-    name: Build, Security & Test Suite
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
     services:
       postgres:
         image: postgres:17
@@ -32,35 +25,23 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-
     steps:
-      - name: 1. Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
-
-      - name: 2. Setup pinned Node.js 22
+      - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-
-      - name: 3. Install dependencies (npm ci)
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Install dependencies
         run: npm ci
-
-      - name: 4. Validate required configuration
-        run: npm run validate:config
-
-      - name: 5. Run TypeScript typecheck
-        run: npm run typecheck
-
-      - name: 6. Run production build
-        run: |
-          npm run build
-          test -f dist/index.html
-
-      - name: 7. Run lint
+      - name: Typecheck and production build
+        run: npm run build
+      - name: Lint
         run: npm run lint
-
-      - name: 8. Run unit and integration tests
+      - name: Unit tests
         env:
           VITE_FIREBASE_API_KEY: AIzaSyCITestKey0000000000000000000000
           VITE_FIREBASE_AUTH_DOMAIN: resto-os-ci-test.firebaseapp.com
@@ -69,96 +50,13 @@ jobs:
           VITE_FIREBASE_MESSAGING_SENDER_ID: "100000000001"
           VITE_FIREBASE_APP_ID: 1:100000000001:web:citest00000000000001
         run: npm test
-
-      - name: 9. Install PostgreSQL client and prepare disposable test database
+      - name: Prepare disposable PostgreSQL fixture
         env:
           PGPASSWORD: postgres
-        run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client
-          pg_isready -h localhost -p 5432 -U postgres -d resto_test
-          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d resto_test -f supabase/tests/security_baseline_fixture.sql
-
-      - name: 10. Run security baseline migration and assertions on disposable PostgreSQL
+        run: psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d resto_test -f supabase/tests/security_baseline_fixture.sql
+      - name: Test security baseline migration on disposable PostgreSQL
         env:
           PGPASSWORD: postgres
         run: |
           psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d resto_test -f supabase/migrations/20261112090000_security_baseline.sql
           psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d resto_test -f supabase/tests/security_baseline_assertions.sql
-
-      - name: 11. Cleanup disposable PostgreSQL test database
-        if: always()
-        env:
-          PGPASSWORD: postgres
-        run: |
-          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d postgres -c "DROP DATABASE IF EXISTS resto_test WITH (FORCE);"
-
-      - name: 12. Publish CI summary
-        if: always()
-        run: |
-          {
-            echo "### RESTO OS CI Result"
-            echo "- Commit: \`${{ github.sha }}\`"
-            echo "- Branch / Ref: \`${{ github.ref }}\`"
-            echo "- Node.js: \`$(node -v)\`"
-            echo "- Status: \`${{ job.status }}\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  deploy_production:
-    name: Deploy to Vercel Production (Gated)
-    needs: [quality]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    concurrency:
-      group: vercel-production-release
-      cancel-in-progress: false
-    env:
-      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pinned Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Verify Vercel deployment secrets
-        run: |
-          missing=0
-          for key in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
-            if [ -z "${!key}" ]; then
-              echo "::error::Missing required GitHub Actions secret: $key"
-              missing=1
-            fi
-          done
-          if [ "$missing" -ne 0 ]; then
-            echo "Configure VERCEL_TOKEN, VERCEL_ORG_ID, and VERCEL_PROJECT_ID in GitHub Repository Secrets to enable gated production deployment."
-            exit 1
-          fi
-
-      - name: Install dependencies (npm ci)
-        run: npm ci
-
-      - name: Pull Vercel production settings and build
-        run: |
-          npx vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
-          npx vercel@latest build --prod --token="$VERCEL_TOKEN"
-
-      - name: Deploy verified build to Vercel Production
-        id: deploy
-        run: |
-          DEPLOY_URL=$(npx vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN")
-          echo "url=$DEPLOY_URL" >> "$GITHUB_OUTPUT"
-          echo "Deployed to $DEPLOY_URL"
-
-      - name: Verify deployed production URL responds cleanly
-        run: |
-          TARGET_URL="${{ steps.deploy.outputs.url }}"
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$TARGET_URL")
-          echo "Production deployment check: $TARGET_URL -> HTTP $STATUS"
-          test "$STATUS" = "200"

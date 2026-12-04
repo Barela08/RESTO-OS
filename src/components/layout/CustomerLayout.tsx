@@ -12,6 +12,7 @@ import {
   Clock,
   ShoppingBag,
   User,
+  Sparkles,
   PhoneCall,
   Receipt,
   Award,
@@ -21,7 +22,6 @@ import {
   Droplets,
   QrCode,
   AlertTriangle,
-  X,
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
@@ -34,76 +34,57 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   const { getItemCount, getTotal } = useCartStore();
   const { customer, isLoggedIn, logout } = useCustomerAuthStore();
   const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
+  const [qrScanError, setQrScanError] = useState<string | null>(null);
 
+  // Keep restaurant info reactive when synced from a scanned Restaurant / Menu QR link
   useEffect(() => {
-    const syncRest = () => setRestaurant({ ...dbAdapter.getRestaurant() });
-    syncRest();
-    return dbAdapter.subscribe(syncRest);
+    return dbAdapter.subscribe(() => {
+      setRestaurant({ ...dbAdapter.getRestaurant() });
+    });
   }, []);
 
-  const [qrVerificationState, setQrVerificationState] = useState<{
-    status: 'idle' | 'verifying' | 'verified' | 'error';
-    message?: string;
-    errorCode?: string;
-  }>({ status: 'idle' });
-
-  // Detect and verify table QR token + restaurantId + tableId from URL on any customer page,
-  // or sync public restaurant/menu context for Restaurant QR (/home?restaurantId=...) and Menu QR (/menu?restaurantId=...)
+  // Detect and verify Restaurant QR, Menu QR, or Table QR query params on any customer page
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const token = params.get('token');
-    const restaurantId = params.get('restaurantId') || undefined;
-    const tableId = params.get('tableId') || undefined;
-
-    if (!token) {
-      if (restaurantId) {
-        dbAdapter.startFirestoreSyncForContext({
-          role: 'customer',
-          restaurantId,
-          tableSessionId: currentSession?.id || null,
-        });
-      }
-      return;
-    }
-
     let cancelled = false;
-    queueMicrotask(() => {
-      if (cancelled) return;
-      setQrVerificationState({
-        status: 'verifying',
-        message: 'Verifying your dining table QR...',
-      });
+    const params = new URLSearchParams(location.search);
+    const token = params.get('token')?.trim() || '';
+    const restaurantId = params.get('restaurantId')?.trim() || undefined;
+    const tableId = params.get('tableId')?.trim() || undefined;
 
+    if (token) {
       verifyAndSetTokenAsync(token, { restaurantId, tableId })
         .then((res) => {
           if (cancelled) return;
-          if (res.valid) {
-            setQrVerificationState({
-              status: 'verified',
-              message: res.message || 'Table connected. You can place orders directly to the kitchen.',
-            });
+          if (!res.valid) {
+            setQrScanError(
+              res.message ||
+                'This table QR code is invalid, expired, or revoked. Please scan the standee on your table again.'
+            );
           } else {
-            setQrVerificationState({
-              status: 'error',
-              errorCode: res.errorCode,
-              message: res.message || 'Invalid or expired QR code. Please scan the standee at your table.',
-            });
+            setQrScanError(null);
           }
         })
-        .catch((err: any) => {
-          if (cancelled) return;
-          setQrVerificationState({
-            status: 'error',
-            errorCode: 'VERIFICATION_FAILED',
-            message: err?.message || 'Unable to verify table QR code. Please try scanning again.',
-          });
+        .catch(() => {
+          if (!cancelled) {
+            setQrScanError('Unable to verify your table QR code right now. Please try scanning again.');
+          }
         });
-    });
+    } else if (restaurantId) {
+      if (!/^[a-zA-Z0-9_-]{2,50}$/.test(restaurantId)) {
+        setQrScanError('The scanned restaurant QR link appears invalid.');
+      } else {
+        setQrScanError(null);
+        dbAdapter.startFirestoreSyncForContext({
+          role: 'customer',
+          restaurantId,
+        });
+      }
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [location.search, verifyAndSetTokenAsync, currentSession?.id]);
+  }, [location.search, verifyAndSetTokenAsync]);
 
   // Assistance Modal state
   const [isAssistanceModalOpen, setIsAssistanceModalOpen] = useState(false);
@@ -199,12 +180,12 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* ============================================================== */}
       {/* 1. DESKTOP PROFESSIONAL NAVIGATION HEADER (lg:flex)            */}
       {/* ============================================================== */}
-      <header className="hidden lg:block bg-white border-b border-orange-100/90 sticky top-0 z-40 shadow-sm">
+      <header className="hidden lg:block bg-white border-b border-orange-100/90 sticky top-0 z-40 shadow-sm backdrop-blur-md bg-white/95">
         <div className="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between gap-6">
           {/* Brand Logo & Name */}
           <Link to="/home" className="flex items-center gap-3.5 group">
-            <div className="w-12 h-12 rounded-2xl bg-brand-orange flex items-center justify-center text-white shadow-md">
-              <UtensilsCrossed className="w-6 h-6" />
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
+              <Sparkles className="w-6 h-6" />
             </div>
             <div>
               <div className="flex items-center gap-2">
@@ -212,10 +193,10 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                   {restaurant.name}
                 </span>
                 <span className="text-[10px] font-bold uppercase tracking-wider bg-orange-100 text-brand-orange px-2 py-0.5 rounded-full">
-                  Table Ordering
+                  Dining OS
                 </span>
               </div>
-              <p className="text-xs text-slate-500 font-medium">{restaurant.tagline || 'Artisanal Flavors & Table Ordering'}</p>
+              <p className="text-xs text-slate-500 font-medium">{restaurant.tagline || 'Artisanal Flavors & Smart Dining'}</p>
             </div>
           </Link>
 
@@ -296,7 +277,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                 className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200/80 hover:bg-orange-100 transition-colors text-left"
                 title="View verified table session"
               >
-                <div className="w-2.5 h-2.5 rounded-full bg-green-500" />
+                <div className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" />
                 <div>
                   <p className="text-xs font-extrabold text-slate-900 leading-tight">
                     Table {table.table_number}
@@ -345,7 +326,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                 onClick={() => setIsProfileDropdownOpen(!isProfileDropdownOpen)}
                 className="flex items-center gap-2.5 p-1.5 pr-3 rounded-2xl border border-slate-200 hover:border-slate-300 bg-white transition-all shadow-sm"
               >
-                <div className="w-8 h-8 rounded-xl bg-brand-orange text-white font-extrabold flex items-center justify-center text-xs shadow-inner">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white font-extrabold flex items-center justify-center text-xs shadow-inner">
                   {customer?.full_name ? customer.full_name.charAt(0).toUpperCase() : 'G'}
                 </div>
                 <div className="text-left hidden xl:block">
@@ -427,14 +408,14 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       <header className="lg:hidden bg-white border-b border-orange-100/90 sticky top-0 z-30 shadow-sm">
         <div className="px-4 py-3 flex items-center justify-between">
           <Link to="/home" className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-brand-orange flex items-center justify-center text-white font-extrabold shadow-sm">
-              <UtensilsCrossed className="w-4 h-4" />
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white font-extrabold shadow-sm">
+              <Sparkles className="w-4 h-4" />
             </div>
             <div>
               <h1 className="font-extrabold text-slate-900 text-sm tracking-tight leading-tight">
                 {restaurant.name}
               </h1>
-              <p className="text-[10px] text-amber-800 font-medium">Table Ordering Menu</p>
+              <p className="text-[10px] text-amber-800 font-medium">Smart Dining Experience</p>
             </div>
           </Link>
 
@@ -479,12 +460,12 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
         {/* Mobile Verified Table Status Bar */}
         <div
           onClick={() => setIsTableModalOpen(true)}
-          className="bg-orange-600 text-white px-4 py-1.5 text-xs cursor-pointer flex items-center justify-between"
+          className="bg-gradient-to-r from-orange-600 to-amber-600 text-white px-4 py-1.5 text-xs cursor-pointer flex items-center justify-between"
         >
           <div className="flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${isVerified ? 'bg-green-300' : 'bg-amber-300'}`} />
+            <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
             <span className="font-bold tracking-wide">
-              {isVerified && table ? `Table ${table.table_number}` : 'Menu Browsing'}
+              {isVerified && table ? `Table ${table.table_number}` : 'Guest Preview Mode'}
             </span>
             {table && <span className="opacity-80">({table.floor_area})</span>}
           </div>
@@ -498,50 +479,26 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* 3. MAIN CONTENT CONTAINER (RESPONSIVE)                         */}
       {/* ============================================================== */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8">
-        {/* Table QR Verification Banner */}
-        {qrVerificationState.status === 'verifying' && (
-          <div className="mb-5 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 flex items-center gap-2.5">
-            <QrCode className="w-4 h-4 text-amber-700 shrink-0" />
-            <span>{qrVerificationState.message || 'Verifying dining table QR...'}</span>
-          </div>
-        )}
-
-        {qrVerificationState.status === 'error' && (
-          <div className="mb-5 p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-900 flex items-start justify-between gap-3">
+        {/* QR Verification Error Banner */}
+        {qrScanError && (
+          <div
+            role="alert"
+            data-testid="qr-scan-error-banner"
+            className="mb-4 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-900 text-xs flex items-start justify-between gap-3 shadow-sm"
+          >
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold text-red-900">Table QR Verification Failed</p>
-                <p className="text-red-700 mt-0.5">{qrVerificationState.message}</p>
+                <p className="font-bold text-red-900">QR Code Verification Issue</p>
+                <p className="text-red-700 mt-0.5 leading-relaxed">{qrScanError}</p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => setQrVerificationState({ status: 'idle' })}
-              className="text-red-500 hover:text-red-800 p-1"
-              aria-label="Dismiss error"
+              onClick={() => setQrScanError(null)}
+              className="text-[11px] font-bold text-red-700 hover:text-red-900 underline shrink-0"
             >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        {qrVerificationState.status === 'verified' && isVerified && table && (
-          <div className="mb-5 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>
-                <strong className="font-bold">Table {table.table_number} connected.</strong>{' '}
-                {qrVerificationState.message}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setQrVerificationState({ status: 'idle' })}
-              className="text-emerald-600 hover:text-emerald-900 p-1"
-              aria-label="Dismiss confirmation"
-            >
-              <X className="w-4 h-4" />
+              Dismiss
             </button>
           </div>
         )}
@@ -552,7 +509,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-orange-100">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-orange-100 text-brand-orange flex items-center justify-center font-bold shrink-0">
-                  <PhoneCall className="w-5 h-5" />
+                  <PhoneCall className="w-5 h-5 animate-pulse" />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
@@ -682,7 +639,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* ============================================================== */}
       {/* 5. MOBILE BOTTOM NAVIGATION BAR (FIXED, 5 ITEMS)               */}
       {/* ============================================================== */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 shadow-lg safe-bottom">
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/80 shadow-lg safe-bottom">
         <div className="max-w-md mx-auto px-2 py-1.5 flex items-center justify-around">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -726,7 +683,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       >
         {assistanceSent ? (
           <div className="text-center py-6">
-            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2" />
+            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2 animate-bounce" />
             <h4 className="font-bold text-slate-900 text-base">Request Dispatched!</h4>
             <p className="text-xs text-slate-500 mt-1">
               Your server and front desk have been alerted for Table {table?.table_number}.
@@ -885,15 +842,15 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
               <QrCode className="w-8 h-8" />
             </div>
             <div>
-              <h4 className="font-extrabold text-slate-900 text-base">Scan Table QR to Place Orders</h4>
+              <h4 className="font-extrabold text-slate-900 text-base">You are in Guest Preview Mode</h4>
               <p className="text-xs text-slate-600 mt-1 max-w-sm mx-auto leading-relaxed">
-                You can browse the complete restaurant menu and explore dishes. To place an order, call a waiter, or request the bill, please scan the QR standee located at your dining table.
+                You can browse the complete restaurant menu and explore dishes. To place an order, call a waiter, or request the bill, please scan the permanent QR standee located at your dining table.
               </p>
             </div>
 
             <div className="p-3.5 bg-orange-50 rounded-2xl border border-orange-200 text-left text-xs text-orange-950 space-y-1.5">
               <p className="font-bold flex items-center gap-1.5">
-                <QrCode className="w-4 h-4 text-brand-orange" />
+                <Sparkles className="w-4 h-4 text-brand-orange" />
                 <span>How to connect your table:</span>
               </p>
               <ol className="list-decimal list-inside space-y-1 text-[11px] text-orange-900 pl-1">

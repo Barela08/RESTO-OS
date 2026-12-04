@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
+import { QRService } from '../../services/qrService';
 import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { AdminLayout } from '../../components/layout/AdminLayout';
+import { FirestoreSetupCard } from '../../components/common/FirestoreSetupCard';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import {
@@ -91,6 +93,25 @@ export const AdminSettings: React.FC = () => {
   );
   const [paymentInstructions, setPaymentInstructions] = useState(payment.payment_instructions);
   const [upiDisplayName, setUpiDisplayName] = useState(payment.upi_display_name);
+  const [generatedUpiPreview, setGeneratedUpiPreview] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    const vpa = upiId.trim();
+    if (!qrImageUrl && vpa.includes('@')) {
+      const upiUri = `upi://pay?pa=${encodeURIComponent(vpa)}&pn=${encodeURIComponent(
+        (merchantName || restaurant.name || 'Merchant').trim()
+      )}&cu=INR`;
+      QRService.generateQRCodeDataUrl(upiUri, { width: 256 }).then((url) => {
+        if (!cancelled) setGeneratedUpiPreview(url);
+      });
+    } else {
+      setGeneratedUpiPreview('');
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [qrImageUrl, upiId, merchantName, restaurant.name]);
 
   const [isSaved, setIsSaved] = useState(false);
   const [saveMessage, setSaveMessage] = useState('Settings Saved Successfully');
@@ -265,6 +286,7 @@ export const AdminSettings: React.FC = () => {
         {/* TAB 1: GENERAL ESTABLISHMENT PROFILE & TAX                     */}
         {/* ============================================================== */}
         {activeTab === 'GENERAL' && (
+          <div className="space-y-6">
           <form onSubmit={handleSaveGeneral} className="space-y-6">
             <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-4">
               <h3 className="font-bold text-slate-900 text-sm pb-2 border-b border-slate-100 flex items-center gap-2">
@@ -349,6 +371,8 @@ export const AdminSettings: React.FC = () => {
               </Button>
             </div>
           </form>
+          <FirestoreSetupCard alwaysShow={true} />
+          </div>
         )}
 
         {/* ============================================================== */}
@@ -734,8 +758,12 @@ export const AdminSettings: React.FC = () => {
               {/* QR Upload and Preview Box */}
               <div className="p-4 bg-slate-50 border border-dashed border-slate-300 rounded-2xl flex flex-col sm:flex-row items-center gap-6">
                 <div className="w-32 h-32 bg-white rounded-xl border border-slate-200 flex items-center justify-center p-2 shadow-sm shrink-0 overflow-hidden">
-                  {qrImageUrl ? (
-                    <img src={qrImageUrl} alt="Merchant UPI QR" className="w-full h-full object-contain" />
+                  {qrImageUrl || generatedUpiPreview ? (
+                    <img
+                      src={qrImageUrl || generatedUpiPreview}
+                      alt="Merchant UPI QR"
+                      className="w-full h-full object-contain bg-white"
+                    />
                   ) : (
                     <QrCode className="w-12 h-12 text-slate-300" />
                   )}
