@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import { Link } from 'react-router-dom';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { abuseProtectionService } from '../../services/abuseProtectionService';
 import { useAuthStore } from '../../store/authStore';
@@ -18,6 +19,8 @@ import {
   UserCheck,
   Clock,
   X,
+  Globe,
+  ExternalLink,
 } from 'lucide-react';
 
 const OwnerRevenueChart = React.lazy(() => import('./OwnerRevenueChart'));
@@ -252,9 +255,29 @@ export const OwnerDashboard: React.FC = () => {
   return (
     <AdminLayout>
       <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Executive Business Analytics</h1>
-          <p className="text-xs text-slate-500 mt-0.5">Authoritative revenue, live waiter routing oversight, and fake-order protection</p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Executive Business Analytics</h1>
+            <p className="text-xs text-slate-500 mt-0.5">Authoritative revenue, live waiter routing oversight, and fake-order protection</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/owner/website"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-purple text-white text-xs font-bold hover:opacity-95 transition-opacity shadow-sm"
+            >
+              <Globe className="w-4 h-4" />
+              <span>Manage Public Website</span>
+            </Link>
+            <Link
+              to="/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 text-xs font-bold hover:bg-slate-50 transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>View Live Site</span>
+            </Link>
+          </div>
         </div>
 
         {ownerFeedback && (

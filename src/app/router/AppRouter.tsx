@@ -1,5 +1,5 @@
 import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useSearchParams } from 'react-router-dom';
 import { RoleBasedGuard } from '../guards/RoleBasedGuard';
 import { RouteErrorBoundary, RouteLoadingFallback } from '../../components/common/RouteBoundary';
 
@@ -85,6 +85,18 @@ const AdminNotificationsDiagnostics = lazy(() =>
   }))
 );
 
+// Lazy-loaded Public Restaurant Website & Owner Website CMS
+const PublicRestaurantWebsite = lazy(() =>
+  import('../../modules/public-website/PublicRestaurantWebsite').then((m) => ({
+    default: m.PublicRestaurantWebsite,
+  }))
+);
+const OwnerWebsiteManager = lazy(() =>
+  import('../../modules/owner/OwnerWebsiteManager').then((m) => ({
+    default: m.OwnerWebsiteManager,
+  }))
+);
+
 // Lazy-loaded Owner Views (isolates Recharts & analytics bundle)
 const OwnerDashboard = lazy(() =>
   import('../../modules/owner/OwnerDashboard').then((m) => ({ default: m.OwnerDashboard }))
@@ -94,6 +106,15 @@ const withCustomerRoute = (node: React.ReactNode) => (
   <CustomerLayout>{node}</CustomerLayout>
 );
 
+const RootEntryRoute: React.FC = () => {
+  const [searchParams] = useSearchParams();
+  // Preserve direct QR scans pointing to /?token=... or /?tableId=...
+  if (searchParams.get('token') || searchParams.get('tableId')) {
+    return withCustomerRoute(<CustomerHomePage />);
+  }
+  return <PublicRestaurantWebsite />;
+};
+
 export const AppRouter: React.FC = () => {
   return (
     <BrowserRouter>
@@ -101,9 +122,10 @@ export const AppRouter: React.FC = () => {
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
             {/* ============================================================== */}
-            {/* CUSTOMER ROUTES (RESPONSIVE DESKTOP & APP-LIKE MOBILE)         */}
+            {/* PUBLIC RESTAURANT WEBSITE & CUSTOMER QR ORDERING ROUTES        */}
             {/* ============================================================== */}
-            <Route path="/" element={withCustomerRoute(<CustomerHomePage />)} />
+            <Route path="/" element={<RootEntryRoute />} />
+            <Route path="/r/:slug" element={<PublicRestaurantWebsite />} />
             <Route path="/home" element={withCustomerRoute(<CustomerHomePage />)} />
             <Route path="/menu" element={withCustomerRoute(<MenuPage />)} />
             <Route path="/order" element={withCustomerRoute(<MenuPage />)} />
@@ -237,7 +259,7 @@ export const AppRouter: React.FC = () => {
             />
 
             {/* ============================================================== */}
-            {/* OWNER EXECUTIVE ANALYTICS                                      */}
+            {/* OWNER EXECUTIVE ANALYTICS & PUBLIC WEBSITE CMS                 */}
             {/* ============================================================== */}
             <Route
               path="/owner"
@@ -247,9 +269,17 @@ export const AppRouter: React.FC = () => {
                 </RoleBasedGuard>
               }
             />
+            <Route
+              path="/owner/website"
+              element={
+                <RoleBasedGuard allowedRoles={['master_admin', 'owner', 'admin']}>
+                  <OwnerWebsiteManager />
+                </RoleBasedGuard>
+              }
+            />
 
             {/* 404 Fallback */}
-            <Route path="*" element={<Navigate to="/order" replace />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>
       </RouteErrorBoundary>

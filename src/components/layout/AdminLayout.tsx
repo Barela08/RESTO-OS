@@ -20,6 +20,7 @@ import {
   FileText,
   UserCheck,
   ChevronRight,
+  Globe,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { audioService } from '../../services/audioService';
@@ -63,6 +64,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { label: 'Inventory & Stock', href: '/admin/inventory', icon: Package },
     { label: 'Staff Management', href: '/admin/staff', icon: Users },
     { label: 'Owner Analytics', href: '/owner', icon: TrendingUp },
+    { label: 'Public Website CMS', href: '/owner/website', icon: Globe },
     { label: 'Notifications & Sync', href: '/admin/notifications', icon: Bell },
     { label: 'Settings', href: '/admin/settings', icon: Settings },
   ];
@@ -220,14 +222,23 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               <span className="hidden md:inline font-semibold">{isMuted ? 'Muted' : 'Sound Active'}</span>
             </button>
 
-            {/* Quick Customer Website preview link */}
+            {/* Quick Public Website & QR Menu preview links */}
+            <Link
+              to="/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hidden sm:flex px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-200/70 transition-colors items-center gap-1.5"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Live Website</span>
+            </Link>
             <Link
               to="/order"
               target="_blank"
               rel="noopener noreferrer"
               className="px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200 text-brand-orange text-xs font-semibold hover:bg-orange-100 transition-colors flex items-center gap-1.5"
             >
-              <span>Customer View</span>
+              <span>QR Menu</span>
             </Link>
 
             {/* Bell Alert Drawer Indicator */}

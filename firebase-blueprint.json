@@ -387,6 +387,107 @@
         "required": ["logId", "restaurantId", "recordId", "deviceId", "action", "reason"]
       },
       "description": "Immutable abuse protection review, restriction, block, and unblock audit history"
+    },
+    "websiteConfigs": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "restaurantId": { "type": "string" },
+          "slug": { "type": "string" },
+          "isPublished": { "type": "boolean" },
+          "draft": { "type": "object" },
+          "published": { "type": "object" },
+          "updatedAt": { "type": "string" },
+          "publishedAt": { "type": "string" }
+        },
+        "required": ["restaurantId", "slug", "isPublished", "draft", "updatedAt"]
+      },
+      "description": "Multi-tenant public restaurant website CMS configuration with isolated draft and published snapshots"
+    },
+    "restaurantOffers": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "offerId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "title": { "type": "string" },
+          "discountType": { "type": "string", "enum": ["PERCENT", "FLAT", "COMPLIMENTARY"] },
+          "discountValue": { "type": "number" },
+          "minOrderAmount": { "type": "number" },
+          "startsAt": { "type": "string" },
+          "endsAt": { "type": "string" },
+          "isActive": { "type": "boolean" }
+        },
+        "required": ["offerId", "restaurantId", "title", "discountType", "discountValue", "minOrderAmount", "startsAt", "endsAt", "isActive"]
+      },
+      "description": "Owner-configured time-bound promotional offers displayed on the public website"
+    },
+    "galleryImages": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "imageId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "url": { "type": "string" },
+          "alt": { "type": "string" },
+          "caption": { "type": "string" },
+          "category": { "type": "string", "enum": ["INTERIOR", "FOOD", "EVENTS"] },
+          "displayOrder": { "type": "number" },
+          "isActive": { "type": "boolean" }
+        },
+        "required": ["imageId", "restaurantId", "url", "alt", "category", "displayOrder", "isActive"]
+      },
+      "description": "Curated restaurant interior, food, and events photo gallery managed by Owner"
+    },
+    "tableReservations": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "reservationId": { "type": "string" },
+          "reservationCode": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "fullName": { "type": "string" },
+          "mobileNumber": { "type": "string" },
+          "phoneVerificationStatus": { "type": "string", "enum": ["UNVERIFIED", "VERIFIED"] },
+          "reservationDate": { "type": "string" },
+          "reservationTime": { "type": "string" },
+          "guestCount": { "type": "number" },
+          "status": { "type": "string", "enum": ["PENDING", "CONFIRMED", "REJECTED", "CANCELLED"] }
+        },
+        "required": ["reservationId", "reservationCode", "restaurantId", "fullName", "mobileNumber", "phoneVerificationStatus", "reservationDate", "reservationTime", "guestCount", "status"]
+      },
+      "description": "Publicly submitted table reservation requests protected from public listing and moderated by restaurant staff"
+    },
+    "contactMessages": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "messageId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "fullName": { "type": "string" },
+          "mobileNumber": { "type": "string" },
+          "subject": { "type": "string" },
+          "message": { "type": "string" },
+          "status": { "type": "string", "enum": ["NEW", "READ", "RESOLVED"] }
+        },
+        "required": ["messageId", "restaurantId", "fullName", "mobileNumber", "subject", "message", "status"]
+      },
+      "description": "Private customer inquiries submitted from the public contact form (readable strictly by restaurant staff)"
+    },
+    "customerReviews": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "reviewId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "displayName": { "type": "string" },
+          "rating": { "type": "number" },
+          "reviewText": { "type": "string" },
+          "isApproved": { "type": "boolean" }
+        },
+        "required": ["reviewId", "restaurantId", "displayName", "rating", "reviewText", "isApproved"]
+      },
+      "description": "Genuine customer reviews moderated by the restaurant Owner before public display"
     }
   },
   "firestore": {
@@ -412,6 +513,12 @@
     "/orderStatusHistory/{historyId}": { "schema": "orderStatusHistory", "description": "Order status audit history" },
     "/auditLogs/{logId}": { "schema": "auditLogs", "description": "Immutable security and admin audit trail" },
     "/customerAbuseRecords/{recordId}": { "schema": "customerAbuseRecords", "description": "Fake order risk tracking and device restriction state" },
-    "/abuseAuditLogs/{logId}": { "schema": "abuseAuditLogs", "description": "Immutable fake order abuse enforcement audit trail" }
+    "/abuseAuditLogs/{logId}": { "schema": "abuseAuditLogs", "description": "Immutable fake order abuse enforcement audit trail" },
+    "/websiteConfigs/{restaurantId}": { "schema": "websiteConfigs", "description": "Public website CMS draft and published configurations" },
+    "/restaurantOffers/{offerId}": { "schema": "restaurantOffers", "description": "Owner-configured promotional offers" },
+    "/galleryImages/{imageId}": { "schema": "galleryImages", "description": "Curated restaurant photo gallery" },
+    "/tableReservations/{reservationId}": { "schema": "tableReservations", "description": "Table booking requests and approval workflow" },
+    "/contactMessages/{messageId}": { "schema": "contactMessages", "description": "Private customer contact inquiries" },
+    "/customerReviews/{reviewId}": { "schema": "customerReviews", "description": "Owner-moderated genuine customer reviews" }
   }
 }

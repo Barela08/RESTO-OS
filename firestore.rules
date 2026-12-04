@@ -1198,5 +1198,157 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ===============================================================
+    // Public Restaurant Website & CMS Validators + Security Rules
+    // ===============================================================
+
+    function isValidWebsiteConfig(data, restaurantId) {
+      return hasRequiredFields(['restaurantId', 'slug', 'isPublished', 'draft', 'updatedAt']) &&
+             data.restaurantId == restaurantId &&
+             validStringLength('restaurantId', 1, 50) &&
+             validStringLength('slug', 2, 60) &&
+             data.slug.matches('^[a-z0-9-]+$') &&
+             data.isPublished is bool &&
+             data.draft is map &&
+             (!('published' in data) || data.published == null || data.published is map);
+    }
+
+    function isValidRestaurantOffer(data) {
+      return hasRequiredFields(['offerId', 'restaurantId', 'title', 'discountType', 'discountValue', 'minOrderAmount', 'startsAt', 'endsAt', 'isActive']) &&
+             validStringLength('offerId', 1, 60) &&
+             validStringLength('restaurantId', 1, 50) &&
+             validStringLength('title', 2, 120) &&
+             data.discountType in ['PERCENT', 'FLAT', 'COMPLIMENTARY'] &&
+             data.discountValue is number && data.discountValue >= 0 &&
+             data.minOrderAmount is number && data.minOrderAmount >= 0 &&
+             data.isActive is bool;
+    }
+
+    function isValidGalleryImage(data) {
+      return hasRequiredFields(['imageId', 'restaurantId', 'url', 'alt', 'category', 'displayOrder', 'isActive']) &&
+             validStringLength('imageId', 1, 60) &&
+             validStringLength('restaurantId', 1, 50) &&
+             data.url is string && data.url.size() >= 1 && data.url.size() <= 450000 &&
+             validStringLength('alt', 1, 160) &&
+             data.category in ['INTERIOR', 'FOOD', 'EVENTS'] &&
+             data.displayOrder is number && data.displayOrder >= 0 &&
+             data.isActive is bool;
+    }
+
+    function isValidTableReservation(data) {
+      return hasRequiredFields(['reservationId', 'reservationCode', 'restaurantId', 'fullName', 'mobileNumber', 'phoneVerificationStatus', 'reservationDate', 'reservationTime', 'guestCount', 'status', 'createdAt']) &&
+             validStringLength('reservationId', 4, 80) &&
+             validStringLength('reservationCode', 4, 24) &&
+             validStringLength('restaurantId', 1, 50) &&
+             validStringLength('fullName', 2, 80) &&
+             validStringLength('mobileNumber', 10, 20) &&
+             data.phoneVerificationStatus in ['UNVERIFIED', 'VERIFIED'] &&
+             data.reservationDate is string && data.reservationDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.reservationTime is string && data.reservationTime.matches('^([01]?\\d|2[0-3]):[0-5]\\d$') &&
+             data.guestCount is number && data.guestCount >= 1 && data.guestCount <= 50 &&
+             data.status in ['PENDING', 'CONFIRMED', 'REJECTED', 'CANCELLED'] &&
+             isValidOptionalString('specialRequest', 0, 300) &&
+             isValidOptionalString('staffNote', 0, 300);
+    }
+
+    function isValidContactMessage(data) {
+      return hasRequiredFields(['messageId', 'restaurantId', 'fullName', 'mobileNumber', 'subject', 'message', 'status', 'createdAt']) &&
+             validStringLength('messageId', 4, 60) &&
+             validStringLength('restaurantId', 1, 50) &&
+             validStringLength('fullName', 2, 80) &&
+             validStringLength('mobileNumber', 10, 20) &&
+             validStringLength('subject', 3, 120) &&
+             validStringLength('message', 10, 1000) &&
+             data.status in ['NEW', 'READ', 'RESOLVED'];
+    }
+
+    function isValidCustomerReview(data) {
+      return hasRequiredFields(['reviewId', 'restaurantId', 'displayName', 'rating', 'reviewText', 'isApproved', 'createdAt']) &&
+             validStringLength('reviewId', 2, 60) &&
+             validStringLength('restaurantId', 1, 50) &&
+             validStringLength('displayName', 2, 80) &&
+             data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+             validStringLength('reviewText', 4, 1000) &&
+             data.isApproved is bool;
+    }
+
+    // 26. Public Restaurant Website Configurations (Draft vs Published Isolation)
+    match /websiteConfigs/{restaurantId} {
+      allow read: if resource.data.isPublished == true || isOwnerOrAdminOf(restaurantId);
+      allow create, update: if isOwnerOrAdminOf(restaurantId) &&
+                               isValidWebsiteConfig(request.resource.data, restaurantId);
+      allow delete: if isMasterAdmin();
+    }
+
+    // 27. Restaurant Promotional Offers
+    match /restaurantOffers/{offerId} {
+      allow read: if resource.data.isActive == true || isOwnerOrAdminOf(resource.data.restaurantId);
+      allow create: if isOwnerOrAdminOf(request.resource.data.restaurantId) &&
+                       isValidRestaurantOffer(request.resource.data);
+      allow update: if isOwnerOrAdminOf(resource.data.restaurantId) &&
+                       isValidRestaurantOffer(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['offerId', 'restaurantId', 'createdAt']);
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
+    }
+
+    // 28. Restaurant Photo Gallery
+    match /galleryImages/{imageId} {
+      allow read: if resource.data.isActive == true || isOwnerOrAdminOf(resource.data.restaurantId);
+      allow create: if isOwnerOrAdminOf(request.resource.data.restaurantId) &&
+                       isValidGalleryImage(request.resource.data);
+      allow update: if isOwnerOrAdminOf(resource.data.restaurantId) &&
+                       isValidGalleryImage(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['imageId', 'restaurantId', 'createdAt']);
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
+    }
+
+    // 29. Table Reservations (Protected PII — Public create PENDING only, Staff-only list/approve)
+    match /tableReservations/{reservationId} {
+      // Allow direct lookup by exact reservationId (restaurantId_CODE) for status check, never public list
+      allow get: if resource == null ||
+                    isStaffOf(resource.data.restaurantId) ||
+                    (resource.data.reservationId == reservationId);
+      allow list: if isStaffOf(resource.data.restaurantId);
+
+      // Public customers can only create PENDING reservations with UNVERIFIED mobile numbers
+      allow create: if isValidTableReservation(request.resource.data) &&
+                       request.resource.data.reservationId == reservationId &&
+                       request.resource.data.status == 'PENDING' &&
+                       request.resource.data.phoneVerificationStatus == 'UNVERIFIED';
+
+      // Only authorized staff of this restaurant can confirm, reject, or cancel reservations
+      allow update: if isStaffOf(resource.data.restaurantId) &&
+                       isValidTableReservation(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['reservationId', 'reservationCode', 'restaurantId', 'fullName', 'mobileNumber', 'createdAt']);
+
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
+    }
+
+    // 30. Public Contact Inquiries (Write-only for public visitors, Staff-only read/manage)
+    match /contactMessages/{messageId} {
+      allow read: if isStaffOf(resource.data.restaurantId);
+      allow create: if isValidContactMessage(request.resource.data) &&
+                       request.resource.data.messageId == messageId &&
+                       request.resource.data.status == 'NEW';
+      allow update: if isStaffOf(resource.data.restaurantId) &&
+                       isValidContactMessage(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['messageId', 'restaurantId', 'fullName', 'mobileNumber', 'subject', 'message', 'createdAt']);
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
+    }
+
+    // 31. Moderated Customer Reviews (Public reads strictly limited to Owner-approved reviews)
+    match /customerReviews/{reviewId} {
+      allow read: if resource.data.isApproved == true || isOwnerOrAdminOf(resource.data.restaurantId);
+      allow create: if isValidCustomerReview(request.resource.data) &&
+                       (
+                         isOwnerOrAdminOf(request.resource.data.restaurantId) ||
+                         request.resource.data.isApproved == false
+                       );
+      allow update: if isOwnerOrAdminOf(resource.data.restaurantId) &&
+                       isValidCustomerReview(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['reviewId', 'restaurantId', 'createdAt']);
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
+    }
+
   }
 }

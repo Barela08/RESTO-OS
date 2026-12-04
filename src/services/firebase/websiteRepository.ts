@@ -1,0 +1,1191 @@
+// ====================================================================
+// RESTO OS - Multi-Tenant Public Restaurant Website & CMS Repository
+// Firebase Spark compatible (one-shot public reads + local cache fallback)
+// ====================================================================
+
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { db, isFirebaseConfigured } from '../../lib/firebase';
+import { dbAdapter } from '../databaseAdapter';
+import { notificationEventService } from './notificationEventService';
+import {
+  ContactMessage,
+  ContactMessageStatus,
+  GalleryCategory,
+  GalleryImage,
+  PublicCustomerReview,
+  ReservationStatus,
+  RestaurantOffer,
+  RestaurantWebsiteConfig,
+  RestaurantWebsiteContent,
+  TableReservation,
+} from '../../types/website';
+import {
+  checkContactSpamCooldown,
+  ContactSubmissionInput,
+  DEFAULT_OPENING_HOURS,
+  DEFAULT_RESERVATION_SLOTS,
+  generateReservationCode,
+  getActivePublicOffers,
+  isValidPublicImageUrl,
+  normalizeMobileNumber,
+  ReservationInput,
+  resolveThemePresetColors,
+  sanitizeRestaurantSlug,
+  validateContactSubmission,
+  validateGalleryImageFile,
+  validateReservationInput,
+} from '../websiteLogic';
+
+import defaultHeroImg from '../../assets/images/restaurant_hero_1796407911555.jpg';
+import defaultStoryImg from '../../assets/images/restaurant_story_1796407913117.jpg';
+import defaultFeastImg from '../../assets/images/restaurant_gallery_feast_1796407916138.jpg';
+import defaultEventsImg from '../../assets/images/restaurant_gallery_events_1796408000950.jpg';
+
+const STORAGE_KEYS = {
+  configs: 'resto_os_website_configs_v1',
+  offers: 'resto_os_website_offers_v1',
+  gallery: 'resto_os_website_gallery_v1',
+  reservations: 'resto_os_website_reservations_v1',
+  contacts: 'resto_os_website_contacts_v1',
+  reviews: 'resto_os_website_reviews_v1',
+  contactCooldown: 'resto_os_contact_last_submit_v1',
+  myReservationIds: 'resto_os_my_reservation_ids_v1',
+};
+
+const memoryFallback = new Map<string, string>();
+
+function readLocal<T>(key: string, fallback: T): T {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(key);
+      if (raw) return JSON.parse(raw) as T;
+    }
+  } catch {
+    // Fall back to in-memory cache
+  }
+  const mem = memoryFallback.get(key);
+  if (mem) {
+    try {
+      return JSON.parse(mem) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+function writeLocal<T>(key: string, value: T): void {
+  const serialized = JSON.stringify(value);
+  memoryFallback.set(key, serialized);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, serialized);
+    }
+  } catch {
+    // Ignore storage quota errors (memoryFallback retains session data)
+  }
+}
+
+function createId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${Date.now().toString(36)}-${rand}`;
+}
+
+export function buildDefaultWebsiteContent(restaurantId?: string): RestaurantWebsiteContent {
+  const rest = dbAdapter.getRestaurant();
+  const isSameRest = !restaurantId || rest.id === restaurantId;
+  const preset = resolveThemePresetColors('WARM_EDITORIAL');
+
+  const name = isSameRest && rest.name ? rest.name : 'Our Restaurant';
+  const tagline =
+    (isSameRest && rest.tagline) || 'Seasonal ingredients, wood-fired cooking, and unhurried hospitality.';
+  const address = (isSameRest && rest.address) || '';
+  const city = (isSameRest && rest.city) || '';
+  const phone = (isSameRest && rest.phone) || '';
+  const timezone = (isSameRest && rest.timezone) || 'Asia/Kolkata';
+
+  return {
+    restaurantName: name,
+    logoUrl: '',
+    tagline,
+    shortDescription:
+      'Handcrafted plates prepared fresh to order from seasonal local produce, served in a warm dining room.',
+    cuisineType: 'Contemporary Indian & Wood-Fired Kitchen',
+    publicPhone: phone,
+    publicAddress: address,
+    city,
+    timezone,
+
+    themePreset: 'WARM_EDITORIAL',
+    primaryColor: preset.primaryColor,
+    secondaryColor: preset.secondaryColor,
+    backgroundColor: preset.backgroundColor,
+    fontPairing: 'PLAYFAIR_JAKARTA',
+    buttonStyle: 'ROUNDED',
+
+    heroCoverImageUrl: defaultHeroImg,
+    heroTitle: name,
+    heroDescription: tagline,
+    primaryCtaLabel: 'Order Online',
+    primaryCtaLink: '#menu',
+    secondaryCtaLabel: 'Book a Table',
+    secondaryCtaLink: '#reservations',
+    tertiaryCtaLabel: 'Explore Menu',
+    tertiaryCtaLink: '#popular-dishes',
+
+    aboutHeading: 'Crafted at the hearth, served for the table',
+    aboutStory:
+      'Every dish begins with whole spices toasted in-house, slow-fermented doughs, and produce sourced daily from local growers. Our kitchen pairs regional Indian warmth with clean contemporary technique for relaxed lunches, family dinners, and celebrations.',
+    speciality: 'Wood-fired sourdough pizzas, slow-simmered signature curries, and botanical mocktails',
+    yearsOfExperience: null,
+    facilities: ['Dine-In Seating', 'Table QR Ordering', 'Family Friendly'],
+    aboutImages: [defaultStoryImg],
+
+    featuredDishIds: [],
+
+    highlights: [
+      {
+        id: 'hl-fresh',
+        title: 'Cooked Fresh to Order',
+        description: 'Every plate is prepared per order in our open kitchen without pre-batched gravies.',
+      },
+      {
+        id: 'hl-service',
+        title: 'Seamless Table Service',
+        description: 'Order directly from your table QR or book ahead with instant kitchen coordination.',
+      },
+      {
+        id: 'hl-ambience',
+        title: 'Warm Dining Room',
+        description: 'Thoughtfully paced dining designed for quiet evenings, small gatherings, and celebrations.',
+      },
+    ],
+
+    openingHours: DEFAULT_OPENING_HOURS.map((slot) => ({ ...slot })),
+    holidayHours: [],
+
+    reservations: {
+      enabled: true,
+      maxGuests: 12,
+      advanceBookingDays: 30,
+      timeSlots: [...DEFAULT_RESERVATION_SLOTS],
+      maxBookingsPerSlot: 6,
+      specialInstructions:
+        'Reservations are held for 15 minutes past the scheduled time. Requests remain pending until confirmed by our restaurant team.',
+    },
+
+    whatsappNumber: phone,
+    googleMapsUrl: address
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${address} ${city}`.trim())}`
+      : '',
+    publicEmail: '',
+    showPublicEmail: false,
+    socialLinks: {},
+
+    privacyPolicyText:
+      'We collect only the details you submit for table reservations, dining orders, or contact inquiries (such as your name and mobile number) strictly to serve your visit and coordinate bookings. We never sell or share guest contact details with third-party marketers.',
+    termsText:
+      'Menu availability and pricing are maintained directly by the restaurant and may vary with seasonal produce. Online table reservation requests are confirmed only after approval by restaurant staff. Promotional offers are subject to their stated validity dates and minimum order terms.',
+
+    visibility: {
+      about: true,
+      popularDishes: true,
+      menu: true,
+      offers: true,
+      gallery: true,
+      highlights: true,
+      reviews: true,
+      reservations: true,
+      contact: true,
+    },
+  };
+}
+
+export function buildDefaultGalleryImages(restaurantId: string): GalleryImage[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      imageId: `gal-${restaurantId}-1`,
+      restaurantId,
+      url: defaultHeroImg,
+      alt: 'Warm candlelit dining room interior',
+      caption: 'Main dining room at evening service',
+      category: 'INTERIOR',
+      displayOrder: 1,
+      isActive: true,
+      createdAt: now,
+    },
+    {
+      imageId: `gal-${restaurantId}-2`,
+      restaurantId,
+      url: defaultFeastImg,
+      alt: 'Artisan table spread with flatbread, bruschetta, and grilled skewers',
+      caption: 'Signature sharing plates from the hearth',
+      category: 'FOOD',
+      displayOrder: 2,
+      isActive: true,
+      createdAt: now,
+    },
+    {
+      imageId: `gal-${restaurantId}-3`,
+      restaurantId,
+      url: defaultStoryImg,
+      alt: 'Chef plating fresh herbs in the open kitchen',
+      caption: 'Fresh finishing touches at the kitchen pass',
+      category: 'FOOD',
+      displayOrder: 3,
+      isActive: true,
+      createdAt: now,
+    },
+    {
+      imageId: `gal-${restaurantId}-4`,
+      restaurantId,
+      url: defaultEventsImg,
+      alt: 'Private dining table set with tapered candles and botanical drinks',
+      caption: 'Intimate celebration table setup',
+      category: 'EVENTS',
+      displayOrder: 4,
+      isActive: true,
+      createdAt: now,
+    },
+  ];
+}
+
+export interface PublicWebsiteBundle {
+  config: RestaurantWebsiteConfig;
+  content: RestaurantWebsiteContent;
+  offers: RestaurantOffer[];
+  gallery: GalleryImage[];
+  reviews: PublicCustomerReview[];
+  isDraftPreview: boolean;
+}
+
+class WebsiteRepositoryService {
+  private listeners = new Set<() => void>();
+
+  public subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  private notify(): void {
+    this.listeners.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // Ignore subscriber error
+      }
+    });
+  }
+
+  public getDefaultConfigForRestaurant(restaurantId: string): RestaurantWebsiteConfig {
+    const defaultContent = buildDefaultWebsiteContent(restaurantId);
+    const now = new Date().toISOString();
+    return {
+      restaurantId,
+      slug: sanitizeRestaurantSlug(defaultContent.restaurantName, restaurantId),
+      isPublished: true,
+      draft: defaultContent,
+      published: defaultContent,
+      updatedAt: now,
+      publishedAt: now,
+    };
+  }
+
+  public getLocalConfig(restaurantId: string): RestaurantWebsiteConfig {
+    const map = readLocal<Record<string, RestaurantWebsiteConfig>>(STORAGE_KEYS.configs, {});
+    if (map[restaurantId]) return map[restaurantId];
+    const seeded = this.getDefaultConfigForRestaurant(restaurantId);
+    map[restaurantId] = seeded;
+    writeLocal(STORAGE_KEYS.configs, map);
+    return seeded;
+  }
+
+  private saveLocalConfig(config: RestaurantWebsiteConfig): void {
+    const map = readLocal<Record<string, RestaurantWebsiteConfig>>(STORAGE_KEYS.configs, {});
+    map[config.restaurantId] = config;
+    writeLocal(STORAGE_KEYS.configs, map);
+    this.notify();
+  }
+
+  /**
+   * One-shot fetch of website config by restaurantId (avoids persistent public listeners).
+   */
+  public async getWebsiteConfig(restaurantId: string): Promise<RestaurantWebsiteConfig> {
+    if (isFirebaseConfigured() && db) {
+      try {
+        const snap = await getDoc(doc(db, 'websiteConfigs', restaurantId));
+        if (snap.exists()) {
+          const data = snap.data() as RestaurantWebsiteConfig;
+          const fallback = this.getDefaultConfigForRestaurant(restaurantId);
+          const merged: RestaurantWebsiteConfig = {
+            ...fallback,
+            ...data,
+            restaurantId,
+            draft: { ...fallback.draft, ...(data.draft || {}) },
+            published: data.published ? { ...fallback.draft, ...data.published } : data.isPublished ? { ...fallback.draft, ...(data.draft || {}) } : null,
+          };
+          this.saveLocalConfig(merged);
+          return merged;
+        }
+      } catch {
+        // Gracefully fall back to local config when offline or unseeded
+      }
+    }
+    return this.getLocalConfig(restaurantId);
+  }
+
+  /**
+   * Resolve a restaurant website by its public slug (for /r/:slug).
+   */
+  public async getWebsiteConfigBySlug(slug: string): Promise<RestaurantWebsiteConfig | null> {
+    const cleanSlug = sanitizeRestaurantSlug(slug, '');
+    if (!cleanSlug) return null;
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        const q = query(
+          collection(db, 'websiteConfigs'),
+          where('slug', '==', cleanSlug),
+          limit(1)
+        );
+        const snap = await getDocs(q);
+        if (!snap.empty) {
+          const data = snap.docs[0].data() as RestaurantWebsiteConfig;
+          const fallback = this.getDefaultConfigForRestaurant(data.restaurantId || snap.docs[0].id);
+          const merged: RestaurantWebsiteConfig = {
+            ...fallback,
+            ...data,
+            draft: { ...fallback.draft, ...(data.draft || {}) },
+            published: data.published ? { ...fallback.draft, ...data.published } : null,
+          };
+          this.saveLocalConfig(merged);
+          return merged;
+        }
+      } catch {
+        // Fall through to local lookup
+      }
+    }
+
+    const map = readLocal<Record<string, RestaurantWebsiteConfig>>(STORAGE_KEYS.configs, {});
+    const localMatch = Object.values(map).find((cfg) => cfg.slug === cleanSlug);
+    if (localMatch) return localMatch;
+
+    // Also match default restaurant slug or ID
+    const defaultRest = dbAdapter.getRestaurant();
+    const defaultCfg = this.getLocalConfig(defaultRest.id);
+    if (defaultCfg.slug === cleanSlug || defaultRest.id === cleanSlug) {
+      return defaultCfg;
+    }
+
+    return null;
+  }
+
+  /**
+   * Save Draft changes without modifying live published website content.
+   */
+  public async saveDraft(
+    restaurantId: string,
+    draftContent: RestaurantWebsiteContent,
+    slugInput?: string,
+    updatedBy?: string
+  ): Promise<RestaurantWebsiteConfig> {
+    const existing = await this.getWebsiteConfig(restaurantId);
+    const nextSlug = sanitizeRestaurantSlug(
+      slugInput || existing.slug || draftContent.restaurantName,
+      restaurantId
+    );
+    const now = new Date().toISOString();
+
+    const updated: RestaurantWebsiteConfig = {
+      ...existing,
+      restaurantId,
+      slug: nextSlug,
+      draft: draftContent,
+      updatedAt: now,
+      updatedBy: updatedBy || existing.updatedBy || 'owner',
+    };
+
+    this.saveLocalConfig(updated);
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await setDoc(doc(db, 'websiteConfigs', restaurantId), updated, { merge: true });
+      } catch (err) {
+        console.warn('[WebsiteRepository] Could not sync draft to Firestore:', err);
+      }
+    }
+
+    return updated;
+  }
+
+  /**
+   * Publish Draft snapshot to live public website.
+   */
+  public async publishWebsite(
+    restaurantId: string,
+    updatedBy?: string
+  ): Promise<RestaurantWebsiteConfig> {
+    const existing = await this.getWebsiteConfig(restaurantId);
+    const now = new Date().toISOString();
+    const updated: RestaurantWebsiteConfig = {
+      ...existing,
+      isPublished: true,
+      published: JSON.parse(JSON.stringify(existing.draft)),
+      publishedAt: now,
+      updatedAt: now,
+      updatedBy: updatedBy || existing.updatedBy || 'owner',
+    };
+
+    this.saveLocalConfig(updated);
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await setDoc(doc(db, 'websiteConfigs', restaurantId), updated, { merge: true });
+      } catch (err) {
+        console.warn('[WebsiteRepository] Could not publish website to Firestore:', err);
+      }
+    }
+
+    return updated;
+  }
+
+  /**
+   * Unpublish website (keeps draft intact, hides public site).
+   */
+  public async unpublishWebsite(
+    restaurantId: string,
+    updatedBy?: string
+  ): Promise<RestaurantWebsiteConfig> {
+    const existing = await this.getWebsiteConfig(restaurantId);
+    const now = new Date().toISOString();
+    const updated: RestaurantWebsiteConfig = {
+      ...existing,
+      isPublished: false,
+      updatedAt: now,
+      updatedBy: updatedBy || existing.updatedBy || 'owner',
+    };
+
+    this.saveLocalConfig(updated);
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await setDoc(doc(db, 'websiteConfigs', restaurantId), updated, { merge: true });
+      } catch (err) {
+        console.warn('[WebsiteRepository] Could not unpublish website in Firestore:', err);
+      }
+    }
+
+    return updated;
+  }
+
+  // ==================================================================
+  // Special Offers CRUD (Strictly Owner-created — zero fake offers)
+  // ==================================================================
+
+  public async getOffers(restaurantId: string, activeOnly = false): Promise<RestaurantOffer[]> {
+    let offers: RestaurantOffer[] = [];
+    if (isFirebaseConfigured() && db) {
+      try {
+        const constraints = activeOnly
+          ? [where('restaurantId', '==', restaurantId), where('isActive', '==', true), limit(50)]
+          : [where('restaurantId', '==', restaurantId), limit(100)];
+        const snap = await getDocs(query(collection(db, 'restaurantOffers'), ...constraints));
+        offers = snap.docs.map((d) => d.data() as RestaurantOffer);
+        if (!activeOnly && offers.length > 0) {
+          const allLocal = readLocal<RestaurantOffer[]>(STORAGE_KEYS.offers, []);
+          const others = allLocal.filter((o) => o.restaurantId !== restaurantId);
+          writeLocal(STORAGE_KEYS.offers, [...offers, ...others]);
+        }
+      } catch {
+        // Fallback to local
+      }
+    }
+
+    if (offers.length === 0) {
+      const local = readLocal<RestaurantOffer[]>(STORAGE_KEYS.offers, []);
+      offers = local.filter((o) => o.restaurantId === restaurantId);
+    }
+
+    return activeOnly ? getActivePublicOffers(offers) : offers;
+  }
+
+  public async saveOffer(
+    restaurantId: string,
+    input: Omit<RestaurantOffer, 'offerId' | 'restaurantId' | 'createdAt' | 'updatedAt'> & {
+      offerId?: string;
+    }
+  ): Promise<RestaurantOffer> {
+    const now = new Date().toISOString();
+    const offerId = input.offerId || createId('off');
+    const local = readLocal<RestaurantOffer[]>(STORAGE_KEYS.offers, []);
+    const existing = local.find((o) => o.offerId === offerId);
+
+    const record: RestaurantOffer = {
+      offerId,
+      restaurantId,
+      title: input.title.trim(),
+      description: input.description.trim(),
+      discountType: input.discountType,
+      discountValue: Number(input.discountValue) || 0,
+      promoCode: input.promoCode ? input.promoCode.trim().toUpperCase() : '',
+      minOrderAmount: Math.max(0, Number(input.minOrderAmount) || 0),
+      maxDiscountAmount:
+        input.maxDiscountAmount && Number(input.maxDiscountAmount) > 0
+          ? Number(input.maxDiscountAmount)
+          : null,
+      conditions: input.conditions.trim(),
+      startsAt: input.startsAt,
+      endsAt: input.endsAt,
+      ctaLabel: input.ctaLabel.trim() || 'Order with Offer',
+      ctaLink: input.ctaLink.trim() || '#menu',
+      isActive: Boolean(input.isActive),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    const next = [record, ...local.filter((o) => o.offerId !== offerId)];
+    writeLocal(STORAGE_KEYS.offers, next);
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await setDoc(doc(db, 'restaurantOffers', offerId), record, { merge: true });
+      } catch (err) {
+        console.warn('[WebsiteRepository] Failed to sync offer to Firestore:', err);
+      }
+    }
+
+    return record;
+  }
+
+  public async deleteOffer(offerId: string): Promise<void> {
+    const local = readLocal<RestaurantOffer[]>(STORAGE_KEYS.offers, []);
+    writeLocal(
+      STORAGE_KEYS.offers,
+      local.filter((o) => o.offerId !== offerId)
+    );
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await deleteDoc(doc(db, 'restaurantOffers', offerId));
+      } catch (err) {
+        console.warn('[WebsiteRepository] Failed to delete offer from Firestore:', err);
+      }
+    }
+  }
+
+  // ==================================================================
+  // Photo Gallery CRUD + Spark-Safe Image File Processing
+  // ==================================================================
+
+  public async getGalleryImages(restaurantId: string, activeOnly = false): Promise<GalleryImage[]> {
+    let images: GalleryImage[] = [];
+    if (isFirebaseConfigured() && db) {
+      try {
+        const constraints = activeOnly
+          ? [where('restaurantId', '==', restaurantId), where('isActive', '==', true), limit(60)]
+          : [where('restaurantId', '==', restaurantId), limit(100)];
+        const snap = await getDocs(query(collection(db, 'galleryImages'), ...constraints));
+        images = snap.docs.map((d) => d.data() as GalleryImage);
+      } catch {
+        // Fallback to local
+      }
+    }
+
+    if (images.length === 0) {
+      const local = readLocal<GalleryImage[]>(STORAGE_KEYS.gallery, []);
+      const filtered = local.filter((img) => img.restaurantId === restaurantId);
+      if (filtered.length > 0) {
+        images = filtered;
+      } else {
+        const seeded = buildDefaultGalleryImages(restaurantId);
+        writeLocal(STORAGE_KEYS.gallery, [...seeded, ...local]);
+        images = seeded;
+      }
+    }
+
+    const visible = activeOnly ? images.filter((i) => i.isActive) : images;
+    return visible.sort((a, b) => a.displayOrder - b.displayOrder);
+  }
+
+  public async processUploadedImageFile(file: File): Promise<string> {
+    const check = validateGalleryImageFile(file);
+    if (!check.valid) {
+      throw new Error(check.error || 'Invalid image file.');
+    }
+
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to read selected image file.'));
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '');
+        if (typeof Image === 'undefined' || typeof document === 'undefined') {
+          resolve(dataUrl);
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => resolve(dataUrl);
+        img.onload = () => {
+          const maxDim = 1200;
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(dataUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressed = canvas.toDataURL('image/jpeg', 0.8);
+          if (!isValidPublicImageUrl(compressed)) {
+            reject(new Error('Compressed image is still too large. Please pick a smaller image.'));
+            return;
+          }
+          resolve(compressed);
+        };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  public async saveGalleryImage(
+    restaurantId: string,
+    input: {
+      imageId?: string;
+      url: string;
+      alt: string;
+      caption?: string;
+      category: GalleryCategory;
+      displayOrder?: number;
+      isActive?: boolean;
+    }
+  ): Promise<GalleryImage> {
+    if (!isValidPublicImageUrl(input.url)) {
+      throw new Error('Please provide a valid image URL or uploaded JPEG/PNG/WebP image.');
+    }
+    const local = readLocal<GalleryImage[]>(STORAGE_KEYS.gallery, []);
+    const existingList = local.filter((i) => i.restaurantId === restaurantId);
+    const imageId = input.imageId || createId('gal');
+    const existing = existingList.find((i) => i.imageId === imageId);
+
+    const record: GalleryImage = {
+      imageId,
+      restaurantId,
+      url: input.url.trim(),
+      alt: input.alt.trim() || 'Restaurant photograph',
+      caption: (input.caption || '').trim(),
+      category: input.category,
+      displayOrder:
+        typeof input.displayOrder === 'number'
+          ? input.displayOrder
+          : existing?.displayOrder ?? existingList.length + 1,
+      isActive: input.isActive !== undefined ? input.isActive : true,
+      createdAt: existing?.createdAt || new Date().toISOString(),
+    };
+
+    const next = [...local.filter((i) => i.imageId !== imageId), record];
+    writeLocal(STORAGE_KEYS.gallery, next);
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await setDoc(doc(db, 'galleryImages', imageId), record, { merge: true });
+      } catch (err) {
+        console.warn('[WebsiteRepository] Failed to sync gallery image to Firestore:', err);
+      }
+    }
+
+    return record;
+  }
+
+  public async reorderGalleryImages(restaurantId: string, orderedIds: string[]): Promise<void> {
+    const local = readLocal<GalleryImage[]>(STORAGE_KEYS.gallery, []);
+    const updatedLocal = local.map((img) => {
+      if (img.restaurantId !== restaurantId) return img;
+      const idx = orderedIds.indexOf(img.imageId);
+      if (idx === -1) return img;
+      return { ...img, displayOrder: idx + 1 };
+    });
+    writeLocal(STORAGE_KEYS.gallery, updatedLocal);
+    this.notify();
+
+    const firestore = db;
+    if (isFirebaseConfigured() && firestore) {
+      await Promise.all(
+        orderedIds.map(async (id, idx) => {
+          try {
+            await updateDoc(doc(firestore, 'galleryImages', id), { displayOrder: idx + 1 });
+          } catch {
+            // Ignore unpersisted default docs until saved
+          }
+        })
+      );
+    }
+  }
+
+  public async deleteGalleryImage(imageId: string): Promise<void> {
+    const local = readLocal<GalleryImage[]>(STORAGE_KEYS.gallery, []);
+    writeLocal(
+      STORAGE_KEYS.gallery,
+      local.filter((i) => i.imageId !== imageId)
+    );
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await deleteDoc(doc(db, 'galleryImages', imageId));
+      } catch (err) {
+        console.warn('[WebsiteRepository] Failed to delete gallery image:', err);
+      }
+    }
+  }
+
+  // ==================================================================
+  // Table Reservations Workflow (Pending -> Owner Accept / Reject)
+  // ==================================================================
+
+  public async getReservationsForRestaurant(restaurantId: string): Promise<TableReservation[]> {
+    let rows: TableReservation[] = [];
+    if (isFirebaseConfigured() && db) {
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'tableReservations'),
+            where('restaurantId', '==', restaurantId),
+            limit(200)
+          )
+        );
+        rows = snap.docs.map((d) => d.data() as TableReservation);
+      } catch {
+        // Fallback to local (e.g. unauthenticated or offline)
+      }
+    }
+
+    const local = readLocal<TableReservation[]>(STORAGE_KEYS.reservations, []).filter(
+      (r) => r.restaurantId === restaurantId
+    );
+    const mergedMap = new Map<string, TableReservation>();
+    local.forEach((r) => mergedMap.set(r.reservationId, r));
+    rows.forEach((r) => mergedMap.set(r.reservationId, r));
+
+    return Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  public async createReservation(
+    restaurantId: string,
+    input: ReservationInput,
+    content: RestaurantWebsiteContent
+  ): Promise<TableReservation> {
+    const existingLocal = readLocal<TableReservation[]>(STORAGE_KEYS.reservations, []).filter(
+      (r) => r.restaurantId === restaurantId
+    );
+    const validation = validateReservationInput(input, content, existingLocal);
+    if (!validation.valid) {
+      throw new Error(validation.errors[0]);
+    }
+
+    const now = new Date().toISOString();
+    const reservationCode = generateReservationCode();
+    const reservationId = `${restaurantId}_${reservationCode}`;
+
+    const record: TableReservation = {
+      reservationId,
+      reservationCode,
+      restaurantId,
+      fullName: input.fullName.trim(),
+      mobileNumber: normalizeMobileNumber(input.mobileNumber),
+      phoneVerificationStatus: 'UNVERIFIED',
+      reservationDate: input.reservationDate.trim(),
+      reservationTime: input.reservationTime.trim(),
+      guestCount: Number(input.guestCount),
+      specialRequest: (input.specialRequest || '').trim(),
+      status: 'PENDING',
+      staffNote: '',
+      reviewedBy: null,
+      reviewedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const allLocal = readLocal<TableReservation[]>(STORAGE_KEYS.reservations, []);
+    writeLocal(STORAGE_KEYS.reservations, [record, ...allLocal]);
+
+    // Track only this guest's own reservation IDs in their browser for convenient status lookup
+    const myIds = readLocal<string[]>(STORAGE_KEYS.myReservationIds, []);
+    writeLocal(STORAGE_KEYS.myReservationIds, [
+      reservationId,
+      ...myIds.filter((id) => id !== reservationId).slice(0, 9),
+    ]);
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await setDoc(doc(db, 'tableReservations', reservationId), record);
+      } catch (err) {
+        console.warn('[WebsiteRepository] Could not persist reservation to Firestore:', err);
+      }
+    }
+
+    // Notify Owner & authorized staff through the existing notification pipeline
+    try {
+      await notificationEventService.emitPersistentEvent({
+        restaurantId,
+        eventType: 'NEW_ORDER',
+        recipientRole: 'owner',
+        recipientRoles: ['owner', 'admin', 'counter'],
+        title: `New Table Reservation (${reservationCode})`,
+        body: `${record.fullName} requested a table for ${record.guestCount} on ${record.reservationDate} at ${record.reservationTime} (Phone UNVERIFIED).`,
+        tableNumber: `RES-${record.guestCount}G`,
+        clickAction: '/owner/website',
+      });
+    } catch {
+      // Non-blocking notification
+    }
+
+    return record;
+  }
+
+  /**
+   * Look up a single reservation by its exact reservationId or reservationCode.
+   * Uses direct getDoc so guests never list other customers' bookings.
+   */
+  public async getReservationByCode(
+    restaurantId: string,
+    codeOrId: string
+  ): Promise<TableReservation | null> {
+    const clean = (codeOrId || '').trim().toUpperCase();
+    if (!clean) return null;
+    const candidateId = clean.includes('_') ? codeOrId.trim() : `${restaurantId}_${clean}`;
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        const snap = await getDoc(doc(db, 'tableReservations', candidateId));
+        if (snap.exists()) {
+          const data = snap.data() as TableReservation;
+          // Sync updated status to local cache
+          const local = readLocal<TableReservation[]>(STORAGE_KEYS.reservations, []);
+          writeLocal(STORAGE_KEYS.reservations, [
+            data,
+            ...local.filter((r) => r.reservationId !== data.reservationId),
+          ]);
+          return data;
+        }
+      } catch {
+        // Fallback to local
+      }
+    }
+
+    const local = readLocal<TableReservation[]>(STORAGE_KEYS.reservations, []);
+    return (
+      local.find(
+        (r) =>
+          r.restaurantId === restaurantId &&
+          (r.reservationCode.toUpperCase() === clean || r.reservationId === codeOrId.trim())
+      ) || null
+    );
+  }
+
+  public getMyRecentReservationIds(): string[] {
+    return readLocal<string[]>(STORAGE_KEYS.myReservationIds, []);
+  }
+
+  public async updateReservationStatus(
+    reservationId: string,
+    status: Extract<ReservationStatus, 'CONFIRMED' | 'REJECTED' | 'CANCELLED'>,
+    staffNote: string,
+    reviewerName: string
+  ): Promise<TableReservation | null> {
+    const now = new Date().toISOString();
+    const local = readLocal<TableReservation[]>(STORAGE_KEYS.reservations, []);
+    let target = local.find((r) => r.reservationId === reservationId) || null;
+
+    if (!target && isFirebaseConfigured() && db) {
+      try {
+        const snap = await getDoc(doc(db, 'tableReservations', reservationId));
+        if (snap.exists()) target = snap.data() as TableReservation;
+      } catch {
+        // Ignore
+      }
+    }
+    if (!target) return null;
+
+    const updated: TableReservation = {
+      ...target,
+      status,
+      staffNote: staffNote.trim(),
+      reviewedBy: reviewerName,
+      reviewedAt: now,
+      updatedAt: now,
+    };
+
+    writeLocal(STORAGE_KEYS.reservations, [
+      updated,
+      ...local.filter((r) => r.reservationId !== reservationId),
+    ]);
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await updateDoc(doc(db, 'tableReservations', reservationId), {
+          status: updated.status,
+          staffNote: updated.staffNote,
+          reviewedBy: updated.reviewedBy,
+          reviewedAt: updated.reviewedAt,
+          updatedAt: updated.updatedAt,
+        });
+      } catch (err) {
+        console.warn('[WebsiteRepository] Failed to update reservation in Firestore:', err);
+      }
+    }
+
+    return updated;
+  }
+
+  // ==================================================================
+  // Contact Form Submissions (Write-only for public, Staff-only read)
+  // ==================================================================
+
+  public async submitContactMessage(
+    restaurantId: string,
+    input: ContactSubmissionInput
+  ): Promise<ContactMessage> {
+    const lastMs = readLocal<number | null>(STORAGE_KEYS.contactCooldown, null);
+    const spamCheck = checkContactSpamCooldown(lastMs);
+    if (!spamCheck.allowed) {
+      throw new Error(
+        `Please wait ${spamCheck.waitSeconds} seconds before sending another inquiry.`
+      );
+    }
+
+    const validation = validateContactSubmission(input);
+    if (!validation.valid) {
+      throw new Error(validation.errors[0]);
+    }
+
+    const now = new Date().toISOString();
+    const messageId = createId('msg');
+    const record: ContactMessage = {
+      messageId,
+      restaurantId,
+      fullName: input.fullName.trim(),
+      mobileNumber: normalizeMobileNumber(input.mobileNumber),
+      subject: input.subject.trim(),
+      message: input.message.trim(),
+      status: 'NEW',
+      createdAt: now,
+    };
+
+    const local = readLocal<ContactMessage[]>(STORAGE_KEYS.contacts, []);
+    writeLocal(STORAGE_KEYS.contacts, [record, ...local]);
+    writeLocal(STORAGE_KEYS.contactCooldown, Date.now());
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await setDoc(doc(db, 'contactMessages', messageId), record);
+      } catch (err) {
+        console.warn('[WebsiteRepository] Could not persist contact message to Firestore:', err);
+      }
+    }
+
+    return record;
+  }
+
+  public async getContactMessagesForStaff(restaurantId: string): Promise<ContactMessage[]> {
+    let rows: ContactMessage[] = [];
+    if (isFirebaseConfigured() && db) {
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'contactMessages'),
+            where('restaurantId', '==', restaurantId),
+            limit(100)
+          )
+        );
+        rows = snap.docs.map((d) => d.data() as ContactMessage);
+      } catch {
+        // Fallback to local
+      }
+    }
+    const local = readLocal<ContactMessage[]>(STORAGE_KEYS.contacts, []).filter(
+      (m) => m.restaurantId === restaurantId
+    );
+    const merged = new Map<string, ContactMessage>();
+    local.forEach((m) => merged.set(m.messageId, m));
+    rows.forEach((m) => merged.set(m.messageId, m));
+    return Array.from(merged.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  public async updateContactMessageStatus(
+    messageId: string,
+    status: ContactMessageStatus
+  ): Promise<void> {
+    const local = readLocal<ContactMessage[]>(STORAGE_KEYS.contacts, []);
+    writeLocal(
+      STORAGE_KEYS.contacts,
+      local.map((m) => (m.messageId === messageId ? { ...m, status } : m))
+    );
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await updateDoc(doc(db, 'contactMessages', messageId), { status });
+      } catch {
+        // Ignore if not in Firestore
+      }
+    }
+  }
+
+  // ==================================================================
+  // Genuine Customer Reviews (Strict Moderation — Zero Fake Reviews)
+  // ==================================================================
+
+  public async getCustomerReviews(
+    restaurantId: string,
+    approvedOnly = false
+  ): Promise<PublicCustomerReview[]> {
+    let remote: PublicCustomerReview[] = [];
+    if (isFirebaseConfigured() && db) {
+      try {
+        const constraints = approvedOnly
+          ? [where('restaurantId', '==', restaurantId), where('isApproved', '==', true), limit(40)]
+          : [where('restaurantId', '==', restaurantId), limit(100)];
+        const snap = await getDocs(query(collection(db, 'customerReviews'), ...constraints));
+        remote = snap.docs.map((d) => d.data() as PublicCustomerReview);
+      } catch {
+        // Fallback to local
+      }
+    }
+
+    const localStored = readLocal<PublicCustomerReview[]>(STORAGE_KEYS.reviews, []).filter(
+      (r) => r.restaurantId === restaurantId
+    );
+
+    // Bridge genuine feedback submitted through existing CustomerProfilePage feedback system
+    const feedbackRows = dbAdapter
+      .getCustomerFeedback()
+      .filter((fb) => fb.restaurant_id === restaurantId && (fb.comments || '').trim().length > 0)
+      .map((fb): PublicCustomerReview => {
+        const avg = Math.round(((fb.food_rating + fb.service_rating + fb.ambience_rating) / 3) * 10) / 10;
+        const existingMod = localStored.find((r) => r.reviewId === `fb-${fb.id}`);
+        return {
+          reviewId: `fb-${fb.id}`,
+          restaurantId: fb.restaurant_id,
+          displayName: fb.customer_name || 'Verified Diner',
+          rating: Math.max(1, Math.min(5, Math.round(avg))),
+          reviewText: fb.comments!.trim(),
+          isApproved: existingMod ? existingMod.isApproved : false,
+          createdAt: fb.created_at,
+        };
+      });
+
+    const merged = new Map<string, PublicCustomerReview>();
+    feedbackRows.forEach((r) => merged.set(r.reviewId, r));
+    localStored.forEach((r) => merged.set(r.reviewId, r));
+    remote.forEach((r) => merged.set(r.reviewId, r));
+
+    const list = Array.from(merged.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    return approvedOnly ? list.filter((r) => r.isApproved) : list;
+  }
+
+  public async setReviewApproval(
+    restaurantId: string,
+    review: PublicCustomerReview,
+    isApproved: boolean
+  ): Promise<PublicCustomerReview> {
+    const updated: PublicCustomerReview = { ...review, restaurantId, isApproved };
+    const local = readLocal<PublicCustomerReview[]>(STORAGE_KEYS.reviews, []);
+    writeLocal(STORAGE_KEYS.reviews, [
+      updated,
+      ...local.filter((r) => r.reviewId !== updated.reviewId),
+    ]);
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await setDoc(doc(db, 'customerReviews', updated.reviewId), updated, { merge: true });
+      } catch (err) {
+        console.warn('[WebsiteRepository] Failed to update review moderation:', err);
+      }
+    }
+    return updated;
+  }
+
+  /**
+   * One-shot loader for the complete public restaurant website bundle.
+   */
+  public async loadPublicWebsiteBundle(options: {
+    slug?: string;
+    restaurantId?: string;
+    allowDraftPreview?: boolean;
+  }): Promise<PublicWebsiteBundle | null> {
+    let config: RestaurantWebsiteConfig | null = null;
+    if (options.slug) {
+      config = await this.getWebsiteConfigBySlug(options.slug);
+    } else {
+      const restId = options.restaurantId || dbAdapter.getRestaurant().id;
+      config = await this.getWebsiteConfig(restId);
+    }
+
+    if (!config) return null;
+
+    const isDraftPreview = Boolean(options.allowDraftPreview);
+    if (!config.isPublished && !isDraftPreview) {
+      return {
+        config,
+        content: config.draft,
+        offers: [],
+        gallery: [],
+        reviews: [],
+        isDraftPreview: false,
+      };
+    }
+
+    const content = isDraftPreview ? config.draft : config.published || config.draft;
+    const [offers, gallery, reviews] = await Promise.all([
+      this.getOffers(config.restaurantId, true),
+      this.getGalleryImages(config.restaurantId, true),
+      this.getCustomerReviews(config.restaurantId, true),
+    ]);
+
+    return {
+      config,
+      content,
+      offers,
+      gallery,
+      reviews,
+      isDraftPreview,
+    };
+  }
+}
+
+export const websiteRepository = new WebsiteRepositoryService();
