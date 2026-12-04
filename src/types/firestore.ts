@@ -4,7 +4,19 @@
 // ====================================================================
 
 import { Timestamp, FieldValue } from 'firebase/firestore';
-import { StaffRoleType, TableStatus, OrderStatus, KitchenTicketStatus, PaymentMethod, PaymentStatus, WaiterCallStatus } from './index';
+import {
+  StaffRoleType,
+  TableStatus,
+  OrderStatus,
+  OrderConfirmationStatus,
+  WaiterAvailabilityStatus,
+  AbuseRiskLevel,
+  OrderReassignmentRecord,
+  KitchenTicketStatus,
+  PaymentMethod,
+  PaymentStatus,
+  WaiterCallStatus,
+} from './index';
 
 // Universal Document Base with mandatory multi-tenant isolation
 export interface FirestoreBaseDocument {
@@ -46,11 +58,19 @@ export interface FirestoreRestaurant {
     loyaltyStampsForReward?: number;
     loyaltyRewardName?: string;
     autoAcceptOrders: boolean;
+    requireWaiterConfirmation?: boolean;
+    waiterConfirmTimeoutSeconds?: number;
+    pendingOrderExpireMinutes?: number;
     voiceEnabled: boolean;
     voiceLanguage: 'hi' | 'en';
     soundVolume: number;
     waiterEscalationTimeoutSeconds: number;
     backupWaiterId?: string;
+    abuseDetectionEnabled?: boolean;
+    abuseFlagThreshold?: number;
+    abuseTempRestrictThreshold?: number;
+    abuseTempRestrictMinutes?: number;
+    maxOrdersPerDeviceWindow?: number;
   };
   paymentSettings?: {
     upiId: string;
@@ -58,6 +78,10 @@ export interface FirestoreRestaurant {
     qrImageUrl?: string;
     upiEnabled: boolean;
     cashEnabled: boolean;
+    payAtCounterEnabled?: boolean;
+    upiAtCounterEnabled?: boolean;
+    onlinePrepaidEnabled?: boolean;
+    requireAdvancePayment?: boolean;
     manualVerificationEnabled: boolean;
     requireTransactionRef: boolean;
     paymentInstructions?: string;
@@ -107,8 +131,24 @@ export interface FirestoreStaff {
   assignedStations?: string[]; // stationIds for kitchen staff
   shiftPreference?: 'morning' | 'evening' | 'night';
   isOnDuty: boolean;
+  availabilityStatus?: WaiterAvailabilityStatus;
+  lastHeartbeatAt?: Timestamp | FieldValue | string;
+  activePendingCount?: number;
+  activeTableCount?: number;
   currentDeviceId?: string;
   createdAt: Timestamp | FieldValue | string;
+  updatedAt?: Timestamp | FieldValue | string;
+}
+
+export interface FirestoreWaiterAvailability {
+  staffId: string;
+  restaurantId: string;
+  displayName: string;
+  availabilityStatus: WaiterAvailabilityStatus;
+  isOnDuty: boolean;
+  activePendingCount: number;
+  activeTableCount: number;
+  lastHeartbeatAt: Timestamp | FieldValue | string;
   updatedAt?: Timestamp | FieldValue | string;
 }
 
@@ -244,7 +284,30 @@ export interface FirestoreOrder {
   customerPhone?: string | null;
   customerName?: string | null;
   status: OrderStatus;
-  paymentStatus: 'UNPAID' | 'PAID';
+  paymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'REFUNDED' | 'FAILED';
+  paidAmount?: number;
+  balanceDue?: number;
+  confirmationStatus?: OrderConfirmationStatus;
+  assignedWaiterId?: string | null;
+  assignedWaiterName?: string | null;
+  assignmentAttempts?: number;
+  assignmentStartedAt?: Timestamp | FieldValue | string | null;
+  assignmentExpiresAt?: Timestamp | FieldValue | string | null;
+  reassignmentHistory?: OrderReassignmentRecord[];
+  escalatedToOwner?: boolean;
+  escalatedAt?: Timestamp | FieldValue | string | null;
+  escalationReason?: string | null;
+  confirmedByStaffId?: string | null;
+  confirmedByName?: string | null;
+  confirmedAt?: Timestamp | FieldValue | string | null;
+  rejectedByStaffId?: string | null;
+  rejectedAt?: Timestamp | FieldValue | string | null;
+  rejectionReason?: string | null;
+  deviceId?: string | null;
+  riskLevel?: AbuseRiskLevel;
+  riskScore?: number;
+  riskFlags?: string[];
+  preferredPaymentMode?: 'PAY_AT_COUNTER' | 'CASH' | 'UPI_AT_COUNTER' | 'ONLINE_PREPAID';
   itemCount: number;
   subtotalAmount: number;
   cgstAmount: number;
@@ -419,7 +482,9 @@ export interface FirestoreInvoice {
   sgstAmount: number;
   discountAmount: number;
   netAmount: number;
-  status: 'DRAFT' | 'ISSUED' | 'PAID' | 'CANCELLED';
+  paidAmount?: number;
+  balanceDue?: number;
+  status: 'DRAFT' | 'ISSUED' | 'PARTIALLY_PAID' | 'PAID' | 'CANCELLED';
   pdfUrl?: string;
   createdAt: Timestamp | FieldValue | string;
   paidAt?: Timestamp | FieldValue | string;
@@ -429,6 +494,9 @@ export interface FirestorePayment {
   paymentId: string;
   restaurantId: string;
   invoiceId: string;
+  orderId?: string;
+  idempotencyKey?: string;
+  isPartial?: boolean;
   tableSessionId: string;
   amount: number;
   paymentMethod: PaymentMethod;
@@ -508,6 +576,11 @@ export interface FirestoreNotification {
 
 export type PersistentNotificationEventType =
   | 'NEW_ORDER'
+  | 'ORDER_CONFIRMATION_NEEDED'
+  | 'ORDER_CONFIRMED'
+  | 'ORDER_REJECTED'
+  | 'ORDER_EXPIRED'
+  | 'ORDER_ESCALATED'
   | 'ORDER_PREPARING'
   | 'ORDER_READY'
   | 'ORDER_SERVED'
@@ -611,4 +684,66 @@ export interface FirestoreDeviceRegistration {
   isActive: boolean;
   userAgent?: string;
   appVersion?: string;
+}
+
+// --------------------------------------------------------------------
+// 10. Fake Order Detection & Customer Abuse Protection
+// --------------------------------------------------------------------
+
+export interface FirestoreCustomerAbuseRecord {
+  recordId: string;
+  restaurantId: string;
+  deviceId: string;
+  maskedDeviceId: string;
+  lastTableId?: string | null;
+  lastTableNumber?: string | null;
+  lastSessionId?: string | null;
+  riskLevel: AbuseRiskLevel;
+  riskScore: number;
+  isBlocked: boolean;
+  restrictedUntil?: Timestamp | FieldValue | string | null;
+  blockedByStaffId?: string | null;
+  blockedByStaffName?: string | null;
+  blockedAt?: Timestamp | FieldValue | string | null;
+  blockScope: 'RESTAURANT' | 'GLOBAL';
+  triggerReason?: string | null;
+  flags: string[];
+  rejectedOrdersCount: number;
+  cancelledOrdersCount: number;
+  abandonedOrdersCount: number;
+  rapidAttemptsCount: number;
+  crossTableOrdersCount: number;
+  recentTables?: string[];
+  recentAttemptTimestamps?: number[];
+  falsePositiveMarked?: boolean;
+  falsePositiveByStaffId?: string | null;
+  reviewedByStaffId?: string | null;
+  reviewedAt?: Timestamp | FieldValue | string | null;
+  lastEventAt: Timestamp | FieldValue | string;
+  createdAt: Timestamp | FieldValue | string;
+  updatedAt?: Timestamp | FieldValue | string;
+}
+
+export interface FirestoreAbuseAuditLog {
+  logId: string;
+  restaurantId: string;
+  recordId: string;
+  deviceId: string;
+  maskedDeviceId: string;
+  action:
+    | 'SIGNAL_RECORDED'
+    | 'FLAGGED'
+    | 'TEMP_RESTRICTED'
+    | 'PERMANENT_BLOCK'
+    | 'UNBLOCKED'
+    | 'FALSE_POSITIVE'
+    | 'REVIEWED';
+  previousLevel: AbuseRiskLevel;
+  newLevel: AbuseRiskLevel;
+  actorStaffId?: string | null;
+  actorName?: string | null;
+  actorRole?: string | null;
+  reason: string;
+  metadata?: Record<string, any>;
+  createdAt: Timestamp | FieldValue | string;
 }

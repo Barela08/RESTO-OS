@@ -48,6 +48,8 @@ import {
   Flame,
   ArrowRight,
   ShoppingBag,
+  ShieldAlert,
+  UserCheck,
 } from 'lucide-react';
 
 export const CashCounterDashboard: React.FC = () => {
@@ -94,6 +96,25 @@ export const CashCounterDashboard: React.FC = () => {
   const [invoicesLimit, setInvoicesLimit] = useState<number>(10);
   const [counterFeedback, setCounterFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  // Pending QR Order Escalation & Flexible Partial Settlement State
+  const [waiterRoster, setWaiterRoster] = useState(() => dbAdapter.getWaiterAvailabilityRoster());
+  const [assignWaiterMap, setAssignWaiterMap] = useState<Record<string, string>>({});
+  const [rejectingPendingOrder, setRejectingPendingOrder] = useState<Order | null>(null);
+  const [pendingOrderRejectReason, setPendingOrderRejectReason] = useState<string>('Guest did not confirm table order at counter');
+  const [settlementOrder, setSettlementOrder] = useState<Order | null>(null);
+  const [settlementMethod, setSettlementMethod] = useState<'CASH' | 'UPI' | 'CARD'>('CASH');
+  const [settlementAmount, setSettlementAmount] = useState<number>(0);
+  const [settlementCashTendered, setSettlementCashTendered] = useState<number>(0);
+  const [settlementRef, setSettlementRef] = useState<string>('');
+  const [settlementCloseSession, setSettlementCloseSession] = useState<boolean>(true);
+  const [settlementIdempotencyKey, setSettlementIdempotencyKey] = useState<string>('');
+  const [settlementSubmitting, setSettlementSubmitting] = useState<boolean>(false);
+  const [settlementReceipt, setSettlementReceipt] = useState<{
+    invoice: Invoice;
+    paymentStatus: string;
+    balanceDue: number;
+  } | null>(null);
+
   const { currentProfile } = useAuthStore();
   const activeCounterId = currentProfile?.staff_id || currentProfile?.id || 'st-ctr-1';
   const restaurant = dbAdapter.getRestaurant();
@@ -111,6 +132,7 @@ export const CashCounterDashboard: React.FC = () => {
       setTables([...dbAdapter.getTables()]);
       setRepeatScanRequests([...dbAdapter.getRepeatScanRequests()]);
       setVerificationRequests([...dbAdapter.getPaymentVerificationRequests()]);
+      setWaiterRoster(dbAdapter.getWaiterAvailabilityRoster());
 
       if (isInitialCounterMountRef.current) {
         currentOrders.forEach((o) => notifiedCounterOrderIdsRef.current.add(o.id));
@@ -146,9 +168,13 @@ export const CashCounterDashboard: React.FC = () => {
     };
     updateData();
     const unsubLocal = dbAdapter.subscribe(updateData);
+    const routingInterval = setInterval(() => {
+      dbAdapter.processPendingOrderRoutingTick();
+    }, 5000);
 
     return () => {
       unsubLocal();
+      clearInterval(routingInterval);
     };
   }, [restaurantId]);
 
@@ -232,6 +258,11 @@ export const CashCounterDashboard: React.FC = () => {
     [repeatScanRequests]
   );
 
+  const pendingConfirmOrders = useMemo(
+    () => orders.filter((o) => o.status === 'PENDING_CONFIRMATION'),
+    [orders]
+  );
+
   // 5 Real-Time Status Counters for Cash Counter Live Order Register (single-pass O(N))
   const {
     liveNewOrdersCount,
@@ -246,11 +277,18 @@ export const CashCounterDashboard: React.FC = () => {
     let pendingBills = 0;
     let paidBills = 0;
     orders.forEach((o) => {
-      if (o.status === 'PLACED' || o.status === 'NEW') newCount++;
+      if (o.status === 'REJECTED' || o.status === 'EXPIRED' || o.status === 'CANCELLED') return;
+      if (o.status === 'PLACED' || o.status === 'NEW' || o.status === 'PENDING_CONFIRMATION') newCount++;
       else if (o.status === 'ACCEPTED' || o.status === 'PREPARING') prepCount++;
       else if (o.status === 'READY' || o.status === 'READY_FOR_HANDOVER') readyCount++;
-      if (o.payment_status === 'UNPAID' || o.payment_status === 'PENDING') pendingBills++;
-      else if (o.payment_status === 'PAID') paidBills++;
+      if (
+        o.status !== 'PENDING_CONFIRMATION' &&
+        (o.payment_status === 'UNPAID' || o.payment_status === 'PARTIALLY_PAID' || o.payment_status === 'PENDING')
+      ) {
+        pendingBills++;
+      } else if (o.payment_status === 'PAID') {
+        paidBills++;
+      }
     });
     return {
       liveNewOrdersCount: newCount,
@@ -264,10 +302,21 @@ export const CashCounterDashboard: React.FC = () => {
   const filteredRegisterOrders = useMemo(() => {
     const q = orderRegisterSearch.trim().toLowerCase();
     return orders.filter((o) => {
-      if (orderRegisterFilter === 'NEW' && o.status !== 'PLACED' && o.status !== 'NEW') return false;
+      if (orderRegisterFilter === 'NEW' && o.status !== 'PLACED' && o.status !== 'NEW' && o.status !== 'PENDING_CONFIRMATION') return false;
       if (orderRegisterFilter === 'PREPARING' && o.status !== 'ACCEPTED' && o.status !== 'PREPARING') return false;
       if (orderRegisterFilter === 'READY' && o.status !== 'READY' && o.status !== 'READY_FOR_HANDOVER') return false;
-      if (orderRegisterFilter === 'UNPAID' && o.payment_status !== 'UNPAID' && o.payment_status !== 'PENDING') return false;
+      if (
+        orderRegisterFilter === 'UNPAID' &&
+        (o.status === 'PENDING_CONFIRMATION' ||
+          o.status === 'REJECTED' ||
+          o.status === 'EXPIRED' ||
+          o.status === 'CANCELLED' ||
+          (o.payment_status !== 'UNPAID' &&
+            o.payment_status !== 'PARTIALLY_PAID' &&
+            o.payment_status !== 'PENDING'))
+      ) {
+        return false;
+      }
       if (orderRegisterFilter === 'PAID' && o.payment_status !== 'PAID') return false;
 
       if (q) {
@@ -281,24 +330,152 @@ export const CashCounterDashboard: React.FC = () => {
     });
   }, [orders, orderRegisterFilter, orderRegisterSearch]);
 
-  const handleCollectCashForOrder = async (order: Order) => {
+  const handleAcceptPendingOrderAtCounter = async (order: Order) => {
     try {
-      let pay = payments.find((p) => p.order_id === order.id || p.table_session_id === order.table_session_id);
-      if (!pay) {
-        pay = await dbAdapter.initiateCustomerPaymentAsync({
-          tableSessionId: order.table_session_id,
-          method: 'CASH',
-        });
-      }
-      setSelectedOrderForDetail(null);
-      if (pay) {
-        handleOpenCashModal(pay);
-      }
+      await dbAdapter.confirmPendingOrderAsync(order.id, {
+        staffId: activeCounterId,
+        name: currentProfile?.full_name || 'Cashier Desk',
+        role: currentProfile?.role_id || 'counter',
+      });
+      setCounterFeedback({
+        type: 'success',
+        message: `QR Order ${order.order_number} confirmed & sent to Kitchen.`,
+      });
     } catch (err: unknown) {
       setCounterFeedback({
         type: 'error',
-        message: (err as Error).message || 'Unable to initiate cash collection.',
+        message: (err as Error).message || 'Could not confirm QR order.',
       });
+    }
+  };
+
+  const handleRejectPendingOrderAtCounter = async () => {
+    if (!rejectingPendingOrder) return;
+    const reason = pendingOrderRejectReason.trim();
+    if (reason.length < 3) {
+      setCounterFeedback({ type: 'error', message: 'Enter at least 3 characters for rejection reason.' });
+      return;
+    }
+    try {
+      await dbAdapter.rejectPendingOrderAsync(rejectingPendingOrder.id, reason, {
+        staffId: activeCounterId,
+        name: currentProfile?.full_name || 'Cashier Desk',
+        role: currentProfile?.role_id || 'counter',
+      });
+      setCounterFeedback({
+        type: 'success',
+        message: `QR Order ${rejectingPendingOrder.order_number} rejected (never sent to Kitchen).`,
+      });
+      setRejectingPendingOrder(null);
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Failed to reject QR order.',
+      });
+    }
+  };
+
+  const handleManualAssignWaiter = (orderId: string) => {
+    const chosenWaiterId = assignWaiterMap[orderId];
+    if (!chosenWaiterId) return;
+    try {
+      dbAdapter.manualAssignPendingOrder(orderId, chosenWaiterId, {
+        staffId: activeCounterId,
+        name: currentProfile?.full_name || 'Cashier Desk',
+        role: currentProfile?.role_id || 'counter',
+      });
+      setCounterFeedback({ type: 'success', message: 'Order assigned to selected waiter.' });
+    } catch (err: unknown) {
+      setCounterFeedback({ type: 'error', message: (err as Error).message || 'Failed to assign waiter.' });
+    }
+  };
+
+  const handleCollectCashForOrder = async (order: Order) => {
+    if (order.status === 'PENDING_CONFIRMATION') {
+      setCounterFeedback({
+        type: 'error',
+        message: 'Confirm this QR order first before billing at the counter.',
+      });
+      return;
+    }
+    const breakdown = dbAdapter.getOrderPaymentBreakdown(order.table_session_id);
+    if (breakdown.balanceDue <= 0.01) {
+      setCounterFeedback({
+        type: 'error',
+        message: 'Bill is already fully paid. Duplicate payment is blocked.',
+      });
+      return;
+    }
+    setSelectedOrderForDetail(null);
+    setSettlementOrder(order);
+    setSettlementMethod(
+      order.preferred_payment_mode === 'UPI_AT_COUNTER' || order.preferred_payment_mode === 'ONLINE_PREPAID'
+        ? 'UPI'
+        : 'CASH'
+    );
+    setSettlementAmount(breakdown.balanceDue);
+    setSettlementCashTendered(Math.ceil(breakdown.balanceDue));
+    setSettlementRef('');
+    setSettlementCloseSession(
+      !['PLACED', 'NEW', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER'].includes(order.status)
+    );
+    setSettlementIdempotencyKey(`ctr-${order.table_session_id}-${Date.now()}`);
+    setSettlementReceipt(null);
+  };
+
+  const handleSubmitFlexibleSettlement = async () => {
+    if (!settlementOrder || settlementSubmitting) return;
+    const breakdown = dbAdapter.getOrderPaymentBreakdown(settlementOrder.table_session_id);
+    if (breakdown.balanceDue <= 0.01) {
+      setCounterFeedback({ type: 'error', message: 'Bill is already settled.' });
+      return;
+    }
+    if (settlementAmount <= 0 || settlementAmount > breakdown.balanceDue + 0.01) {
+      setCounterFeedback({
+        type: 'error',
+        message: `Enter a payment between ₹1 and ${formatCurrency(breakdown.balanceDue)}.`,
+      });
+      return;
+    }
+    if (settlementMethod === 'CASH' && settlementCashTendered < settlementAmount) {
+      setCounterFeedback({ type: 'error', message: 'Cash tendered is less than the payment amount.' });
+      return;
+    }
+
+    setSettlementSubmitting(true);
+    try {
+      const res = await dbAdapter.recordOrderOrSessionPaymentAsync({
+        tableSessionId: settlementOrder.table_session_id,
+        orderId: settlementOrder.id,
+        amount: settlementAmount,
+        paymentMethod: settlementMethod,
+        staffId: activeCounterId,
+        staffName: currentProfile?.full_name || 'Cashier Desk',
+        cashReceivedAmount: settlementMethod === 'CASH' ? settlementCashTendered : undefined,
+        transactionRef: settlementRef.trim() || undefined,
+        idempotencyKey: settlementIdempotencyKey,
+        closeSessionOnFullSettlement: settlementCloseSession,
+      });
+      audioService.playCounterChime();
+      setSettlementReceipt({
+        invoice: res.invoice,
+        paymentStatus: res.paymentStatus,
+        balanceDue: res.balanceDue,
+      });
+      setCounterFeedback({
+        type: 'success',
+        message:
+          res.paymentStatus === 'PAID'
+            ? `Full payment confirmed! Invoice #${res.invoice.invoice_number} updated.`
+            : `Partial payment of ${formatCurrency(settlementAmount)} recorded. Balance remaining: ${formatCurrency(res.balanceDue)}.`,
+      });
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Unable to record counter payment.',
+      });
+    } finally {
+      setSettlementSubmitting(false);
     }
   };
 
@@ -465,6 +642,125 @@ export const CashCounterDashboard: React.FC = () => {
             <span className="text-[10px] text-orange-400 font-semibold">Session Authorizations</span>
           </div>
         </div>
+
+        {/* ============================================================== */}
+        {/* PENDING & ESCALATED QR ORDER APPROVALS (COUNTER / OWNER DESK)  */}
+        {/* ============================================================== */}
+        {pendingConfirmOrders.length > 0 && (
+          <div className="bg-amber-950/40 border-2 border-amber-500/60 rounded-2xl p-5 shadow-card space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-amber-500/30">
+              <div className="flex items-center gap-2.5">
+                <UserCheck className="w-5 h-5 text-amber-400" />
+                <div>
+                  <h3 className="font-extrabold text-sm uppercase tracking-wider text-amber-300">
+                    Pending & Escalated QR Order Approvals ({pendingConfirmOrders.length})
+                  </h3>
+                  <p className="text-[11px] text-amber-200/80">
+                    Orders wait here until Waiter or Counter confirms. Escalated orders appear when waiters are busy/offline.
+                  </p>
+                </div>
+              </div>
+              <span className="text-[10px] font-mono text-amber-200/70 bg-amber-900/40 px-2.5 py-1 rounded-lg">
+                Spark timers tick while Waiter / Counter / Owner tabs stay open
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {pendingConfirmOrders.map((ord) => {
+                const eligibleWaiters = waiterRoster.filter((w) => w.effectiveStatus === 'AVAILABLE');
+                return (
+                  <div
+                    key={ord.id}
+                    className={`bg-slate-900 rounded-xl p-4 space-y-2.5 border ${
+                      ord.escalated_to_owner ? 'border-red-500/70' : 'border-amber-500/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-extrabold text-xs">
+                        Table {ord.table?.table_number || (ord as any).table_number || 'T-00'}
+                      </span>
+                      {ord.escalated_to_owner ? (
+                        <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-black uppercase">
+                          Escalated
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-mono text-slate-400">
+                          Waiter: {ord.assigned_waiter_name || 'Unassigned'}
+                        </span>
+                      )}
+                    </div>
+
+                    {ord.risk_level && ord.risk_level !== 'NORMAL' && (
+                      <div className="p-2 rounded-lg bg-red-950/50 border border-red-700/50 text-red-200 text-[10px] flex items-center gap-1.5 font-semibold">
+                        <ShieldAlert className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                        <span>Risk Alert: {ord.risk_level}</span>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between text-xs font-mono">
+                      <strong className="text-white">{ord.order_number}</strong>
+                      <strong className="text-green-400">{formatCurrency(ord.total_amount)}</strong>
+                    </div>
+                    <p className="text-[11px] text-slate-300 line-clamp-2">
+                      {ord.items.map((i) => `${i.quantity}x ${i.item_name}`).join(', ')}
+                    </p>
+
+                    {/* Manual Waiter Reassignment */}
+                    {waiterRoster.length > 0 && (
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <select
+                          value={assignWaiterMap[ord.id] || ''}
+                          onChange={(e) =>
+                            setAssignWaiterMap((prev) => ({ ...prev, [ord.id]: e.target.value }))
+                          }
+                          className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200"
+                        >
+                          <option value="">Assign to waiter...</option>
+                          {waiterRoster.map((w) => (
+                            <option key={w.staffId} value={w.staffId}>
+                              {w.name} ({w.effectiveStatus} • {w.activePendingCount} pending)
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="text-[11px] py-1 px-2"
+                          disabled={!assignWaiterMap[ord.id] || eligibleWaiters.length === 0 && !assignWaiterMap[ord.id]}
+                          onClick={() => handleManualAssignWaiter(ord.id)}
+                        >
+                          Assign
+                        </Button>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800">
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        className="text-xs py-1"
+                        onClick={() => {
+                          setRejectingPendingOrder(ord);
+                          setPendingOrderRejectReason('Rejected at counter desk');
+                        }}
+                      >
+                        Reject
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="success"
+                        className="text-xs py-1 font-bold"
+                        onClick={() => handleAcceptPendingOrderAtCounter(ord)}
+                      >
+                        Accept
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* ============================================================== */}
         {/* LIVE ORDER REGISTER & REAL-TIME DISPATCH DESK (MODULE 5)       */}
@@ -658,7 +954,12 @@ export const CashCounterDashboard: React.FC = () => {
                           {itemCount} {itemCount === 1 ? 'dish' : 'dishes'}
                         </td>
                         <td className="py-3 px-3 text-right font-mono font-black text-sm text-green-400">
-                          {formatCurrency(ord.total_amount)}
+                          <span>{formatCurrency(ord.total_amount)}</span>
+                          {(ord.paid_amount ?? 0) > 0 && ord.payment_status !== 'PAID' && (
+                            <span className="block text-[10px] text-amber-300 font-semibold">
+                              Paid {formatCurrency(ord.paid_amount || 0)} • Due {formatCurrency(ord.balance_due ?? Math.max(0, ord.total_amount - (ord.paid_amount || 0)))}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-3 text-slate-400 font-mono text-[11px]">
                           {formatTime(ord.created_at)}
@@ -667,7 +968,7 @@ export const CashCounterDashboard: React.FC = () => {
                           <OrderStatusBadge status={ord.status} />
                         </td>
                         <td className="py-3 px-3 text-center">
-                          <PaymentStatusBadge status={ord.payment_status || 'PENDING'} />
+                          <PaymentStatusBadge status={ord.payment_status || 'UNPAID'} />
                         </td>
                         <td className="py-3 px-3 text-right" onClick={(e) => e.stopPropagation()}>
                           <div className="flex items-center justify-end gap-1.5">
@@ -680,17 +981,21 @@ export const CashCounterDashboard: React.FC = () => {
                             >
                               Inspect
                             </Button>
-                            {ord.payment_status !== 'PAID' && (
-                              <Button
-                                size="sm"
-                                variant="orange"
-                                className="text-xs py-1 px-2.5"
-                                leftIcon={<Banknote className="w-3 h-3" />}
-                                onClick={() => handleCollectCashForOrder(ord)}
-                              >
-                                Collect
-                              </Button>
-                            )}
+                            {ord.payment_status !== 'PAID' &&
+                              ord.status !== 'PENDING_CONFIRMATION' &&
+                              ord.status !== 'REJECTED' &&
+                              ord.status !== 'EXPIRED' &&
+                              ord.status !== 'CANCELLED' && (
+                                <Button
+                                  size="sm"
+                                  variant="orange"
+                                  className="text-xs py-1 px-2.5"
+                                  leftIcon={<Banknote className="w-3 h-3" />}
+                                  onClick={() => handleCollectCashForOrder(ord)}
+                                >
+                                  Settle Bill
+                                </Button>
+                              )}
                           </div>
                         </td>
                       </tr>
@@ -1593,14 +1898,14 @@ export const CashCounterDashboard: React.FC = () => {
             </div>
 
             {/* Status & Lifecycle Timeline */}
-            <div className="p-3 bg-slate-900/60 rounded-xl border border-slate-800 text-xs flex items-center justify-between">
+            <div className="p-3 bg-slate-900/60 rounded-xl border border-slate-800 text-xs flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-slate-400">Order Progress:</span>
                 <OrderStatusBadge status={selectedOrderForDetail.status} />
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-slate-400">Payment Status:</span>
-                <PaymentStatusBadge status={selectedOrderForDetail.payment_status || 'PENDING'} />
+                <PaymentStatusBadge status={selectedOrderForDetail.payment_status || 'UNPAID'} />
               </div>
             </div>
 
@@ -1613,16 +1918,20 @@ export const CashCounterDashboard: React.FC = () => {
               >
                 Close
               </Button>
-              {selectedOrderForDetail.payment_status !== 'PAID' ? (
+              {selectedOrderForDetail.payment_status !== 'PAID' &&
+              selectedOrderForDetail.status !== 'PENDING_CONFIRMATION' &&
+              selectedOrderForDetail.status !== 'REJECTED' &&
+              selectedOrderForDetail.status !== 'EXPIRED' &&
+              selectedOrderForDetail.status !== 'CANCELLED' ? (
                 <Button
                   variant="orange"
                   className="text-xs"
                   leftIcon={<Banknote className="w-4 h-4" />}
                   onClick={() => handleCollectCashForOrder(selectedOrderForDetail)}
                 >
-                  Collect Cash ({formatCurrency(selectedOrderForDetail.total_amount)})
+                  Open Bill & Settle ({formatCurrency(selectedOrderForDetail.balance_due ?? selectedOrderForDetail.total_amount)})
                 </Button>
-              ) : (
+              ) : selectedOrderForDetail.payment_status === 'PAID' ? (
                 <Button
                   variant="primary"
                   className="text-xs"
@@ -1644,10 +1953,234 @@ export const CashCounterDashboard: React.FC = () => {
                 >
                   View / Print Tax Invoice
                 </Button>
-              )}
+              ) : null}
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Flexible Counter Bill Settlement Modal (Full or Partial Cash / UPI / Card) */}
+      <Modal
+        isOpen={Boolean(settlementOrder)}
+        onClose={() => setSettlementOrder(null)}
+        title={
+          settlementOrder
+            ? `Settle Bill • Table ${settlementOrder.table?.table_number || (settlementOrder as any).table_number || ''}`
+            : 'Settle Bill'
+        }
+        description="Record full or partial Cash, UPI, or Card payments without halting kitchen preparation"
+      >
+        {settlementOrder && (
+          settlementReceipt ? (
+            <div className="space-y-4 text-center py-4">
+              <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto" />
+              <h4 className="font-extrabold text-slate-900 text-base">
+                {settlementReceipt.paymentStatus === 'PAID'
+                  ? 'Bill Fully Paid!'
+                  : 'Partial Payment Recorded'}
+              </h4>
+              <p className="text-xs text-slate-600">
+                Receipt #{settlementReceipt.invoice.invoice_number} updated.
+                {settlementReceipt.balanceDue > 0
+                  ? ` Remaining balance due: ${formatCurrency(settlementReceipt.balanceDue)}.`
+                  : ' No remaining balance due.'}
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  className="flex-1"
+                  variant="outline"
+                  onClick={() => setSettlementOrder(null)}
+                >
+                  Done
+                </Button>
+                <Button
+                  className="flex-1"
+                  variant="orange"
+                  onClick={() => {
+                    const inv = settlementReceipt.invoice;
+                    setSettlementOrder(null);
+                    setSelectedInvoice(inv);
+                  }}
+                >
+                  Print Receipt
+                </Button>
+              </div>
+            </div>
+          ) : (() => {
+            const breakdown = dbAdapter.getOrderPaymentBreakdown(settlementOrder.table_session_id);
+            return (
+              <div className="space-y-4 text-xs">
+                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 grid grid-cols-3 gap-2 text-center">
+                  <div>
+                    <span className="text-[10px] text-slate-500 uppercase font-bold block">Session Total</span>
+                    <strong className="text-sm font-black text-slate-900">{formatCurrency(breakdown.totalBilled)}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 uppercase font-bold block">Already Paid</span>
+                    <strong className="text-sm font-black text-emerald-700">{formatCurrency(breakdown.paidAmount)}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 uppercase font-bold block">Balance Due</span>
+                    <strong className="text-sm font-black text-brand-orange">{formatCurrency(breakdown.balanceDue)}</strong>
+                  </div>
+                </div>
+
+                {/* Method Picker */}
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1.5">Payment Method</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['CASH', 'UPI', 'CARD'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setSettlementMethod(m)}
+                        className={`py-2 px-3 rounded-xl font-bold border text-xs transition-all ${
+                          settlementMethod === m
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Payment Amount (Partial or Full) */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-700">Payment Amount (supports partial payments)</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettlementAmount(breakdown.balanceDue);
+                        setSettlementCashTendered(Math.ceil(breakdown.balanceDue));
+                      }}
+                      className="text-[11px] font-bold text-brand-orange underline"
+                    >
+                      Pay Full ({formatCurrency(breakdown.balanceDue)})
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min="1"
+                    max={breakdown.balanceDue}
+                    step="0.01"
+                    value={settlementAmount}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value) || 0;
+                      setSettlementAmount(val);
+                      if (settlementMethod === 'CASH') setSettlementCashTendered(Math.ceil(val));
+                    }}
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-extrabold text-sm text-slate-900"
+                  />
+                </div>
+
+                {settlementMethod === 'CASH' ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Cash Tendered</label>
+                      <input
+                        type="number"
+                        step="1"
+                        value={settlementCashTendered}
+                        onChange={(e) => setSettlementCashTendered(parseFloat(e.target.value) || 0)}
+                        className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-sm text-slate-900"
+                      />
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-purple-50 border border-purple-100 flex flex-col justify-center">
+                      <span className="text-[10px] text-slate-600 font-semibold">Change Return</span>
+                      <strong className="text-sm font-black text-purple-900">
+                        {settlementCashTendered >= settlementAmount
+                          ? formatCurrency(settlementCashTendered - settlementAmount)
+                          : 'Insufficient'}
+                      </strong>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Transaction / UTR Reference (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={settlementRef}
+                      onChange={(e) => setSettlementRef(e.target.value)}
+                      placeholder="e.g. 429103849201"
+                      className="w-full p-2.5 border border-slate-300 rounded-xl text-xs font-mono text-slate-900"
+                    />
+                  </div>
+                )}
+
+                <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settlementCloseSession}
+                    onChange={(e) => setSettlementCloseSession(e.target.checked)}
+                    className="w-4 h-4 accent-brand-orange rounded"
+                  />
+                  <span className="text-slate-700 font-medium">
+                    Close dining session & mark table for cleaning once balance hits ₹0
+                  </span>
+                </label>
+
+                <div className="flex gap-2 pt-1">
+                  <Button
+                    variant="outline"
+                    className="flex-1"
+                    onClick={() => setSettlementOrder(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="orange"
+                    className="flex-1 font-extrabold"
+                    disabled={
+                      settlementSubmitting ||
+                      settlementAmount <= 0 ||
+                      settlementAmount > breakdown.balanceDue + 0.01 ||
+                      (settlementMethod === 'CASH' && settlementCashTendered < settlementAmount)
+                    }
+                    onClick={handleSubmitFlexibleSettlement}
+                  >
+                    {settlementSubmitting ? 'Recording...' : `Record ${settlementMethod} Payment`}
+                  </Button>
+                </div>
+              </div>
+            );
+          })()
+        )}
+      </Modal>
+
+      {/* Reject Pending QR Order Modal (Counter) */}
+      <Modal
+        isOpen={Boolean(rejectingPendingOrder)}
+        onClose={() => setRejectingPendingOrder(null)}
+        title={rejectingPendingOrder ? `Reject QR Order ${rejectingPendingOrder.order_number}` : 'Reject Order'}
+        description="Provide a mandatory reason. Rejected orders are blocked from Kitchen dispatch."
+      >
+        <div className="space-y-4 text-xs">
+          <input
+            type="text"
+            value={pendingOrderRejectReason}
+            onChange={(e) => setPendingOrderRejectReason(e.target.value)}
+            placeholder="Reason for rejecting..."
+            className="w-full p-3 border border-slate-300 rounded-xl text-slate-900"
+          />
+          <div className="flex gap-2">
+            <Button variant="outline" className="flex-1" onClick={() => setRejectingPendingOrder(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              className="flex-1"
+              disabled={pendingOrderRejectReason.trim().length < 3}
+              onClick={handleRejectPendingOrderAtCounter}
+            >
+              Confirm Rejection
+            </Button>
+          </div>
+        </div>
       </Modal>
     </StaffLayout>
   );

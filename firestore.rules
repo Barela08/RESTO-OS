@@ -288,8 +288,20 @@ service cloud.firestore {
              data.employeeCode is string && data.employeeCode.size() > 0 && data.employeeCode.size() <= 50 &&
              data.role in ['owner', 'admin', 'counter', 'waiter', 'kitchen'] &&
              data.isOnDuty is bool &&
+             (!('availabilityStatus' in data) || data.availabilityStatus in ['AVAILABLE', 'BUSY', 'OFFLINE']) &&
              isValidOptionalString('designation', 1, 100) &&
              isValidOptionalString('shiftPreference', 1, 20);
+    }
+
+    function isValidWaiterAvailability(data) {
+      return hasRequiredFields(['staffId', 'restaurantId', 'displayName', 'availabilityStatus', 'isOnDuty']) &&
+             data.staffId is string && data.staffId.size() > 0 && data.staffId.size() <= 50 &&
+             data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 50 &&
+             data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 100 &&
+             data.availabilityStatus in ['AVAILABLE', 'BUSY', 'OFFLINE'] &&
+             data.isOnDuty is bool &&
+             (!('activePendingCount' in data) || (data.activePendingCount is number && data.activePendingCount >= 0)) &&
+             (!('activeTableCount' in data) || (data.activeTableCount is number && data.activeTableCount >= 0));
     }
 
     function isValidTable(data) {
@@ -379,12 +391,20 @@ service cloud.firestore {
              data.tableSessionId is string && data.tableSessionId.size() > 0 && data.tableSessionId.size() <= 50 &&
              data.tableId is string && data.tableId.size() > 0 && data.tableId.size() <= 50 &&
              data.tableNumber is string && data.tableNumber.size() > 0 && data.tableNumber.size() <= 20 &&
-             data.status in ['NEW', 'PLACED', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER', 'PICKED_UP', 'SERVED', 'PAYMENT_PENDING', 'COMPLETED', 'CANCELLED', 'REJECTED'] &&
-             data.paymentStatus in ['UNPAID', 'PAID'] &&
+             data.status in ['PENDING_CONFIRMATION', 'NEW', 'PLACED', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER', 'PICKED_UP', 'SERVED', 'PAYMENT_PENDING', 'COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED'] &&
+             data.paymentStatus in ['UNPAID', 'PARTIALLY_PAID', 'PAID', 'REFUNDED', 'FAILED'] &&
              data.totalAmount is number && data.totalAmount >= 0 &&
+             (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0)) &&
+             (!('balanceDue' in data) || (data.balanceDue is number && data.balanceDue >= 0)) &&
+             (!('confirmationStatus' in data) || data.confirmationStatus == null || data.confirmationStatus in ['PENDING', 'CONFIRMED', 'REJECTED', 'EXPIRED']) &&
+             (!('riskLevel' in data) || data.riskLevel == null || data.riskLevel in ['NORMAL', 'FLAGGED', 'TEMPORARILY_RESTRICTED', 'BLOCKED']) &&
              isValidOptionalString('customerName', 1, 100) &&
              isValidOptionalString('customerPhone', 1, 25) &&
              isValidOptionalString('specialNotes', 0, 500) &&
+             isValidOptionalString('assignedWaiterId', 0, 60) &&
+             isValidOptionalString('assignedWaiterName', 0, 100) &&
+             isValidOptionalString('rejectionReason', 0, 300) &&
+             isValidOptionalString('deviceId', 0, 100) &&
              isValidOptionalString('idempotencyKey', 1, 128);
     }
 
@@ -491,7 +511,7 @@ service cloud.firestore {
              data.tableNumber is string && data.tableNumber.size() > 0 && data.tableNumber.size() <= 20 &&
              data.subtotalAmount is number && data.subtotalAmount >= 0 &&
              data.netAmount is number && data.netAmount >= 0 &&
-             data.status in ['DRAFT', 'ISSUED', 'PAID', 'CANCELLED'] &&
+             data.status in ['DRAFT', 'ISSUED', 'PARTIALLY_PAID', 'PAID', 'CANCELLED'] &&
              isValidOptionalString('invoiceNumber', 1, 50) &&
              isValidOptionalString('customerId', 1, 60) &&
              isValidOptionalString('customerName', 1, 100) &&
@@ -506,8 +526,10 @@ service cloud.firestore {
              data.tableSessionId is string && data.tableSessionId.size() > 0 && data.tableSessionId.size() <= 50 &&
              data.amount is number && data.amount > 0 &&
              data.paymentMethod in ['CASH', 'UPI', 'CARD', 'RAZORPAY'] &&
-             data.status in ['PENDING', 'PROCESSING', 'PAID', 'FAILED', 'REFUNDED', 'CANCELLED'] &&
+             data.status in ['PENDING', 'PROCESSING', 'PARTIALLY_PAID', 'PAID', 'FAILED', 'REFUNDED', 'CANCELLED'] &&
              isValidOptionalString('invoiceId', 0, 60) &&
+             isValidOptionalString('orderId', 0, 60) &&
+             isValidOptionalString('idempotencyKey', 0, 128) &&
              isValidOptionalString('transactionReference', 1, 100) &&
              isValidOptionalString('verifiedByUserId', 1, 128);
     }
@@ -669,14 +691,31 @@ service cloud.firestore {
       allow delete: if isMasterAdmin() || (isOwnerOrAdminOf(resource.data.restaurantId) && resource.data.role != 'master_admin' && request.auth.uid != userId);
     }
 
-    // 3. Staff Profiles
+    // 3. Staff Profiles & Non-PII Waiter Availability
     match /staff/{staffId} {
       allow read: if isStaffOf(resource.data.restaurantId);
       allow create: if isOwnerOrAdminOf(request.resource.data.restaurantId) &&
                        isValidStaff(request.resource.data);
-      allow update: if isOwnerOrAdminOf(resource.data.restaurantId) &&
-                       isValidStaff(request.resource.data) &&
-                       areImmutableFieldsUnchanged(['staffId', 'restaurantId', 'userId', 'createdAt']);
+      allow update: if isValidStaff(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['staffId', 'restaurantId', 'userId', 'createdAt']) &&
+                       (
+                         isOwnerOrAdminOf(resource.data.restaurantId) ||
+                         (
+                           isStaffOf(resource.data.restaurantId) &&
+                           resource.data.userId == request.auth.uid &&
+                           areImmutableFieldsUnchanged(['name', 'role', 'employeeCode', 'designation'])
+                         )
+                       );
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
+    }
+
+    match /waiterAvailability/{staffId} {
+      // Strictly non-PII live routing status readable for waiter assignment without exposing staff roster PII
+      allow get: if true;
+      allow list: if isStaffOf(resource.data.restaurantId) ||
+                     (resource.data.restaurantId is string && request.query.limit <= 50);
+      allow create, update: if isValidWaiterAvailability(request.resource.data) &&
+                               isStaffOf(request.resource.data.restaurantId);
       allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
@@ -800,19 +839,19 @@ service cloud.firestore {
       
       // Order submission allowed with valid initial state
       allow create: if isValidOrder(request.resource.data) &&
-                       request.resource.data.status in ['NEW', 'PLACED'] &&
+                       request.resource.data.status in ['PENDING_CONFIRMATION', 'NEW', 'PLACED'] &&
                        request.resource.data.paymentStatus == 'UNPAID';
 
-      // Updates strictly restricted to staff; price fields are immutable after creation
+      // Staff confirm/reject/re-assign/update orders; price fields remain immutable; only Counter/Owner/Admin update paymentStatus
       allow update: if isValidOrder(request.resource.data) &&
                        isStaffOf(resource.data.restaurantId) &&
                        areImmutableFieldsUnchanged(['orderId', 'restaurantId', 'tableSessionId', 'tableId', 'tableNumber', 'subtotalAmount', 'cgstAmount', 'sgstAmount', 'discountAmount', 'totalAmount', 'itemCount', 'createdAt']) &&
                        (
                          request.resource.data.paymentStatus == resource.data.paymentStatus ||
-                         ((isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId)) && request.resource.data.paymentStatus in ['UNPAID', 'PAID'])
+                         ((isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId)) && request.resource.data.paymentStatus in ['UNPAID', 'PARTIALLY_PAID', 'PAID', 'REFUNDED', 'FAILED'])
                        );
 
-      allow delete: if false; // Orders cannot be deleted; cancel status required
+      allow delete: if false; // Orders cannot be deleted; cancel/reject/expire status required
     }
 
     // 11. Order Items (Atomic item entries)
@@ -841,8 +880,16 @@ service cloud.firestore {
                      isCounterOf(resource.data.restaurantId) ||
                      isOwnerOrAdminOf(resource.data.restaurantId);
 
+      // Prevent kitchen ticket creation unless staff is dispatching OR parent order is already accepted/new
       allow create: if isValidKitchenTicket(request.resource.data) &&
-                       request.resource.data.status in ['NEW', 'ACCEPTED'];
+                       request.resource.data.status in ['NEW', 'ACCEPTED'] &&
+                       (
+                         isStaffOf(request.resource.data.restaurantId) ||
+                         (
+                           exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId)) &&
+                           get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.status in ['NEW', 'PLACED', 'ACCEPTED']
+                         )
+                       );
 
       // Status updates partitioned by staff role: kitchen staff prepare, waiters handover/serve
       allow update: if isValidKitchenTicket(request.resource.data) &&
@@ -1063,7 +1110,7 @@ service cloud.firestore {
                        (
                          isStaffOf(request.resource.data.restaurantId) ||
                          (
-                           request.resource.data.eventType in ['NEW_ORDER', 'CALL_WAITER', 'REQUEST_BILL', 'REPEAT_SCAN'] &&
+                           request.resource.data.eventType in ['NEW_ORDER', 'ORDER_CONFIRMATION_NEEDED', 'CALL_WAITER', 'REQUEST_BILL', 'REPEAT_SCAN'] &&
                            request.resource.data.tableSessionId is string &&
                            request.resource.data.tableSessionId.size() > 0
                          )
@@ -1100,6 +1147,55 @@ service cloud.firestore {
 
       allow update: if false; // Immutable audit log
       allow delete: if false; // Deletion strictly forbidden
+    }
+
+    // 24. Fake Order Protection & Customer Abuse Records
+    match /customerAbuseRecords/{recordId} {
+      allow get: if resource == null ||
+                    isStaffOf(resource.data.restaurantId) ||
+                    (resource.data.restaurantId is string &&
+                     resource.data.deviceId is string &&
+                     recordId == (resource.data.restaurantId + '_' + resource.data.deviceId));
+      allow list: if isStaffOf(resource.data.restaurantId);
+
+      allow create: if isValidCustomerAbuseRecord(request.resource.data) &&
+                       (
+                         isOwnerOrAdminOf(request.resource.data.restaurantId) ||
+                         (
+                           request.resource.data.recordId == (request.resource.data.restaurantId + '_' + request.resource.data.deviceId) &&
+                           request.resource.data.isBlocked == false &&
+                           request.resource.data.riskLevel in ['NORMAL', 'FLAGGED', 'TEMPORARILY_RESTRICTED']
+                         )
+                       );
+
+      // Customers cannot unblock themselves or reset risk counters; only Owner/Admin/Master Admin can unblock or mark false positive
+      allow update: if isValidCustomerAbuseRecord(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['recordId', 'restaurantId', 'deviceId', 'createdAt']) &&
+                       (
+                         isOwnerOrAdminOf(resource.data.restaurantId) ||
+                         (
+                           isStaffOf(resource.data.restaurantId) &&
+                           request.resource.data.riskScore >= resource.data.riskScore &&
+                           request.resource.data.isBlocked == resource.data.isBlocked &&
+                           request.resource.data.riskLevel != 'BLOCKED'
+                         ) ||
+                         (
+                           resource.data.isBlocked == false &&
+                           request.resource.data.isBlocked == false &&
+                           request.resource.data.riskScore >= resource.data.riskScore &&
+                           request.resource.data.riskLevel != 'BLOCKED'
+                         )
+                       );
+
+      allow delete: if isMasterAdmin();
+    }
+
+    // 25. Immutable Abuse Protection Audit Logs
+    match /abuseAuditLogs/{logId} {
+      allow read: if isOwnerOrAdminOf(resource.data.restaurantId) || isMasterAdmin();
+      allow create: if isValidAbuseAuditLog(request.resource.data);
+      allow update: if false;
+      allow delete: if false;
     }
 
   }

@@ -1,8 +1,24 @@
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
+import { abuseProtectionService } from '../../services/abuseProtectionService';
+import { useAuthStore } from '../../store/authStore';
 import { AdminLayout } from '../../components/layout/AdminLayout';
+import { Button } from '../../components/ui/Button';
+import { Modal } from '../../components/ui/Modal';
 import { formatCurrency } from '../../utils/currency';
-import { ArrowUpRight } from 'lucide-react';
+import { formatDateTime } from '../../utils/date';
+import { CustomerAbuseRecord, Order } from '../../types';
+import {
+  ArrowUpRight,
+  ShieldAlert,
+  Users,
+  CheckCircle2,
+  Ban,
+  RotateCcw,
+  UserCheck,
+  Clock,
+  X,
+} from 'lucide-react';
 
 const OwnerRevenueChart = React.lazy(() => import('./OwnerRevenueChart'));
 
@@ -19,10 +35,36 @@ const HOURLY_SLOTS = [
 ];
 
 export const OwnerDashboard: React.FC = () => {
+  const { currentProfile, role } = useAuthStore();
+  const restaurant = dbAdapter.getRestaurant();
+  const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
+  const ownerActor = {
+    staffId: currentProfile?.staff_id || currentProfile?.id || 'owner-1',
+    name: currentProfile?.full_name || 'Restaurant Owner',
+    role: role || currentProfile?.role_id || 'owner',
+  };
+
   const [payments, setPayments] = useState(dbAdapter.getPayments());
   const [orders, setOrders] = useState(dbAdapter.getOrders());
   const [items, setItems] = useState(dbAdapter.getMenuItems());
   const [settings, setSettings] = useState(dbAdapter.getSettings());
+  const [waiterRoster, setWaiterRoster] = useState(dbAdapter.getWaiterAvailabilityRoster());
+  const [abuseRecords, setAbuseRecords] = useState(dbAdapter.getCustomerAbuseRecords());
+  const [abuseLogs, setAbuseLogs] = useState(dbAdapter.getAbuseAuditLogs());
+
+  const [ownerFeedback, setOwnerFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [assignWaiterMap, setAssignWaiterMap] = useState<Record<string, string>>({});
+  const [rejectingOrder, setRejectingOrder] = useState<Order | null>(null);
+  const [rejectReason, setRejectReason] = useState('Unverified order rejected by Owner');
+
+  // Moderation modal state
+  const [moderatingRecord, setModeratingRecord] = useState<CustomerAbuseRecord | null>(null);
+  const [moderationAction, setModerationAction] = useState<
+    'REVIEWED' | 'TEMP_RESTRICTED' | 'PERMANENT_BLOCK' | 'UNBLOCKED' | 'FALSE_POSITIVE'
+  >('TEMP_RESTRICTED');
+  const [moderationReason, setModerationReason] = useState('Suspicious spam ordering activity reviewed by Owner');
+  const [moderationMinutes, setModerationMinutes] = useState(30);
+  const [moderationScope, setModerationScope] = useState<'RESTAURANT' | 'GLOBAL'>('RESTAURANT');
 
   useEffect(() => {
     const updateMetrics = () => {
@@ -30,10 +72,123 @@ export const OwnerDashboard: React.FC = () => {
       setOrders([...dbAdapter.getOrders()]);
       setItems([...dbAdapter.getMenuItems()]);
       setSettings(dbAdapter.getSettings());
+      setWaiterRoster(dbAdapter.getWaiterAvailabilityRoster());
+      setAbuseRecords([...dbAdapter.getCustomerAbuseRecords()]);
+      setAbuseLogs([...dbAdapter.getAbuseAuditLogs()]);
     };
     updateMetrics();
-    return dbAdapter.subscribe(updateMetrics);
-  }, []);
+    const unsubDb = dbAdapter.subscribe(updateMetrics);
+    const unsubAbuse = abuseProtectionService.subscribe(updateMetrics);
+    const routingInterval = setInterval(() => {
+      dbAdapter.processPendingOrderRoutingTick();
+    }, 5000);
+    return () => {
+      unsubDb();
+      unsubAbuse();
+      clearInterval(routingInterval);
+    };
+  }, [restaurantId]);
+
+  const pendingQrOrders = useMemo(
+    () => orders.filter((o) => o.status === 'PENDING_CONFIRMATION'),
+    [orders]
+  );
+
+  const flaggedOrBlockedRecords = useMemo(
+    () =>
+      abuseRecords.filter(
+        (r) =>
+          r.risk_level !== 'NORMAL' ||
+          r.is_blocked ||
+          r.rejected_orders_count > 0 ||
+          r.abandoned_orders_count > 0 ||
+          r.rapid_attempts_count > 0
+      ),
+    [abuseRecords]
+  );
+
+  const handleConfirmPendingOrder = async (order: Order) => {
+    try {
+      await dbAdapter.confirmPendingOrderAsync(order.id, ownerActor);
+      setOwnerFeedback({
+        type: 'success',
+        message: `Confirmed QR order ${order.order_number} and dispatched to Kitchen.`,
+      });
+    } catch (err: unknown) {
+      setOwnerFeedback({ type: 'error', message: (err as Error).message || 'Failed to confirm order.' });
+    }
+  };
+
+  const handleRejectPendingOrder = async () => {
+    if (!rejectingOrder || rejectReason.trim().length < 3) return;
+    try {
+      await dbAdapter.rejectPendingOrderAsync(rejectingOrder.id, rejectReason.trim(), ownerActor);
+      setOwnerFeedback({
+        type: 'success',
+        message: `Rejected QR order ${rejectingOrder.order_number}.`,
+      });
+      setRejectingOrder(null);
+    } catch (err: unknown) {
+      setOwnerFeedback({ type: 'error', message: (err as Error).message || 'Failed to reject order.' });
+    }
+  };
+
+  const handleAssignWaiter = (orderId: string) => {
+    const waiterId = assignWaiterMap[orderId];
+    if (!waiterId) return;
+    try {
+      dbAdapter.manualAssignPendingOrder(orderId, waiterId, ownerActor);
+      setOwnerFeedback({ type: 'success', message: 'Pending order assigned to waiter.' });
+    } catch (err: unknown) {
+      setOwnerFeedback({ type: 'error', message: (err as Error).message || 'Assignment failed.' });
+    }
+  };
+
+  const openModerationModal = (
+    rec: CustomerAbuseRecord,
+    action: 'REVIEWED' | 'TEMP_RESTRICTED' | 'PERMANENT_BLOCK' | 'UNBLOCKED' | 'FALSE_POSITIVE'
+  ) => {
+    setModeratingRecord(rec);
+    setModerationAction(action);
+    setModerationScope('RESTAURANT');
+    setModerationMinutes(30);
+    setModerationReason(
+      action === 'FALSE_POSITIVE'
+        ? 'Verified legitimate guest at dining table'
+        : action === 'UNBLOCKED'
+        ? 'Cleared by restaurant owner'
+        : action === 'PERMANENT_BLOCK'
+        ? 'Repeated fake/unconfirmed QR order spam'
+        : action === 'TEMP_RESTRICTED'
+        ? 'Temporary cooldown for rapid unconfirmed submissions'
+        : 'Reviewed by restaurant owner'
+    );
+  };
+
+  const handleSubmitModeration = async () => {
+    if (!moderatingRecord) return;
+    try {
+      await abuseProtectionService.applyModerationAction({
+        restaurantId,
+        deviceId: moderatingRecord.device_id,
+        action: moderationAction,
+        actor: ownerActor,
+        reason: moderationReason.trim() || moderationAction,
+        durationMinutes: moderationMinutes,
+        scope: ownerActor.role === 'master_admin' ? moderationScope : 'RESTAURANT',
+      });
+      setOwnerFeedback({
+        type: 'success',
+        message: `Moderation action ${moderationAction} applied to ${moderatingRecord.masked_device_id}.`,
+      });
+      setModeratingRecord(null);
+    } catch (err: unknown) {
+      setOwnerFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Failed to apply moderation action.',
+      });
+    }
+  };
 
   const totalTaxPct = Number(settings.cgst_rate || 0) + Number(settings.sgst_rate || 0);
 
@@ -99,8 +254,23 @@ export const OwnerDashboard: React.FC = () => {
       <div className="space-y-6">
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Executive Business Analytics</h1>
-          <p className="text-xs text-slate-500 mt-0.5">Authoritative revenue, net profit, peak dining hours and performance metrics</p>
+          <p className="text-xs text-slate-500 mt-0.5">Authoritative revenue, live waiter routing oversight, and fake-order protection</p>
         </div>
+
+        {ownerFeedback && (
+          <div
+            className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center justify-between ${
+              ownerFeedback.type === 'error'
+                ? 'bg-red-50 border-red-200 text-red-700'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+            }`}
+          >
+            <span>{ownerFeedback.message}</span>
+            <button onClick={() => setOwnerFeedback(null)} className="underline ml-4">
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Financial KPI Matrix */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -223,7 +393,434 @@ export const OwnerDashboard: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* ============================================================== */}
+        {/* LIVE WAITER AVAILABILITY & ESCALATED QR ORDERS DESK            */}
+        {/* ============================================================== */}
+        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2">
+              <Users className="w-5 h-5 text-brand-purple" />
+              <div>
+                <h3 className="font-extrabold text-slate-900 text-sm">
+                  Live Waiter Availability & Escalated QR Confirmations
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Real-time floor roster and unconfirmed QR orders escalated when waiters are busy or offline
+                </p>
+              </div>
+            </div>
+            <span className="text-[11px] font-mono bg-slate-100 text-slate-600 px-2.5 py-1 rounded-lg">
+              {waiterRoster.filter((w) => w.effectiveStatus === 'AVAILABLE').length} Available •{' '}
+              {pendingQrOrders.length} Pending QR
+            </span>
+          </div>
+
+          {/* Waiter Roster Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {waiterRoster.length === 0 ? (
+              <p className="text-xs text-slate-400 col-span-full">No waiter profiles configured yet.</p>
+            ) : (
+              waiterRoster.map((w) => (
+                <div
+                  key={w.staffId}
+                  className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5 text-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <strong className="text-slate-900 truncate">{w.name}</strong>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                        w.effectiveStatus === 'AVAILABLE'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : w.effectiveStatus === 'BUSY'
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {w.effectiveStatus}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>Pending: {w.activePendingCount}</span>
+                    <span>Tables: {w.activeTableCount}</span>
+                  </div>
+                  {w.isStaleHeartbeat && (
+                    <span className="inline-block text-[10px] text-amber-700 bg-amber-100 px-2 py-0.5 rounded font-semibold">
+                      Stale Heartbeat (&gt;90s)
+                    </span>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Escalated / Pending Orders */}
+          {pendingQrOrders.length > 0 && (
+            <div className="space-y-3 pt-2 border-t border-slate-100">
+              <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-700 flex items-center gap-1.5">
+                <UserCheck className="w-4 h-4" />
+                <span>Orders Awaiting Staff Confirmation ({pendingQrOrders.length})</span>
+              </h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {pendingQrOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className={`p-4 rounded-xl border space-y-2.5 text-xs ${
+                      ord.escalated_to_owner
+                        ? 'bg-red-50/60 border-red-200'
+                        : 'bg-amber-50/50 border-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-extrabold text-slate-900">
+                        Table {ord.table?.table_number || (ord as any).table_number || 'T-00'} • {ord.order_number}
+                      </span>
+                      {ord.escalated_to_owner ? (
+                        <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-black uppercase">
+                          Escalated
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-slate-500">
+                          Assigned: {ord.assigned_waiter_name || 'Unassigned'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-slate-600">
+                      {ord.items.map((i) => `${i.quantity}x ${i.item_name}`).join(', ')} •{' '}
+                      <strong className="text-slate-900">{formatCurrency(ord.total_amount)}</strong>
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={assignWaiterMap[ord.id] || ''}
+                        onChange={(e) =>
+                          setAssignWaiterMap((prev) => ({ ...prev, [ord.id]: e.target.value }))
+                        }
+                        className="flex-1 p-1.5 border border-slate-300 rounded-lg text-[11px] bg-white"
+                      >
+                        <option value="">Assign to waiter...</option>
+                        {waiterRoster.map((w) => (
+                          <option key={w.staffId} value={w.staffId}>
+                            {w.name} ({w.effectiveStatus})
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="text-[11px] py-1"
+                        disabled={!assignWaiterMap[ord.id]}
+                        onClick={() => handleAssignWaiter(ord.id)}
+                      >
+                        Assign
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        className="text-xs py-1"
+                        leftIcon={<X className="w-3.5 h-3.5" />}
+                        onClick={() => {
+                          setRejectingOrder(ord);
+                          setRejectReason('Unverified order rejected by Owner');
+                        }}
+                      >
+                        Reject
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="success"
+                        className="text-xs py-1"
+                        leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                        onClick={() => handleConfirmPendingOrder(ord)}
+                      >
+                        Confirm Order
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* ============================================================== */}
+        {/* FAKE ORDER PROTECTION & DEVICE MODERATION PANEL                */}
+        {/* ============================================================== */}
+        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-5 h-5 text-brand-orange" />
+              <div>
+                <h3 className="font-extrabold text-slate-900 text-sm">
+                  Fake Order Protection & Device Moderation
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Review suspicious devices, apply restaurant-scoped restrictions, unblock false positives, and inspect audit logs
+                </p>
+              </div>
+            </div>
+            <span className="text-[11px] font-mono text-slate-500">
+              {flaggedOrBlockedRecords.length} Monitored Device(s)
+            </span>
+          </div>
+
+          {flaggedOrBlockedRecords.length === 0 ? (
+            <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 text-xs text-slate-500">
+              <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-60" />
+              <p className="font-semibold text-slate-700">No suspicious or blocked devices recorded yet.</p>
+              <p className="mt-0.5">
+                Normal guest cancellations or single rejections never lock out real diners.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {flaggedOrBlockedRecords.map((rec) => (
+                <div
+                  key={rec.id}
+                  className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-extrabold text-slate-900">
+                        {rec.masked_device_id}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                          rec.is_blocked || rec.risk_level === 'BLOCKED'
+                            ? 'bg-red-100 text-red-800'
+                            : rec.risk_level === 'TEMPORARILY_RESTRICTED'
+                            ? 'bg-orange-100 text-orange-800'
+                            : rec.risk_level === 'FLAGGED'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {rec.risk_level} ({rec.risk_score}/100)
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
+                        Scope: {rec.block_scope}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-500">
+                      Last Table: <strong>{rec.last_table_number || rec.last_table_id || '—'}</strong> •{' '}
+                      {formatDateTime(rec.last_event_at)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] bg-white p-2.5 rounded-lg border border-slate-200">
+                    <span>Rejected: <strong>{rec.rejected_orders_count}</strong></span>
+                    <span>Abandoned: <strong>{rec.abandoned_orders_count}</strong></span>
+                    <span>Cancelled: <strong>{rec.cancelled_orders_count}</strong></span>
+                    <span>Rapid Bursts: <strong>{rec.rapid_attempts_count}</strong></span>
+                  </div>
+
+                  {rec.trigger_reason && (
+                    <p className="text-[11px] text-slate-600">
+                      <strong>Trigger:</strong> {rec.trigger_reason}
+                    </p>
+                  )}
+
+                  {rec.restricted_until && (
+                    <p className="text-[11px] text-orange-700 flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Cooldown until {formatDateTime(rec.restricted_until)}</span>
+                    </p>
+                  )}
+
+                  {rec.blocked_by_staff_name && (
+                    <p className="text-[10px] text-slate-500">
+                      Moderated by: {rec.blocked_by_staff_name}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-[11px] py-1"
+                      onClick={() => openModerationModal(rec, 'REVIEWED')}
+                    >
+                      Mark Reviewed
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-[11px] py-1 border-orange-300 text-orange-700"
+                      onClick={() => openModerationModal(rec, 'TEMP_RESTRICTED')}
+                    >
+                      Temp Restrict
+                    </Button>
+                    {!rec.is_blocked ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        className="text-[11px] py-1"
+                        leftIcon={<Ban className="w-3 h-3" />}
+                        onClick={() => openModerationModal(rec, 'PERMANENT_BLOCK')}
+                      >
+                        Block Device
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="success"
+                        className="text-[11px] py-1"
+                        leftIcon={<RotateCcw className="w-3 h-3" />}
+                        onClick={() => openModerationModal(rec, 'UNBLOCKED')}
+                      >
+                        Unblock
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="text-[11px] py-1"
+                      onClick={() => openModerationModal(rec, 'FALSE_POSITIVE')}
+                    >
+                      False Positive
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Abuse Audit Log History */}
+          {abuseLogs.length > 0 && (
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                Recent Moderation & Risk Audit Log ({abuseLogs.length})
+              </h4>
+              <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-slate-50/50 text-[11px]">
+                {abuseLogs.slice(0, 15).map((entry) => (
+                  <div key={entry.id} className="p-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-bold text-slate-800 mr-2">{entry.masked_device_id}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-bold text-[10px] mr-2">
+                        {entry.action}
+                      </span>
+                      <span className="text-slate-600">{entry.reason}</span>
+                    </div>
+                    <span className="text-slate-400 font-mono text-[10px]">
+                      {entry.actor_name ? `${entry.actor_name} • ` : ''}{formatDateTime(entry.created_at)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+            <strong>Firebase Spark Infrastructure Note:</strong> Device risk tracking uses an app-scoped browser identifier (<span className="font-mono">resto_app_device_id</span>) and never accesses hardware IMEI/MAC/contacts. Waiter timeout routing ticks run while Waiter/Counter/Owner tabs remain active; backend IP rate-limiting and hardware attestation require Cloud Functions + App Check.
+          </div>
+        </div>
       </div>
+
+      {/* Reject Pending Order Modal */}
+      <Modal
+        isOpen={Boolean(rejectingOrder)}
+        onClose={() => setRejectingOrder(null)}
+        title={rejectingOrder ? `Reject QR Order ${rejectingOrder.order_number}` : 'Reject Order'}
+        description="Rejected orders never reach the Kitchen."
+      >
+        <div className="space-y-4 text-xs">
+          <input
+            type="text"
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+            className="w-full p-2.5 border border-slate-300 rounded-xl"
+            placeholder="Reason for rejecting..."
+          />
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="outline" onClick={() => setRejectingOrder(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={rejectReason.trim().length < 3}
+              onClick={handleRejectPendingOrder}
+            >
+              Confirm Reject
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Device Moderation Action Modal */}
+      <Modal
+        isOpen={Boolean(moderatingRecord)}
+        onClose={() => setModeratingRecord(null)}
+        title={moderatingRecord ? `Moderate Device ${moderatingRecord.masked_device_id}` : 'Moderate Device'}
+        description="Every moderation change writes an immutable audit log entry"
+      >
+        {moderatingRecord && (
+          <div className="space-y-4 text-xs">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Action</label>
+              <select
+                value={moderationAction}
+                onChange={(e) => setModerationAction(e.target.value as any)}
+                className="w-full p-2.5 border border-slate-300 rounded-xl bg-white"
+              >
+                <option value="REVIEWED">Mark Reviewed</option>
+                <option value="TEMP_RESTRICTED">Temporarily Restrict</option>
+                <option value="PERMANENT_BLOCK">Permanently Block Device</option>
+                <option value="UNBLOCKED">Unblock / Clear Restrictions</option>
+                <option value="FALSE_POSITIVE">Mark False Positive & Reset Score</option>
+              </select>
+            </div>
+
+            {moderationAction === 'TEMP_RESTRICTED' && (
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Cooldown Duration (Minutes)</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="1440"
+                  value={moderationMinutes}
+                  onChange={(e) => setModerationMinutes(parseInt(e.target.value, 10) || 30)}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl"
+                />
+              </div>
+            )}
+
+            {moderationAction === 'PERMANENT_BLOCK' && ownerActor.role === 'master_admin' && (
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Block Scope (Master Admin)</label>
+                <select
+                  value={moderationScope}
+                  onChange={(e) => setModerationScope(e.target.value as 'RESTAURANT' | 'GLOBAL')}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl bg-white"
+                >
+                  <option value="RESTAURANT">This Restaurant Only</option>
+                  <option value="GLOBAL">Global Network Block</option>
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Audit Reason</label>
+              <input
+                type="text"
+                value={moderationReason}
+                onChange={(e) => setModerationReason(e.target.value)}
+                className="w-full p-2.5 border border-slate-300 rounded-xl"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="outline" onClick={() => setModeratingRecord(null)}>
+                Cancel
+              </Button>
+              <Button size="sm" variant="primary" onClick={handleSubmitModeration}>
+                Apply & Log Action
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </AdminLayout>
   );
 };

@@ -47,11 +47,19 @@ export const CustomerPaymentPage: React.FC = () => {
   const [stampWon, setStampWon] = useState(false);
 
   const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
+  const [activeMethods, setActiveMethods] = useState(() =>
+    dbAdapter.getActivePaymentMethodsForCustomer()
+  );
 
   useEffect(() => {
     const updateData = () => {
       setRestaurant(dbAdapter.getRestaurant());
       setPaymentSettings(dbAdapter.getPaymentSettings());
+      const methods = dbAdapter.getActivePaymentMethodsForCustomer();
+      setActiveMethods(methods);
+      if (!methods.upiAtCounter && !methods.onlinePrepaid && methods.cash) {
+        setSelectedMethod('CASH');
+      }
       const ord = dbAdapter.getOrders().find(o => o.id === id);
       if (ord) {
         setOrder({ ...ord });
@@ -142,6 +150,18 @@ export const CustomerPaymentPage: React.FC = () => {
     };
   }, [id]);
 
+  const sessionBreakdown = order ? dbAdapter.getOrderPaymentBreakdown(order.table_session_id) : null;
+  const effectiveTotal =
+    sessionBreakdown && sessionBreakdown.totalBilled > 0
+      ? sessionBreakdown.totalBilled
+      : order?.total_amount || 0;
+  const effectivePaid =
+    sessionBreakdown && sessionBreakdown.totalBilled > 0
+      ? sessionBreakdown.paidAmount
+      : order?.paid_amount || 0;
+  const remainingBalance = Math.max(0, Math.round((effectiveTotal - effectivePaid) * 100) / 100);
+  const payableAmount = remainingBalance > 0 ? remainingBalance : order?.total_amount || 0;
+
   // Generate dynamic UPI URI and QR code with clean loading/error/retry states
   useEffect(() => {
     let cancelled = false;
@@ -155,7 +175,7 @@ export const CustomerPaymentPage: React.FC = () => {
       return;
     }
 
-    const amountStr = order.total_amount.toFixed(2);
+    const amountStr = payableAmount.toFixed(2);
     const upiUri = `upi://pay?pa=${encodeURIComponent(vpa)}&pn=${encodeURIComponent(
       (paymentSettings.merchant_name || restaurant.name || 'Merchant').trim()
     )}&am=${amountStr}&cu=INR&tn=${encodeURIComponent(`Order ${order.order_number}`)}`;
@@ -178,7 +198,7 @@ export const CustomerPaymentPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [order, paymentSettings.upi_id, paymentSettings.merchant_name, restaurant.name, upiQrRetryNonce]);
+  }, [order, payableAmount, paymentSettings.upi_id, paymentSettings.merchant_name, restaurant.name, upiQrRetryNonce]);
 
   if (!order) {
     return (
@@ -195,7 +215,7 @@ export const CustomerPaymentPage: React.FC = () => {
 
   const upiUri = `upi://pay?pa=${encodeURIComponent(paymentSettings.upi_id.trim())}&pn=${encodeURIComponent(
     paymentSettings.merchant_name.trim()
-  )}&am=${order.total_amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Order ${order.order_number}`)}`;
+  )}&am=${payableAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Order ${order.order_number}`)}`;
 
   const handleCopyUpiId = () => {
     if (navigator.clipboard) {
@@ -205,7 +225,7 @@ export const CustomerPaymentPage: React.FC = () => {
     }
   };
 
-  // Submit UPI Payment for Counter Verification (Manual QR Workflow)
+  // Submit UPI Payment for Counter Verification (Manual QR Workflow — never auto-marks PAID)
   const handleSubmitUpiVerification = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -234,7 +254,7 @@ export const CustomerPaymentPage: React.FC = () => {
       const result = await dbAdapter.submitUpiPaymentVerificationAsync({
         tableSessionId: order.table_session_id,
         transactionReference: cleanRef,
-        submittedAmount: order.total_amount,
+        submittedAmount: payableAmount,
         customerId,
       });
 
@@ -279,7 +299,7 @@ export const CustomerPaymentPage: React.FC = () => {
       {/* ============================================================== */}
       {/* 1. PAYMENT CONFIRMED / TAX INVOICE STATE                       */}
       {/* ============================================================== */}
-      {invoice && payment?.payment_status === 'PAID' ? (
+      {invoice && (payment?.payment_status === 'PAID' || remainingBalance <= 0.01) ? (
         <div className="space-y-4">
           <div className="p-6 bg-green-50 border border-green-200 rounded-3xl text-center">
             <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2 animate-bounce" />
@@ -486,11 +506,23 @@ export const CustomerPaymentPage: React.FC = () => {
                 <span>SGST ({dbAdapter.getSettings().sgst_rate}%):</span>
                 <span>{formatCurrency(order.sgst_amount)}</span>
               </div>
+              {effectivePaid > 0 && (
+                <div className="flex justify-between text-green-700 font-bold">
+                  <span>Already Paid:</span>
+                  <span>-{formatCurrency(effectivePaid)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-lg font-extrabold text-slate-900 pt-2 border-t border-slate-200">
-                <span>Total Payable:</span>
-                <span className="text-brand-orange">{formatCurrency(order.total_amount)}</span>
+                <span>{effectivePaid > 0 ? 'Balance Due:' : 'Total Payable:'}</span>
+                <span className="text-brand-orange">{formatCurrency(payableAmount)}</span>
               </div>
             </div>
+
+            {!activeMethods.requireAdvancePayment && (
+              <div className="mb-4 p-3 rounded-2xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                <strong>Pay Later Supported:</strong> You can enjoy your meal now and settle this bill later with our Cashier or via UPI below. Selecting a payment option does not mark your order paid until confirmed at the counter.
+              </div>
+            )}
 
             {/* Channel Selection */}
             <div className="space-y-3">
@@ -607,7 +639,7 @@ export const CustomerPaymentPage: React.FC = () => {
                   </div>
 
                   <p className="text-[11px] text-slate-600 max-w-xs mx-auto">
-                    Amount: <strong className="text-slate-900">{formatCurrency(order.total_amount)}</strong> • Exact bill amount encoded
+                    Amount: <strong className="text-slate-900">{formatCurrency(payableAmount)}</strong> • Exact balance encoded
                   </p>
 
                   {/* Intent Link Button (for mobile phones with GPay/PhonePe installed) */}
@@ -672,7 +704,7 @@ export const CustomerPaymentPage: React.FC = () => {
                 <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 space-y-1">
                   <p className="font-bold">Pay at Cash Register</p>
                   <p className="text-[11px] text-amber-800">
-                    Your table bill of <strong>{formatCurrency(order.total_amount)}</strong> will be sent to the front cash counter. You can walk up and pay with physical currency.
+                    Your balance of <strong>{formatCurrency(payableAmount)}</strong> will be queued for the cash counter desk. Payment status remains UNPAID until collected by cashier.
                   </p>
                 </div>
 

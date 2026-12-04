@@ -168,7 +168,17 @@ export class NotificationEventService {
       // Customer devices only receive silent UI status updates — NEVER staff sounds or vibration
       const trackPath = orderId ? `/order/track/${orderId}` : '/orders';
       return {
-        notify: ['NEW_ORDER', 'ORDER_PREPARING', 'ORDER_READY', 'CALL_WAITER', 'PAYMENT_RECEIVED'].includes(eventType),
+        notify: [
+          'NEW_ORDER',
+          'ORDER_CONFIRMATION_NEEDED',
+          'ORDER_CONFIRMED',
+          'ORDER_REJECTED',
+          'ORDER_EXPIRED',
+          'ORDER_PREPARING',
+          'ORDER_READY',
+          'CALL_WAITER',
+          'PAYMENT_RECEIVED',
+        ].includes(eventType),
         sound: 'NONE',
         vibrate: false,
         browserPush: false,
@@ -180,6 +190,7 @@ export class NotificationEventService {
     if (role === 'kitchen') {
       switch (eventType) {
         case 'NEW_ORDER':
+        case 'ORDER_CONFIRMED':
           return {
             notify: true,
             sound: 'KITCHEN_CHIME',
@@ -199,11 +210,15 @@ export class NotificationEventService {
             voiceAnnounce: false,
             clickAction: '/kitchen',
           };
+        case 'ORDER_CONFIRMATION_NEEDED':
+        case 'ORDER_REJECTED':
+        case 'ORDER_EXPIRED':
+        case 'ORDER_ESCALATED':
         case 'CALL_WAITER':
         case 'PAYMENT_RECEIVED':
         case 'REQUEST_BILL':
         default:
-          // Kitchen must NOT receive waiter call or payment alerts
+          // Kitchen must NOT receive unconfirmed pending orders, waiter calls, or payment alerts
           return {
             notify: false,
             sound: 'NONE',
@@ -217,6 +232,7 @@ export class NotificationEventService {
 
     if (role === 'waiter') {
       switch (eventType) {
+        case 'ORDER_CONFIRMATION_NEEDED':
         case 'ORDER_READY':
         case 'CALL_WAITER':
         case 'URGENT_ASSISTANCE':
@@ -229,6 +245,10 @@ export class NotificationEventService {
             clickAction: '/waiter',
           };
         case 'NEW_ORDER':
+        case 'ORDER_CONFIRMED':
+        case 'ORDER_REJECTED':
+        case 'ORDER_EXPIRED':
+        case 'ORDER_ESCALATED':
         case 'ORDER_PREPARING':
         case 'PAYMENT_RECEIVED':
         case 'REQUEST_BILL':
@@ -257,6 +277,8 @@ export class NotificationEventService {
     if (role === 'counter') {
       switch (eventType) {
         case 'NEW_ORDER':
+        case 'ORDER_CONFIRMED':
+        case 'ORDER_ESCALATED':
         case 'REQUEST_BILL':
         case 'PAYMENT_RECEIVED':
         case 'ORDER_SERVED':
@@ -268,6 +290,9 @@ export class NotificationEventService {
             voiceAnnounce: true,
             clickAction: '/counter',
           };
+        case 'ORDER_CONFIRMATION_NEEDED':
+        case 'ORDER_REJECTED':
+        case 'ORDER_EXPIRED':
         case 'ORDER_PREPARING':
         case 'ORDER_READY':
         case 'TABLE_CLEANING':
@@ -297,9 +322,13 @@ export class NotificationEventService {
     const isUrgentOrWaiter =
       eventType === 'CALL_WAITER' ||
       eventType === 'ORDER_READY' ||
-      eventType === 'URGENT_ASSISTANCE';
-    const isOrderEvent = eventType === 'NEW_ORDER';
-    const isCounterEvent = eventType === 'REQUEST_BILL' || eventType === 'PAYMENT_RECEIVED';
+      eventType === 'URGENT_ASSISTANCE' ||
+      eventType === 'ORDER_CONFIRMATION_NEEDED';
+    const isOrderEvent = eventType === 'NEW_ORDER' || eventType === 'ORDER_CONFIRMED';
+    const isCounterEvent =
+      eventType === 'REQUEST_BILL' ||
+      eventType === 'PAYMENT_RECEIVED' ||
+      eventType === 'ORDER_ESCALATED';
 
     return {
       notify: true,
@@ -319,6 +348,14 @@ export class NotificationEventService {
 
   public getTargetRolesForEvent(eventType: PersistentNotificationEventType): DeviceRoleContext[] {
     switch (eventType) {
+      case 'ORDER_CONFIRMATION_NEEDED':
+        return ['waiter', 'counter', 'admin', 'owner', 'customer'];
+      case 'ORDER_ESCALATED':
+        return ['counter', 'admin', 'owner', 'customer'];
+      case 'ORDER_REJECTED':
+      case 'ORDER_EXPIRED':
+        return ['waiter', 'counter', 'admin', 'owner', 'customer'];
+      case 'ORDER_CONFIRMED':
       case 'NEW_ORDER':
         return ['kitchen', 'waiter', 'counter', 'admin', 'owner', 'customer'];
       case 'ORDER_PREPARING':

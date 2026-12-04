@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { useAuthStore } from '../../store/authStore';
-import { KitchenStation, KitchenTicket } from '../../types';
+import { KitchenStation, KitchenTicket, Order } from '../../types';
 import { formatTime } from '../../utils/date';
 import { StaffLayout } from '../../components/layout/StaffLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
+import { PaymentStatusBadge } from '../../components/ui/Badge';
 import { audioService } from '../../services/audioService';
 import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
@@ -20,6 +21,7 @@ import {
 export const KitchenDashboard: React.FC = () => {
   const { currentProfile } = useAuthStore();
   const [tickets, setTickets] = useState<KitchenTicket[]>([]);
+  const [ordersById, setOrdersById] = useState<Record<string, Order>>({});
   const [stations, setStations] = useState<KitchenStation[]>(() => dbAdapter.getKitchenStations());
   const [selectedStationId, setSelectedStationId] = useState<string>('all');
   const restaurant = dbAdapter.getRestaurant();
@@ -35,7 +37,23 @@ export const KitchenDashboard: React.FC = () => {
 
   useEffect(() => {
     const syncTicketsFromAdapter = () => {
-      const currentTickets = [...dbAdapter.getKitchenTickets()];
+      const orderMap: Record<string, Order> = {};
+      dbAdapter.getOrders().forEach((ord) => {
+        orderMap[ord.id] = ord;
+      });
+      setOrdersById(orderMap);
+
+      // Strictly hide tickets whose parent order is not yet confirmed or is rejected/expired/cancelled
+      const currentTickets = [...dbAdapter.getKitchenTickets()].filter((t) => {
+        const linked = orderMap[t.order_id];
+        if (
+          linked &&
+          ['PENDING_CONFIRMATION', 'REJECTED', 'EXPIRED', 'CANCELLED'].includes(linked.status)
+        ) {
+          return false;
+        }
+        return true;
+      });
       setTickets(currentTickets);
       setStations([...dbAdapter.getKitchenStations()]);
 
@@ -169,13 +187,16 @@ export const KitchenDashboard: React.FC = () => {
                   key={ticket.id}
                   className="bg-[#161F30] border border-amber-500/40 rounded-xl p-3.5 shadow-md space-y-2.5 transition-all hover:border-amber-400"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 font-extrabold text-xs">
                       Table {ticket.table_number}
                     </span>
-                    <span className="text-[11px] font-mono text-slate-400 flex items-center gap-1">
-                      <Clock className="w-3 h-3" /> {formatTime(ticket.created_at)}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <PaymentStatusBadge status={ordersById[ticket.order_id]?.payment_status || 'UNPAID'} />
+                      <span className="text-[11px] font-mono text-slate-400 flex items-center gap-1">
+                        <Clock className="w-3 h-3" /> {formatTime(ticket.created_at)}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="text-xs font-semibold text-slate-300">
@@ -251,14 +272,17 @@ export const KitchenDashboard: React.FC = () => {
                   key={ticket.id}
                   className="bg-[#161F30] border border-orange-500/40 rounded-xl p-3.5 shadow-md space-y-2.5"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="px-2 py-0.5 rounded bg-orange-400/20 text-orange-300 font-extrabold text-xs">
                       Table {ticket.table_number}
                     </span>
-                    <span className="text-[11px] font-semibold text-orange-400 flex items-center gap-1">
-                      <Clock className="w-3 h-3" />
-                      {ticket.status === 'PREPARING' ? 'Cooking...' : 'Accepted'}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <PaymentStatusBadge status={ordersById[ticket.order_id]?.payment_status || 'UNPAID'} />
+                      <span className="text-[11px] font-semibold text-orange-400 flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        {ticket.status === 'PREPARING' ? 'Cooking...' : 'Accepted'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="text-xs">
@@ -330,13 +354,16 @@ export const KitchenDashboard: React.FC = () => {
                   key={ticket.id}
                   className="bg-[#161F30] border border-green-500/50 rounded-xl p-3.5 shadow-md space-y-2.5 animate-pulse-subtle"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="px-2.5 py-1 rounded bg-green-500/20 text-green-300 font-extrabold text-xs">
                       Table {ticket.table_number}
                     </span>
-                    <span className="text-[10px] bg-green-900/60 text-green-300 px-2 py-0.5 rounded-full font-bold">
-                      Waiter Notified
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <PaymentStatusBadge status={ordersById[ticket.order_id]?.payment_status || 'UNPAID'} />
+                      <span className="text-[10px] bg-green-900/60 text-green-300 px-2 py-0.5 rounded-full font-bold">
+                        Waiter Notified
+                      </span>
+                    </div>
                   </div>
 
                   <div className="text-xs">

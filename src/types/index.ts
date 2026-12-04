@@ -7,6 +7,7 @@ export type StaffRoleType = 'master_admin' | 'admin' | 'owner' | 'waiter' | 'kit
 export type TableStatus = 'AVAILABLE' | 'OCCUPIED' | 'RESERVED' | 'PAYMENT_PENDING' | 'CLEANING' | 'OUT_OF_SERVICE' | 'DISABLED';
 
 export type OrderStatus =
+  | 'PENDING_CONFIRMATION'
   | 'NEW'
   | 'PLACED'
   | 'ACCEPTED'
@@ -18,7 +19,14 @@ export type OrderStatus =
   | 'PAYMENT_PENDING'
   | 'COMPLETED'
   | 'CANCELLED'
-  | 'REJECTED';
+  | 'REJECTED'
+  | 'EXPIRED';
+
+export type OrderConfirmationStatus = 'PENDING' | 'CONFIRMED' | 'REJECTED' | 'EXPIRED';
+
+export type WaiterAvailabilityStatus = 'AVAILABLE' | 'BUSY' | 'OFFLINE';
+
+export type AbuseRiskLevel = 'NORMAL' | 'FLAGGED' | 'TEMPORARILY_RESTRICTED' | 'BLOCKED';
 
 export type KitchenTicketStatus =
   | 'NEW'
@@ -101,12 +109,20 @@ export interface RestaurantSettings {
   loyalty_reward_validity_days: number;
   allow_guest_ordering: boolean;
   auto_accept_orders: boolean;
+  require_waiter_confirmation?: boolean;
+  waiter_confirm_timeout_seconds?: number;
+  pending_order_expire_minutes?: number;
   qr_auto_expire_hours: number;
   waiter_escalation_timeout_seconds?: number;
   backup_waiter_id?: string;
   waiter_voice_enabled?: boolean;
   waiter_voice_language?: 'hi' | 'en';
   waiter_sound_volume?: number;
+  abuse_detection_enabled?: boolean;
+  abuse_flag_threshold?: number;
+  abuse_temp_restrict_threshold?: number;
+  abuse_temp_restrict_minutes?: number;
+  max_orders_per_device_window?: number;
 }
 
 export interface Profile {
@@ -186,7 +202,23 @@ export interface Staff {
   designation?: string;
   shift_preference?: string;
   is_on_duty: boolean;
+  availability_status?: WaiterAvailabilityStatus;
+  last_heartbeat_at?: string;
+  active_pending_count?: number;
+  active_table_count?: number;
   profile?: Profile;
+}
+
+export interface WaiterAvailability {
+  staff_id: string;
+  restaurant_id: string;
+  display_name: string;
+  availability_status: WaiterAvailabilityStatus;
+  is_on_duty: boolean;
+  active_pending_count: number;
+  active_table_count: number;
+  last_heartbeat_at: string;
+  updated_at?: string;
 }
 
 export interface RestaurantTable {
@@ -344,6 +376,16 @@ export interface OrderItem {
   addons?: { addon_name: string; unit_price: number }[];
 }
 
+export interface OrderReassignmentRecord {
+  attempt: number;
+  from_waiter_id?: string | null;
+  from_waiter_name?: string | null;
+  to_waiter_id?: string | null;
+  to_waiter_name?: string | null;
+  reason: string;
+  timestamp: string;
+}
+
 export interface Order {
   id: string;
   restaurant_id: string;
@@ -362,9 +404,32 @@ export interface Order {
   service_charge_amount: number;
   discount_amount: number;
   total_amount: number;
+  paid_amount?: number;
+  balance_due?: number;
   status: OrderStatus;
   payment_status?: PaymentStatus;
+  confirmation_status?: OrderConfirmationStatus;
+  assigned_waiter_id?: string | null;
+  assigned_waiter_name?: string | null;
+  assignment_attempts?: number;
+  assignment_started_at?: string | null;
+  assignment_expires_at?: string | null;
+  reassignment_history?: OrderReassignmentRecord[];
+  escalated_to_owner?: boolean;
+  escalated_at?: string | null;
+  escalation_reason?: string | null;
+  confirmed_by_staff_id?: string | null;
+  confirmed_by_name?: string | null;
+  confirmed_at?: string | null;
+  rejected_by_staff_id?: string | null;
+  rejected_at?: string | null;
   rejection_reason?: string;
+  device_id?: string | null;
+  risk_level?: AbuseRiskLevel;
+  risk_score?: number;
+  risk_flags?: string[];
+  idempotency_key?: string | null;
+  preferred_payment_mode?: 'PAY_AT_COUNTER' | 'CASH' | 'UPI_AT_COUNTER' | 'ONLINE_PREPAID';
   special_notes?: string;
   items: OrderItem[];
   created_at: string;
@@ -425,6 +490,9 @@ export interface Payment {
   table_session_id: string;
   table_id: string;
   order_id?: string;
+  invoice_id?: string;
+  idempotency_key?: string;
+  is_partial?: boolean;
   amount: number;
   payment_method: PaymentMethod;
   payment_status: PaymentStatus;
@@ -458,6 +526,9 @@ export interface Invoice {
   service_charge_amount: number;
   discount_amount: number;
   total_amount: number;
+  paid_amount?: number;
+  balance_due?: number;
+  status?: 'DRAFT' | 'ISSUED' | 'PARTIALLY_PAID' | 'PAID' | 'CANCELLED';
   payment_method: PaymentMethod;
   transaction_ref?: string;
   issued_at: string;
@@ -553,6 +624,11 @@ export type VoiceLanguage = 'hi' | 'en';
 export type VoiceEventType =
   | 'NEW_ORDER'
   | 'NEW_TABLE_ORDER'
+  | 'ORDER_CONFIRMATION_NEEDED'
+  | 'ORDER_CONFIRMED'
+  | 'ORDER_REJECTED'
+  | 'ORDER_EXPIRED'
+  | 'ORDER_ESCALATED'
   | 'CALL_WAITER'
   | 'REQUEST_BILL'
   | 'ORDER_READY'
@@ -619,12 +695,74 @@ export interface PaymentSettings {
   qr_image_url?: string;
   upi_enabled: boolean;
   cash_enabled: boolean;
+  pay_at_counter_enabled: boolean;
+  upi_at_counter_enabled: boolean;
+  online_prepaid_enabled: boolean;
+  require_advance_payment: boolean;
   manual_verification_enabled: boolean;
   require_transaction_ref: boolean;
   payment_instructions: string;
   upi_display_name: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface CustomerAbuseRecord {
+  id: string;
+  restaurant_id: string;
+  device_id: string;
+  masked_device_id: string;
+  last_table_id?: string;
+  last_table_number?: string;
+  last_session_id?: string;
+  risk_level: AbuseRiskLevel;
+  risk_score: number;
+  is_blocked: boolean;
+  restricted_until?: string | null;
+  blocked_by_staff_id?: string | null;
+  blocked_by_staff_name?: string | null;
+  blocked_at?: string | null;
+  block_scope: 'RESTAURANT' | 'GLOBAL';
+  trigger_reason?: string | null;
+  flags: string[];
+  rejected_orders_count: number;
+  cancelled_orders_count: number;
+  abandoned_orders_count: number;
+  rapid_attempts_count: number;
+  cross_table_orders_count: number;
+  recent_tables?: string[];
+  recent_attempt_timestamps?: number[];
+  false_positive_marked?: boolean;
+  false_positive_by_staff_id?: string | null;
+  reviewed_by_staff_id?: string | null;
+  reviewed_at?: string | null;
+  last_event_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AbuseAuditEntry {
+  id: string;
+  restaurant_id: string;
+  record_id: string;
+  device_id: string;
+  masked_device_id: string;
+  action:
+    | 'SIGNAL_RECORDED'
+    | 'FLAGGED'
+    | 'TEMP_RESTRICTED'
+    | 'PERMANENT_BLOCK'
+    | 'UNBLOCKED'
+    | 'FALSE_POSITIVE'
+    | 'REVIEWED';
+  previous_level: AbuseRiskLevel;
+  new_level: AbuseRiskLevel;
+  actor_staff_id?: string | null;
+  actor_name?: string | null;
+  actor_role?: string | null;
+  reason: string;
+  metadata?: Record<string, any>;
+  created_at: string;
 }
 
 export interface PaymentVerificationRequest {

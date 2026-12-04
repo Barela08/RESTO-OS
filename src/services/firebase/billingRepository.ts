@@ -35,11 +35,14 @@ export interface SettlePaymentInput {
   tableSessionId: string;
   tableId: string;
   tableNumber?: string;
+  orderId?: string;
   amount: number;
   paymentMethod: PaymentMethod;
   transactionReference?: string;
   cashTenderedAmount?: number;
   verifiedByUserId: string;
+  idempotencyKey?: string;
+  closeSessionOnFullSettlement?: boolean;
 }
 
 const toMillis = (val: any): number => {
@@ -95,9 +98,15 @@ export class BillingRepository {
     const ordersSnap = await getDocs(ordersQ);
     const orders = ordersSnap.docs
       .map((d) => d.data() as FirestoreOrder)
-      .filter((o) => o.status !== 'CANCELLED' && o.status !== 'REJECTED');
+      .filter(
+        (o) =>
+          o.status !== 'CANCELLED' &&
+          o.status !== 'REJECTED' &&
+          o.status !== 'EXPIRED' &&
+          o.status !== 'PENDING_CONFIRMATION'
+      );
 
-    const orderIds = ordersSnap.docs.map((d) => d.id);
+    const orderIds = orders.map((o) => o.orderId);
     const subtotal = orders.reduce((sum, o) => sum + (o.subtotalAmount || 0), 0);
     const cgstAmount = Math.round(subtotal * cgstDecimal * 100) / 100;
     const sgstAmount = Math.round(subtotal * sgstDecimal * 100) / 100;
@@ -124,6 +133,8 @@ export class BillingRepository {
       sgstAmount,
       discountAmount,
       netAmount,
+      paidAmount: 0,
+      balanceDue: netAmount,
       status: 'ISSUED',
       createdAt: serverTimestamp(),
     };
@@ -140,37 +151,83 @@ export class BillingRepository {
   }
 
   /**
-   * Settle invoice payment atomically, emit persistent PAYMENT_RECEIVED event,
-   * close table session, and update table status to CLEANING while keeping invoices permanently.
+   * Record a full or partial payment atomically with idempotency protection.
+   * Keeps order fulfillment status strictly independent of payment settlement.
    */
   public static async settlePayment(input: SettlePaymentInput): Promise<FirestorePayment> {
     if (!db) {
       throw new Error('Database not initialized');
     }
-
-    const existingPaymentQ = query(
-      collection(db, 'payments'),
-      where('invoiceId', '==', input.invoiceId),
-      where('status', '==', 'PAID')
-    );
-    const existingPaymentSnap = await getDocs(existingPaymentQ);
-    if (!existingPaymentSnap.empty) {
-      const d = existingPaymentSnap.docs[0];
-      return { ...d.data(), paymentId: d.id } as FirestorePayment;
+    if (!Number.isFinite(input.amount) || input.amount <= 0) {
+      throw new Error('Payment amount must be greater than zero.');
     }
+
+    // 1. Idempotency check (prevents double-click or retry duplicate payments)
+    if (input.idempotencyKey) {
+      const idempQ = query(
+        collection(db, 'payments'),
+        where('idempotencyKey', '==', input.idempotencyKey),
+        limit(1)
+      );
+      const idempSnap = await getDocs(idempQ);
+      if (!idempSnap.empty) {
+        const d = idempSnap.docs[0];
+        return { ...d.data(), paymentId: d.id } as FirestorePayment;
+      }
+    }
+
+    const invRef = doc(db, 'invoices', input.invoiceId);
+    const [invSnap, priorPaymentsSnap, ordersSnap, sessionSnap] = await Promise.all([
+      getDoc(invRef).catch(() => null),
+      getDocs(
+        query(
+          collection(db, 'payments'),
+          where('tableSessionId', '==', input.tableSessionId),
+          where('status', '==', 'PAID')
+        )
+      ),
+      getDocs(query(collection(db, 'orders'), where('tableSessionId', '==', input.tableSessionId))),
+      getDoc(doc(db, 'tableSessions', input.tableSessionId)).catch(() => null),
+    ]);
+
+    const invoiceNet = invSnap && invSnap.exists()
+      ? Number(invSnap.data()?.netAmount || 0)
+      : ordersSnap.docs
+          .map((d) => d.data() as FirestoreOrder)
+          .filter((o) => !['CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.status))
+          .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+
+    const alreadyPaid = priorPaymentsSnap.docs.reduce(
+      (sum, d) => sum + Number(d.data()?.amount || 0),
+      0
+    );
+    const remainingDue = Math.max(0, Math.round((invoiceNet - alreadyPaid) * 100) / 100);
+
+    if (invoiceNet > 0 && remainingDue <= 0.01) {
+      throw new Error('This bill has already been paid in full. Duplicate payment blocked.');
+    }
+
+    const appliedAmount =
+      invoiceNet > 0 ? Math.min(Math.round(input.amount * 100) / 100, remainingDue) : input.amount;
+    const newTotalPaid = Math.round((alreadyPaid + appliedAmount) * 100) / 100;
+    const newBalanceDue = Math.max(0, Math.round((invoiceNet - newTotalPaid) * 100) / 100);
+    const isFullyPaid = invoiceNet <= 0 || newBalanceDue <= 0.01;
 
     const paymentId = `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const cashChangeAmount =
       input.paymentMethod === 'CASH' && input.cashTenderedAmount
-        ? Math.max(0, input.cashTenderedAmount - input.amount)
+        ? Math.max(0, input.cashTenderedAmount - appliedAmount)
         : 0;
 
     const paymentPayload: FirestorePayment = {
       paymentId,
       restaurantId: input.restaurantId,
       invoiceId: input.invoiceId,
+      orderId: input.orderId,
+      idempotencyKey: input.idempotencyKey,
+      isPartial: !isFullyPaid,
       tableSessionId: input.tableSessionId,
-      amount: input.amount,
+      amount: appliedAmount,
       paymentMethod: input.paymentMethod,
       status: 'PAID',
       transactionReference: input.transactionReference,
@@ -182,50 +239,48 @@ export class BillingRepository {
     };
 
     const batch = writeBatch(db);
+    batch.set(doc(db, 'payments', paymentId), paymentPayload);
 
-    const payRef = doc(db, 'payments', paymentId);
-    batch.set(payRef, paymentPayload);
-
-    const invRef = doc(db, 'invoices', input.invoiceId);
-    const invSnap = await getDoc(invRef).catch(() => null);
     if (invSnap && invSnap.exists()) {
       batch.update(invRef, {
-        status: 'PAID',
-        paidAt: serverTimestamp(),
+        paidAmount: newTotalPaid,
+        balanceDue: newBalanceDue,
+        status: isFullyPaid ? 'PAID' : 'PARTIALLY_PAID',
+        ...(isFullyPaid ? { paidAt: serverTimestamp() } : {}),
       });
     }
 
-    const sessionRef = doc(db, 'tableSessions', input.tableSessionId);
-    const sesSnap = await getDoc(sessionRef).catch(() => null);
-    if (sesSnap && sesSnap.exists()) {
-      batch.update(sessionRef, {
-        status: 'COMPLETED',
-        closedAt: serverTimestamp(),
+    if (sessionSnap && sessionSnap.exists()) {
+      batch.update(doc(db, 'tableSessions', input.tableSessionId), {
+        status: isFullyPaid && input.closeSessionOnFullSettlement !== false ? 'COMPLETED' : 'PAYMENT_PENDING',
+        ...(isFullyPaid && input.closeSessionOnFullSettlement !== false ? { closedAt: serverTimestamp() } : {}),
         updatedAt: serverTimestamp(),
       });
     }
 
-    const ordersQ = query(
-      collection(db, 'orders'),
-      where('tableSessionId', '==', input.tableSessionId)
-    );
-    const ordersSnap = await getDocs(ordersQ);
     ordersSnap.docs.forEach((oDoc) => {
+      const oData = oDoc.data() as FirestoreOrder;
+      if (['CANCELLED', 'REJECTED', 'EXPIRED'].includes(oData.status)) return;
+      const oTotal = Number(oData.totalAmount || 0);
       batch.update(oDoc.ref, {
-        paymentStatus: 'PAID',
+        paymentStatus: isFullyPaid ? 'PAID' : 'PARTIALLY_PAID',
+        paidAmount: isFullyPaid ? oTotal : Math.min(oTotal, newTotalPaid),
+        balanceDue: isFullyPaid ? 0 : Math.max(0, Math.round((oTotal - newTotalPaid) * 100) / 100),
         updatedAt: serverTimestamp(),
       });
     });
 
     await batch.commit();
 
-    await TableRepository.closeTableSessionAndUpdateTable({
-      restaurantId: input.restaurantId,
-      tableId: input.tableId,
-      tableNumber: input.tableNumber,
-      nextTableStatus: 'CLEANING',
-      tableSessionId: input.tableSessionId,
-    });
+    if (isFullyPaid && input.closeSessionOnFullSettlement !== false) {
+      await TableRepository.closeTableSessionAndUpdateTable({
+        restaurantId: input.restaurantId,
+        tableId: input.tableId,
+        tableNumber: input.tableNumber,
+        nextTableStatus: 'CLEANING',
+        tableSessionId: input.tableSessionId,
+      });
+    }
 
     await notificationEventService.emitPersistentEvent(
       {
@@ -236,8 +291,8 @@ export class BillingRepository {
         tableSessionId: input.tableSessionId,
         tableId: input.tableId,
         tableNumber: input.tableNumber || input.tableId,
-        title: `Payment Received — Table ${input.tableNumber || input.tableId}`,
-        body: `₹${input.amount} paid via ${input.paymentMethod}`,
+        title: `${isFullyPaid ? 'Payment Received' : 'Partial Payment Received'} — Table ${input.tableNumber || input.tableId}`,
+        body: `₹${appliedAmount} paid via ${input.paymentMethod}${isFullyPaid ? '' : ` (Balance ₹${newBalanceDue})`}`,
         spokenText: `Payment received for Table ${input.tableNumber || input.tableId}.`,
         clickAction: '/counter',
       },

@@ -20,6 +20,8 @@ import {
   Building,
   Upload,
   AlertCircle,
+  ShieldAlert,
+  UserCheck,
 } from 'lucide-react';
 import { VoiceLanguage, VoiceEventType } from '../../types';
 
@@ -36,7 +38,7 @@ export const AdminSettings: React.FC = () => {
     });
   }, []);
 
-  const [activeTab, setActiveTab] = useState<'GENERAL' | 'VOICE' | 'PAYMENT'>('GENERAL');
+  const [activeTab, setActiveTab] = useState<'GENERAL' | 'VOICE' | 'PAYMENT' | 'ROUTING_ABUSE'>('GENERAL');
 
   // General Settings State
   const [name, setName] = useState(restaurant.name);
@@ -56,6 +58,32 @@ export const AdminSettings: React.FC = () => {
     settings.waiter_escalation_timeout_seconds || 60
   );
   const [backupWaiterId, setBackupWaiterId] = useState(settings.backup_waiter_id || '');
+
+  // QR Order Confirmation, Smart Routing & Fake-Order Abuse Protection State
+  const [requireWaiterConfirmation, setRequireWaiterConfirmation] = useState(
+    settings.require_waiter_confirmation !== false
+  );
+  const [waiterConfirmTimeoutSeconds, setWaiterConfirmTimeoutSeconds] = useState(
+    settings.waiter_confirm_timeout_seconds || 20
+  );
+  const [pendingOrderExpireMinutes, setPendingOrderExpireMinutes] = useState(
+    settings.pending_order_expire_minutes || 10
+  );
+  const [abuseDetectionEnabled, setAbuseDetectionEnabled] = useState(
+    settings.abuse_detection_enabled !== false
+  );
+  const [abuseFlagThreshold, setAbuseFlagThreshold] = useState(
+    settings.abuse_flag_threshold || 35
+  );
+  const [abuseTempRestrictThreshold, setAbuseTempRestrictThreshold] = useState(
+    settings.abuse_temp_restrict_threshold || 70
+  );
+  const [abuseTempRestrictMinutes, setAbuseTempRestrictMinutes] = useState(
+    settings.abuse_temp_restrict_minutes || 15
+  );
+  const [maxOrdersPerDeviceWindow, setMaxOrdersPerDeviceWindow] = useState(
+    settings.max_orders_per_device_window || 5
+  );
 
   // Voice Settings State
   const [voiceEnabled, setVoiceEnabled] = useState(voice.voice_enabled);
@@ -79,10 +107,22 @@ export const AdminSettings: React.FC = () => {
     }
   );
 
-  // Payment Settings State (Manual UPI QR)
+  // Payment Settings State (Flexible Modes + Manual UPI QR)
   const [upiId, setUpiId] = useState(payment.upi_id);
   const [merchantName, setMerchantName] = useState(payment.merchant_name);
   const [qrImageUrl, setQrImageUrl] = useState(payment.qr_image_url || '');
+  const [payAtCounterEnabled, setPayAtCounterEnabled] = useState(
+    payment.pay_at_counter_enabled !== false
+  );
+  const [upiAtCounterEnabled, setUpiAtCounterEnabled] = useState(
+    payment.upi_at_counter_enabled !== false
+  );
+  const [onlinePrepaidEnabled, setOnlinePrepaidEnabled] = useState(
+    payment.online_prepaid_enabled !== false
+  );
+  const [requireAdvancePayment, setRequireAdvancePayment] = useState(
+    Boolean(payment.require_advance_payment)
+  );
   const [upiEnabled, setUpiEnabled] = useState(payment.upi_enabled);
   const [cashEnabled, setCashEnabled] = useState(payment.cash_enabled);
   const [manualVerificationEnabled, setManualVerificationEnabled] = useState(
@@ -163,22 +203,54 @@ export const AdminSettings: React.FC = () => {
   const handleSavePayment = (e: React.FormEvent) => {
     e.preventDefault();
     setSaveError(null);
-    if (upiEnabled && (!upiId.includes('@') || upiId.trim().length < 5)) {
+    if ((upiEnabled || onlinePrepaidEnabled || upiAtCounterEnabled) && (!upiId.includes('@') || upiId.trim().length < 5)) {
       setSaveError('Please enter a valid Merchant UPI ID / VPA (e.g. restaurant@okaxis).');
+      return;
+    }
+    if (
+      !payAtCounterEnabled &&
+      !cashEnabled &&
+      !upiAtCounterEnabled &&
+      !onlinePrepaidEnabled
+    ) {
+      setSaveError('Enable at least one payment mode so customers can complete their orders.');
       return;
     }
     dbAdapter.updatePaymentSettings({
       upi_id: upiId.trim(),
       merchant_name: merchantName.trim(),
       qr_image_url: qrImageUrl.trim(),
-      upi_enabled: upiEnabled,
+      pay_at_counter_enabled: payAtCounterEnabled,
+      upi_at_counter_enabled: upiAtCounterEnabled,
+      online_prepaid_enabled: onlinePrepaidEnabled,
+      require_advance_payment: requireAdvancePayment,
+      upi_enabled: upiEnabled || onlinePrepaidEnabled || upiAtCounterEnabled,
       cash_enabled: cashEnabled,
       manual_verification_enabled: manualVerificationEnabled,
       require_transaction_ref: requireTransactionRef,
       payment_instructions: paymentInstructions.trim(),
       upi_display_name: upiDisplayName.trim(),
     });
-    triggerSaved('UPI & Payment settings updated.');
+    triggerSaved('Payment modes & UPI settings updated.');
+  };
+
+  const handleSaveRoutingAbuse = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaveError(null);
+    dbAdapter.updateSettings({
+      require_waiter_confirmation: requireWaiterConfirmation,
+      waiter_confirm_timeout_seconds: Math.max(5, Math.min(300, Number(waiterConfirmTimeoutSeconds) || 20)),
+      pending_order_expire_minutes: Math.max(2, Math.min(60, Number(pendingOrderExpireMinutes) || 10)),
+      abuse_detection_enabled: abuseDetectionEnabled,
+      abuse_flag_threshold: Math.max(15, Math.min(90, Number(abuseFlagThreshold) || 35)),
+      abuse_temp_restrict_threshold: Math.max(
+        Math.max(25, Number(abuseFlagThreshold) || 35) + 10,
+        Math.min(100, Number(abuseTempRestrictThreshold) || 70)
+      ),
+      abuse_temp_restrict_minutes: Math.max(1, Math.min(240, Number(abuseTempRestrictMinutes) || 15)),
+      max_orders_per_device_window: Math.max(2, Math.min(30, Number(maxOrdersPerDeviceWindow) || 5)),
+    });
+    triggerSaved('QR confirmation, waiter routing & fake-order protection saved.');
   };
 
   const triggerSaved = (msg: string) => {
@@ -244,10 +316,10 @@ export const AdminSettings: React.FC = () => {
         )}
 
         {/* Tab Selection */}
-        <div className="flex items-center gap-2 border-b border-slate-200 pb-1">
+        <div className="flex items-center gap-2 border-b border-slate-200 pb-1 overflow-x-auto no-scrollbar">
           <button
             onClick={() => setActiveTab('GENERAL')}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all ${
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all whitespace-nowrap ${
               activeTab === 'GENERAL'
                 ? 'bg-slate-900 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -259,7 +331,7 @@ export const AdminSettings: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('VOICE')}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all ${
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all whitespace-nowrap ${
               activeTab === 'VOICE'
                 ? 'bg-brand-purple text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -271,7 +343,7 @@ export const AdminSettings: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('PAYMENT')}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all ${
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all whitespace-nowrap ${
               activeTab === 'PAYMENT'
                 ? 'bg-brand-orange text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -279,6 +351,18 @@ export const AdminSettings: React.FC = () => {
           >
             <CreditCard className="w-4 h-4" />
             <span>Payment & UPI Configuration</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('ROUTING_ABUSE')}
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all whitespace-nowrap ${
+              activeTab === 'ROUTING_ABUSE'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <ShieldAlert className="w-4 h-4" />
+            <span>QR Confirmation & Protection</span>
           </button>
         </div>
 
@@ -687,38 +771,141 @@ export const AdminSettings: React.FC = () => {
                 </p>
               </div>
 
-              {/* UPI & Cash Channel Toggles */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between bg-slate-50/60">
+              {/* Flexible Restaurant Payment Modes */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-xs font-bold text-slate-900">Enable Direct UPI Payment</p>
-                    <p className="text-[11px] text-slate-500">Allow customers to pay via UPI QR & URI</p>
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                      Customer Checkout Payment Policies
+                    </h4>
+                    <p className="text-[11px] text-slate-500">
+                      Default flow lets QR guests place orders without advance payment and settle at counter or after dining.
+                    </p>
                   </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between bg-slate-50/60">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">Pay at Counter</p>
+                      <p className="text-[11px] text-slate-500">Dine first, settle bill later at cashier desk</p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={payAtCounterEnabled}
+                        onChange={(e) => setPayAtCounterEnabled(e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600" />
+                    </label>
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between bg-slate-50/60">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">Cash Payment</p>
+                      <p className="text-[11px] text-slate-500">Accept cash settlement via counter register</p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cashEnabled}
+                        onChange={(e) => setCashEnabled(e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-orange" />
+                    </label>
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between bg-slate-50/60">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">UPI at Counter</p>
+                      <p className="text-[11px] text-slate-500">Customer scans merchant QR at table or counter</p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={upiAtCounterEnabled}
+                        onChange={(e) => setUpiAtCounterEnabled(e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-600" />
+                    </label>
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between bg-slate-50/60">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">Online Prepaid Payment (Optional)</p>
+                      <p className="text-[11px] text-slate-500">Show direct UPI pay-now option during checkout</p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={onlinePrepaidEnabled}
+                        onChange={(e) => setOnlinePrepaidEnabled(e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-purple" />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Strict Prepaid Policy Toggle */}
+                <div
+                  className={`p-4 rounded-xl border flex items-center justify-between transition-colors ${
+                    requireAdvancePayment
+                      ? 'bg-amber-50 border-amber-300'
+                      : 'bg-slate-50/60 border-slate-200'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <p className="text-xs font-bold text-slate-900">Require Advance Online Payment (Prepaid-Only)</p>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          requireAdvancePayment
+                            ? 'bg-amber-200 text-amber-900'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {requireAdvancePayment ? 'Prepaid Enforced' : 'Pay Later Allowed (Default)'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Keep OFF for full-service dine-in. Only enable if your counter requires prepaid UPI UTR before accepting orders.
+                    </p>
+                  </div>
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0 ml-4">
                     <input
                       type="checkbox"
-                      checked={upiEnabled}
-                      onChange={(e) => setUpiEnabled(e.target.checked)}
+                      checked={requireAdvancePayment}
+                      onChange={(e) => setRequireAdvancePayment(e.target.checked)}
                       className="sr-only peer"
                     />
-                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-600" />
+                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-600" />
                   </label>
                 </div>
 
-                <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between bg-slate-50/60">
-                  <div>
-                    <p className="text-xs font-bold text-slate-900">Enable Cash at Register</p>
-                    <p className="text-[11px] text-slate-500">Allow customers to settle cash at counter</p>
+                {requireAdvancePayment && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-[11px] text-amber-900 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Prepaid-Only Mode Active:</strong> Customers browsing via table QR will be required to submit an online prepaid transaction reference before placing an order. Unpaid "Place Order" checkout is blocked while this is enabled.
+                    </span>
                   </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={cashEnabled}
-                      onChange={(e) => setCashEnabled(e.target.checked)}
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-orange" />
-                  </label>
+                )}
+
+                <div className="p-3 rounded-xl border border-slate-200 flex items-center justify-between bg-white text-xs">
+                  <div>
+                    <p className="font-bold text-slate-900">Master Merchant UPI QR Generation</p>
+                    <p className="text-[11px] text-slate-500">Allow generating bill-specific UPI QR links from VPA below</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={upiEnabled}
+                    onChange={(e) => setUpiEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-green-600 rounded"
+                  />
                 </div>
               </div>
 
@@ -830,6 +1017,151 @@ export const AdminSettings: React.FC = () => {
             <div className="flex justify-end">
               <Button type="submit" variant="orange" size="lg" leftIcon={<Save className="w-4 h-4" />}>
                 Save Payment & UPI Configuration
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {/* ============================================================== */}
+        {/* TAB 4: QR CONFIRMATION, SMART ROUTING & FAKE ORDER PROTECTION  */}
+        {/* ============================================================== */}
+        {activeTab === 'ROUTING_ABUSE' && (
+          <form onSubmit={handleSaveRoutingAbuse} className="space-y-6">
+            <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-5">
+              <div className="pb-3 border-b border-slate-100">
+                <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-emerald-600" />
+                  <span>QR Order One-Tap Waiter Approval & Smart Routing</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Keep dine-in friction at zero while preventing unverified QR spam from hitting Kitchen displays.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between bg-slate-50/60">
+                <div>
+                  <p className="text-xs font-bold text-slate-900">Require One-Tap Waiter Confirmation for QR Orders</p>
+                  <p className="text-[11px] text-slate-500">
+                    When ON, customer QR orders enter PENDING_CONFIRMATION and wait for Waiter/Counter approval before creating Kitchen tickets.
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer ml-4">
+                  <input
+                    type="checkbox"
+                    checked={requireWaiterConfirmation}
+                    onChange={(e) => setRequireWaiterConfirmation(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600" />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <Input
+                    label="Waiter Reassignment Timeout (Seconds)"
+                    type="number"
+                    min="5"
+                    max="300"
+                    value={waiterConfirmTimeoutSeconds}
+                    onChange={(e) => setWaiterConfirmTimeoutSeconds(parseInt(e.target.value, 10) || 20)}
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Default 20s. If an assigned waiter is busy or unresponsive, the order reassigns to the next available waiter or escalates to Counter & Owner.
+                  </p>
+                </div>
+
+                <div>
+                  <Input
+                    label="Unconfirmed Order Expiry (Minutes)"
+                    type="number"
+                    min="2"
+                    max="60"
+                    value={pendingOrderExpireMinutes}
+                    onChange={(e) => setPendingOrderExpireMinutes(parseInt(e.target.value, 10) || 10)}
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Orders still unconfirmed after this window expire cleanly without ever dispatching to Kitchen.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-5">
+              <div className="pb-3 border-b border-slate-100">
+                <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-brand-orange" />
+                  <span>Fake Order Detection & Device Abuse Prevention</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Multi-signal risk scoring protects staff from rapid automated spam without punishing normal dine-in guests.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl border border-slate-200 flex items-center justify-between bg-slate-50/60">
+                <div>
+                  <p className="text-xs font-bold text-slate-900">Enable Multi-Signal Abuse Protection</p>
+                  <p className="text-[11px] text-slate-500">
+                    Tracks rapid bursts, cross-table spam, repeated waiter rejections, and abandoned orders using an app-scoped device ID.
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer ml-4">
+                  <input
+                    type="checkbox"
+                    checked={abuseDetectionEnabled}
+                    onChange={(e) => setAbuseDetectionEnabled(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand-orange" />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <Input
+                  label="Flag Risk Score Threshold"
+                  type="number"
+                  min="15"
+                  max="90"
+                  value={abuseFlagThreshold}
+                  onChange={(e) => setAbuseFlagThreshold(parseInt(e.target.value, 10) || 35)}
+                />
+                <Input
+                  label="Temp Restriction Score"
+                  type="number"
+                  min="30"
+                  max="100"
+                  value={abuseTempRestrictThreshold}
+                  onChange={(e) => setAbuseTempRestrictThreshold(parseInt(e.target.value, 10) || 70)}
+                />
+                <Input
+                  label="Cooldown Duration (Min)"
+                  type="number"
+                  min="1"
+                  max="240"
+                  value={abuseTempRestrictMinutes}
+                  onChange={(e) => setAbuseTempRestrictMinutes(parseInt(e.target.value, 10) || 15)}
+                />
+                <Input
+                  label="Max Orders / 5m Window"
+                  type="number"
+                  min="2"
+                  max="30"
+                  value={maxOrdersPerDeviceWindow}
+                  onChange={(e) => setMaxOrdersPerDeviceWindow(parseInt(e.target.value, 10) || 5)}
+                />
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
+                <p className="font-bold text-slate-800">Firebase Spark Architecture Transparency:</p>
+                <p>
+                  Because this app runs on Firebase Spark without Cloud Functions or a dedicated backend server, routing timers tick while active staff dashboards are open and risk tracking relies on an app-scoped browser device token (<span className="font-mono">resto_app_device_id</span>). IP-level rate limiting and hardware attestation require Cloud Functions + Firebase App Check.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <Button type="submit" variant="primary" size="lg" leftIcon={<Save className="w-4 h-4" />}>
+                Save Confirmation & Protection Settings
               </Button>
             </div>
           </form>

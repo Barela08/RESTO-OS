@@ -59,30 +59,35 @@ export const CustomerOrdersPage: React.FC = () => {
   }, [customer, currentSession]);
 
   // Payment status resolver for order
-  const getOrderPaymentStatus = (order: Order) => {
-    const payment = dbAdapter.getPayments().find((p) => p.table_session_id === order.table_session_id);
-    if (!payment) return 'UNPAID';
-    return (payment.payment_status === 'PAID' || (payment.payment_status as string) === 'COMPLETED') ? 'PAID' : 'PENDING';
-  };
-
-  const getOrderPaymentMethod = (order: Order) => {
-    const payment = dbAdapter.getPayments().find((p) => p.table_session_id === order.table_session_id);
-    return payment?.payment_method || 'UPI / Cash';
+  const getOrderPaymentStatus = (order: Order): 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' => {
+    const breakdown = dbAdapter.getOrderPaymentBreakdown(order.table_session_id);
+    if (breakdown.totalBilled > 0) {
+      return breakdown.paymentStatus;
+    }
+    if (order.payment_status === 'PAID') return 'PAID';
+    if (order.payment_status === 'PARTIALLY_PAID') return 'PARTIALLY_PAID';
+    return 'UNPAID';
   };
 
   // Filter orders
   const filteredOrders = orders.filter((order) => {
     const payStatus = getOrderPaymentStatus(order);
     if (filter === 'COMPLETED') return order.status === 'COMPLETED' || order.status === 'SERVED';
-    if (filter === 'PENDING') return ['PLACED', 'ACCEPTED', 'PREPARING', 'READY'].includes(order.status);
-    if (filter === 'CANCELLED') return order.status === 'CANCELLED' || order.status === 'REJECTED';
+    if (filter === 'PENDING') {
+      return ['PENDING_CONFIRMATION', 'PLACED', 'NEW', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER'].includes(
+        order.status
+      );
+    }
+    if (filter === 'CANCELLED') {
+      return order.status === 'CANCELLED' || order.status === 'REJECTED' || order.status === 'EXPIRED';
+    }
     if (filter === 'PAID') return payStatus === 'PAID';
-    if (filter === 'UNPAID') return payStatus === 'UNPAID' || payStatus === 'PENDING';
+    if (filter === 'UNPAID') return payStatus === 'UNPAID' || payStatus === 'PARTIALLY_PAID';
     return true;
   });
 
   const activeOrders = orders.filter((o) =>
-    ['PLACED', 'ACCEPTED', 'PREPARING', 'READY'].includes(o.status)
+    ['PENDING_CONFIRMATION', 'PLACED', 'NEW', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER'].includes(o.status)
   );
 
   const handleOpenReorder = (order: Order) => {
@@ -190,7 +195,11 @@ export const CustomerOrdersPage: React.FC = () => {
                 <div className="flex items-center justify-between pt-3 border-t border-slate-100">
                   <span className="text-[11px] text-amber-800 font-semibold flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5" />
-                    <span>Kitchen preparing food</span>
+                    <span>
+                      {order.status === 'PENDING_CONFIRMATION'
+                        ? 'Waiting for restaurant confirmation'
+                        : 'Kitchen preparing food'}
+                    </span>
                   </span>
                   <Link to={`/order/track/${order.id}`}>
                     <Button variant="orange" size="sm" className="inline-flex items-center gap-1">
@@ -256,7 +265,6 @@ export const CustomerOrdersPage: React.FC = () => {
                 <tbody className="divide-y divide-slate-100">
                   {filteredOrders.map((order) => {
                     const payStatus = getOrderPaymentStatus(order);
-                    const payMethod = getOrderPaymentMethod(order);
 
                     return (
                       <tr key={order.id} className="hover:bg-slate-50/60 transition-colors">
@@ -277,15 +285,7 @@ export const CustomerOrdersPage: React.FC = () => {
                           {formatCurrency(order.total_amount)}
                         </td>
                         <td className="py-4 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
-                              payStatus === 'PAID'
-                                ? 'bg-green-100 text-green-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {payStatus} • {payMethod}
-                          </span>
+                          <PaymentStatusBadge status={payStatus} />
                         </td>
                         <td className="py-4 px-4">
                           <OrderStatusBadge status={order.status} />
@@ -362,15 +362,7 @@ export const CustomerOrdersPage: React.FC = () => {
                     </div>
 
                     <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
-                          payStatus === 'PAID'
-                            ? 'bg-green-100 text-green-800'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        Payment: {payStatus}
-                      </span>
+                      <PaymentStatusBadge status={payStatus} />
 
                       <div className="flex items-center gap-2">
                         <button

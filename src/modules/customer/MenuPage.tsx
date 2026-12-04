@@ -4,6 +4,7 @@ import { useSessionStore } from '../../store/sessionStore';
 import { useCartStore } from '../../store/cartStore';
 import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { dbAdapter } from '../../services/databaseAdapter';
+import { abuseProtectionService } from '../../services/abuseProtectionService';
 import { MenuItem, MenuAddon, MenuVariant, WaiterCall, MenuCategory } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
@@ -18,11 +19,8 @@ import {
   Clock,
   ShoppingBag,
   Trash2,
-  CheckCircle2,
   AlertCircle,
-  X,
   Check,
-  Receipt,
   UtensilsCrossed,
   PhoneCall,
 } from 'lucide-react';
@@ -73,6 +71,18 @@ export const MenuPage: React.FC = () => {
   const [customerPhone, setCustomerPhone] = useState(customer?.phone || currentSession?.customer_phone || '');
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [isCallingWaiter, setIsCallingWaiter] = useState(false);
+  const [paymentMethods, setPaymentMethods] = useState(() =>
+    dbAdapter.getActivePaymentMethodsForCustomer()
+  );
+  const [preferredPaymentMode, setPreferredPaymentMode] = useState<
+    'PAY_AT_COUNTER' | 'CASH' | 'UPI_AT_COUNTER' | 'ONLINE_PREPAID'
+  >('PAY_AT_COUNTER');
+  const [restrictionState, setRestrictionState] = useState(() =>
+    abuseProtectionService.getActiveRestriction(
+      dbAdapter.getRestaurant().id,
+      abuseProtectionService.getOrCreateAppDeviceId()
+    )
+  );
 
   // Active waiter call state for current dining session (fed by session-scoped dbAdapter sync)
   const [activeWaiterCall, setActiveWaiterCall] = useState<WaiterCall | undefined>(() =>
@@ -83,8 +93,20 @@ export const MenuPage: React.FC = () => {
     const update = () => {
       setCategories([...dbAdapter.getCategories()]);
       setAllMenuItems([...dbAdapter.getMenuItems()]);
-      setRestaurant({ ...dbAdapter.getRestaurant() });
+      const rest = dbAdapter.getRestaurant();
+      setRestaurant({ ...rest });
       setSettings({ ...dbAdapter.getSettings() });
+      const activeMethods = dbAdapter.getActivePaymentMethodsForCustomer();
+      setPaymentMethods(activeMethods);
+      if (activeMethods.requireAdvancePayment && activeMethods.onlinePrepaid) {
+        setPreferredPaymentMode('ONLINE_PREPAID');
+      }
+      setRestrictionState(
+        abuseProtectionService.getActiveRestriction(
+          rest.id,
+          abuseProtectionService.getOrCreateAppDeviceId()
+        )
+      );
       if (currentSession) {
         setActiveWaiterCall(dbAdapter.getActiveWaiterCallForSession(currentSession.id));
       } else {
@@ -92,7 +114,12 @@ export const MenuPage: React.FC = () => {
       }
     };
     update();
-    return dbAdapter.subscribe(update);
+    const unsubDb = dbAdapter.subscribe(update);
+    const unsubAbuse = abuseProtectionService.subscribe(update);
+    return () => {
+      unsubDb();
+      unsubAbuse();
+    };
   }, [currentSession]);
 
   const handleCallWaiter = async () => {
@@ -183,6 +210,19 @@ export const MenuPage: React.FC = () => {
     }
     if (cartItems.length === 0) return;
 
+    if (restrictionState.blocked || restrictionState.temporarilyRestricted) {
+      setPageError(
+        restrictionState.message ||
+          'Ordering from this device is temporarily restricted. Please ask a waiter for assistance.'
+      );
+      return;
+    }
+
+    if (paymentMethods.requireAdvancePayment) {
+      navigate('/bag');
+      return;
+    }
+
     setIsSubmittingOrder(true);
     try {
       const idempotencyKey = getOrCreateCheckoutIdempotencyKey(currentSession.id);
@@ -199,6 +239,8 @@ export const MenuPage: React.FC = () => {
         customerPhone: customerPhone.trim() || customer?.phone || undefined,
         specialNotes: specialInstructions.trim() || undefined,
         idempotencyKey,
+        preferredPaymentMode,
+        orderSource: 'CUSTOMER_QR',
       });
 
       clearCart();
@@ -602,14 +644,64 @@ export const MenuPage: React.FC = () => {
                   </div>
                 </div>
 
+                <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-slate-700">Payment Mode</span>
+                    <span className="text-[10px] font-bold text-green-700">
+                      {paymentMethods.requireAdvancePayment ? 'Prepaid Required' : 'Pay Later Supported'}
+                    </span>
+                  </div>
+                  <select
+                    value={preferredPaymentMode}
+                    onChange={(e) =>
+                      setPreferredPaymentMode(
+                        e.target.value as
+                          | 'PAY_AT_COUNTER'
+                          | 'CASH'
+                          | 'UPI_AT_COUNTER'
+                          | 'ONLINE_PREPAID'
+                      )
+                    }
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:border-brand-orange"
+                  >
+                    {!paymentMethods.requireAdvancePayment && paymentMethods.payAtCounter && (
+                      <option value="PAY_AT_COUNTER">Pay at Counter (After Dining)</option>
+                    )}
+                    {!paymentMethods.requireAdvancePayment && paymentMethods.cash && (
+                      <option value="CASH">Cash Payment</option>
+                    )}
+                    {!paymentMethods.requireAdvancePayment && paymentMethods.upiAtCounter && (
+                      <option value="UPI_AT_COUNTER">UPI at Counter / Later</option>
+                    )}
+                    {paymentMethods.onlinePrepaid && (
+                      <option value="ONLINE_PREPAID">Online Prepaid</option>
+                    )}
+                  </select>
+                </div>
+
+                {(restrictionState.blocked || restrictionState.temporarilyRestricted) && (
+                  <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-[11px] font-semibold text-red-700">
+                    {restrictionState.message}
+                  </div>
+                )}
+
                 {/* Place Order Button */}
                 <Button
                   variant="orange"
                   className="w-full mt-2 py-3 font-extrabold text-sm shadow-md"
                   onClick={handlePlaceOrder}
-                  disabled={isSubmittingOrder || cartItems.length === 0}
+                  disabled={
+                    isSubmittingOrder ||
+                    cartItems.length === 0 ||
+                    restrictionState.blocked ||
+                    restrictionState.temporarilyRestricted
+                  }
                 >
-                  {isSubmittingOrder ? 'Placing Order...' : `Confirm & Place Order • ${formatCurrency(total)}`}
+                  {isSubmittingOrder
+                    ? 'Sending Order...'
+                    : paymentMethods.requireAdvancePayment
+                    ? `Proceed to Prepaid Checkout • ${formatCurrency(total)}`
+                    : `Place Order (Pay Later) • ${formatCurrency(total)}`}
                 </Button>
               </div>
             )}
@@ -700,9 +792,17 @@ export const MenuPage: React.FC = () => {
               variant="orange"
               className="w-full py-3 font-extrabold text-sm"
               onClick={handlePlaceOrder}
-              disabled={isSubmittingOrder}
+              disabled={
+                isSubmittingOrder ||
+                restrictionState.blocked ||
+                restrictionState.temporarilyRestricted
+              }
             >
-              {isSubmittingOrder ? 'Placing Order...' : `Place Order • ${formatCurrency(total)}`}
+              {isSubmittingOrder
+                ? 'Sending Order...'
+                : paymentMethods.requireAdvancePayment
+                ? `Continue to Checkout • ${formatCurrency(total)}`
+                : `Place Order (Pay Later) • ${formatCurrency(total)}`}
             </Button>
           </div>
         )}

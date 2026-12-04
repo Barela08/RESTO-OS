@@ -56,11 +56,29 @@
           "name": { "type": "string" },
           "role": { "type": "string" },
           "employeeCode": { "type": "string" },
-          "isOnDuty": { "type": "boolean" }
+          "isOnDuty": { "type": "boolean" },
+          "availabilityStatus": { "type": "string", "enum": ["AVAILABLE", "BUSY", "OFFLINE"] },
+          "lastHeartbeatAt": { "type": "string" }
         },
         "required": ["staffId", "restaurantId", "userId", "name", "role", "employeeCode", "isOnDuty"]
       },
       "description": "Staff roster documents linked by userId and restaurantId"
+    },
+    "waiterAvailability": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "staffId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "displayName": { "type": "string" },
+          "availabilityStatus": { "type": "string", "enum": ["AVAILABLE", "BUSY", "OFFLINE"] },
+          "isOnDuty": { "type": "boolean" },
+          "activePendingCount": { "type": "number" },
+          "activeTableCount": { "type": "number" }
+        },
+        "required": ["staffId", "restaurantId", "displayName", "availabilityStatus", "isOnDuty"]
+      },
+      "description": "Non-PII real-time waiter availability and active workload routing telemetry"
     },
     "restaurantTables": {
       "schema": {
@@ -166,8 +184,14 @@
           "tableId": { "type": "string" },
           "tableNumber": { "type": "string" },
           "status": { "type": "string" },
-          "paymentStatus": { "type": "string" },
+          "paymentStatus": { "type": "string", "enum": ["UNPAID", "PARTIALLY_PAID", "PAID", "REFUNDED", "FAILED"] },
+          "confirmationStatus": { "type": "string", "enum": ["PENDING", "CONFIRMED", "REJECTED", "EXPIRED"] },
+          "assignedWaiterId": { "type": "string" },
           "totalAmount": { "type": "number" },
+          "paidAmount": { "type": "number" },
+          "balanceDue": { "type": "number" },
+          "deviceId": { "type": "string" },
+          "riskLevel": { "type": "string", "enum": ["NORMAL", "FLAGGED", "TEMPORARILY_RESTRICTED", "BLOCKED"] },
           "idempotencyKey": { "type": "string" }
         },
         "required": ["orderId", "restaurantId", "tableSessionId", "tableId", "tableNumber", "status", "paymentStatus", "totalAmount"]
@@ -332,12 +356,44 @@
         "required": ["logId", "restaurantId", "eventType"]
       },
       "description": "Immutable administrative and authentication audit trail"
+    },
+    "customerAbuseRecords": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "recordId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "deviceId": { "type": "string" },
+          "maskedDeviceId": { "type": "string" },
+          "riskLevel": { "type": "string", "enum": ["NORMAL", "FLAGGED", "TEMPORARILY_RESTRICTED", "BLOCKED"] },
+          "riskScore": { "type": "number" },
+          "isBlocked": { "type": "boolean" }
+        },
+        "required": ["recordId", "restaurantId", "deviceId", "riskLevel", "riskScore", "isBlocked"]
+      },
+      "description": "Restaurant-scoped fake order abuse risk & device restriction records"
+    },
+    "abuseAuditLogs": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "logId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "recordId": { "type": "string" },
+          "deviceId": { "type": "string" },
+          "action": { "type": "string" },
+          "reason": { "type": "string" }
+        },
+        "required": ["logId", "restaurantId", "recordId", "deviceId", "action", "reason"]
+      },
+      "description": "Immutable abuse protection review, restriction, block, and unblock audit history"
     }
   },
   "firestore": {
     "/restaurants/{restaurantId}": { "schema": "restaurants", "description": "Restaurant profile and settings" },
     "/users/{userId}": { "schema": "users", "description": "Authenticated user role, status, and restaurant binding" },
     "/staff/{staffId}": { "schema": "staff", "description": "Staff roster profiles scoped by restaurantId" },
+    "/waiterAvailability/{staffId}": { "schema": "waiterAvailability", "description": "Non-PII live waiter availability and workload routing docs" },
     "/restaurantTables/{tableId}": { "schema": "restaurantTables", "description": "Physical dining tables" },
     "/qrTokens/{tokenId}": { "schema": "qrTokens", "description": "Table QR tokens" },
     "/tableSessions/{sessionId}": { "schema": "tableSessions", "description": "Active and historical dining sessions" },
@@ -354,6 +410,8 @@
     "/invoices/{invoiceId}": { "schema": "invoices", "description": "GST invoices" },
     "/notificationEvents/{eventId}": { "schema": "notificationEvents", "description": "Cross-device notification & voice events" },
     "/orderStatusHistory/{historyId}": { "schema": "orderStatusHistory", "description": "Order status audit history" },
-    "/auditLogs/{logId}": { "schema": "auditLogs", "description": "Immutable security and admin audit trail" }
+    "/auditLogs/{logId}": { "schema": "auditLogs", "description": "Immutable security and admin audit trail" },
+    "/customerAbuseRecords/{recordId}": { "schema": "customerAbuseRecords", "description": "Fake order risk tracking and device restriction state" },
+    "/abuseAuditLogs/{logId}": { "schema": "abuseAuditLogs", "description": "Immutable fake order abuse enforcement audit trail" }
   }
 }

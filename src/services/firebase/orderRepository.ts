@@ -11,11 +11,11 @@ import {
   getDocs,
   query,
   where,
-  orderBy,
   limit,
   onSnapshot,
   updateDoc,
   writeBatch,
+  runTransaction,
   serverTimestamp,
   Unsubscribe,
 } from 'firebase/firestore';
@@ -25,10 +25,23 @@ import {
   FirestoreKitchenTicket,
   FirestoreOrderStatusHistory,
 } from '../../types/firestore';
-import { OrderStatus, KitchenTicketStatus, KitchenTicket } from '../../types';
+import {
+  AbuseRiskLevel,
+  Order,
+  OrderReassignmentRecord,
+  OrderStatus,
+  KitchenTicketStatus,
+  KitchenTicket,
+  StaffRoleType,
+} from '../../types';
 import { rtdbPresenceService } from './rtdbPresenceService';
 import { notificationEventService } from './notificationEventService';
 import { deviceRegistrationService } from './deviceRegistrationService';
+import { abuseProtectionService } from '../abuseProtectionService';
+import {
+  waiterRoutingService,
+  DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS,
+} from '../waiterRoutingService';
 
 export interface CreateOrderItemInput {
   menuItemId: string;
@@ -55,6 +68,19 @@ export interface CreateOrderInput {
   specialNotes?: string;
   discountAmount?: number;
   idempotencyKey?: string;
+  preferredPaymentMode?: 'PAY_AT_COUNTER' | 'CASH' | 'UPI_AT_COUNTER' | 'ONLINE_PREPAID';
+  deviceId?: string;
+  riskLevel?: AbuseRiskLevel;
+  riskScore?: number;
+  riskFlags?: string[];
+  assignedWaiterId?: string | null;
+  assignedWaiterName?: string | null;
+  escalatedToOwner?: boolean;
+  escalationReason?: string | null;
+  requireWaiterConfirmation?: boolean;
+  waiterConfirmTimeoutSeconds?: number;
+  preAuthorizedStaff?: boolean;
+  actorRole?: StaffRoleType | 'customer';
 }
 
 const toMillis = (val: any): number => {
@@ -69,8 +95,9 @@ const toMillis = (val: any): number => {
 
 export class OrderRepository {
   /**
-   * Place an order atomically with trusted server-style price calculation
-   * Never relies on client-supplied unitPrice or totals
+   * Place an order atomically with trusted server-style price calculation.
+   * By default for QR customer orders, enters PENDING_CONFIRMATION without creating
+   * KitchenTickets until an authorized waiter/counter/owner confirms it.
    */
   public static async createOrder(input: CreateOrderInput): Promise<FirestoreOrder> {
     if (!input.items || input.items.length === 0) {
@@ -95,7 +122,25 @@ export class OrderRepository {
       }
     }
 
-    // 2. Fetch referenced menu items, addons, restaurant settings, table & session from Firestore
+    // 2. Remote device block check (prevents simple localStorage reload bypass if already flagged/blocked remotely)
+    const appDeviceId = input.deviceId || abuseProtectionService.getOrCreateAppDeviceId();
+    if (!input.preAuthorizedStaff && appDeviceId) {
+      await abuseProtectionService
+        .fetchRemoteRestrictionForCustomer(input.restaurantId, appDeviceId)
+        .catch(() => null);
+      const activeRestriction = abuseProtectionService.getActiveRestriction(
+        input.restaurantId,
+        appDeviceId
+      );
+      if (activeRestriction.blocked || activeRestriction.temporarilyRestricted) {
+        throw new Error(
+          activeRestriction.message ||
+            'Ordering from this device is temporarily unavailable. Please speak with restaurant staff.'
+        );
+      }
+    }
+
+    // 3. Fetch referenced menu items, addons, restaurant settings, table & session from Firestore
     const itemIds = [...new Set(input.items.map((i) => i.menuItemId))];
     const allAddonIds = [...new Set(input.items.flatMap((i) => i.addonIds || []))];
 
@@ -139,7 +184,7 @@ export class OrderRepository {
       }
     });
 
-    // 3. Compute trusted prices and prepare order items
+    // 4. Compute trusted prices and prepare order items
     let subtotal = 0;
     const orderId =
       input.orderId || `ord-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
@@ -168,7 +213,6 @@ export class OrderRepository {
         throw new Error(`Item "${menuItem.name}" is currently sold out.`);
       }
 
-      // Compute variant delta
       let variantDelta = 0;
       let variantName: string | undefined;
       if (entry.variantId && menuItem.variants) {
@@ -216,7 +260,7 @@ export class OrderRepository {
       stationItemsMap[stationId].push(orderItem);
     }
 
-    // 4. Calculate Taxes from restaurant settings (fallback 2.5% CGST + 2.5% SGST)
+    // 5. Calculate Taxes & Confirmation Policy from restaurant settings
     const rawSettings = restaurantSnap?.exists() ? restaurantSnap.data()?.settings : undefined;
     const rawCgst = Number(rawSettings?.cgstRate ?? 0.025);
     const rawSgst = Number(rawSettings?.sgstRate ?? 0.025);
@@ -226,6 +270,96 @@ export class OrderRepository {
     const sgstAmount = Math.round(subtotal * sgstDecimal * 100) / 100;
     const discountAmount = Math.max(0, Number(input.discountAmount || 0));
     const totalAmount = Math.max(0, Math.round((subtotal + cgstAmount + sgstAmount - discountAmount) * 100) / 100);
+
+    const requiresWaiterConfirm =
+      input.preAuthorizedStaff === true
+        ? false
+        : input.requireWaiterConfirmation !== undefined
+        ? input.requireWaiterConfirmation
+        : rawSettings?.requireWaiterConfirmation !== undefined
+        ? Boolean(rawSettings.requireWaiterConfirmation)
+        : rawSettings?.autoAcceptOrders === true
+        ? false
+        : true;
+
+    const timeoutSeconds = Math.max(
+      5,
+      Number(
+        input.waiterConfirmTimeoutSeconds ??
+          rawSettings?.waiterConfirmTimeoutSeconds ??
+          DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS
+      )
+    );
+
+    // 6. Smart Waiter Auto-Assignment for Pending Confirmation orders
+    let assignedWaiterId = input.assignedWaiterId ?? null;
+    let assignedWaiterName = input.assignedWaiterName ?? null;
+    let escalatedToOwner = Boolean(input.escalatedToOwner);
+    let escalationReason = input.escalationReason ?? null;
+
+    if (requiresWaiterConfirm && assignedWaiterId === null && !escalatedToOwner) {
+      try {
+        const [presenceList, pendingSnap, tablesSnap] = await Promise.all([
+          waiterRoutingService.fetchWaiterAvailability(input.restaurantId),
+          getDocs(
+            query(
+              collection(firestore, 'orders'),
+              where('restaurantId', '==', input.restaurantId),
+              where('status', '==', 'PENDING_CONFIRMATION'),
+              limit(50)
+            )
+          ).catch(() => null),
+          getDocs(
+            query(
+              collection(firestore, 'restaurantTables'),
+              where('restaurantId', '==', input.restaurantId),
+              limit(100)
+            )
+          ).catch(() => null),
+        ]);
+
+        const liveOrders: Order[] = (pendingSnap?.docs || []).map((d) => {
+          const od = d.data();
+          return {
+            id: d.id,
+            restaurant_id: od.restaurantId,
+            table_id: od.tableId,
+            status: od.status,
+            assigned_waiter_id: od.assignedWaiterId || null,
+          } as Order;
+        });
+
+        const liveTables = (tablesSnap?.docs || []).map((d) => {
+          const td = d.data();
+          return {
+            id: d.id,
+            restaurant_id: td.restaurantId,
+            status: td.status,
+            current_waiter_id: td.currentWaiterId,
+          } as any;
+        });
+
+        const selection = waiterRoutingService.selectWaiterForOrder({
+          restaurantId: input.restaurantId,
+          staffList: [],
+          waiterPresenceList: presenceList,
+          orders: liveOrders,
+          tables: liveTables,
+        });
+
+        assignedWaiterId = selection.assignedWaiterId;
+        assignedWaiterName = selection.assignedWaiterName;
+        escalatedToOwner = selection.escalatedToOwner;
+        escalationReason = selection.escalationReason || null;
+      } catch {
+        // Fallback safely to escalated queue so Owner/Counter can accept if presence lookup fails
+        escalatedToOwner = true;
+        escalationReason = 'Waiter availability lookup unavailable; escalated to Owner & Counter.';
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const expiresIso = new Date(Date.now() + timeoutSeconds * 1000).toISOString();
 
     const embeddedItems = orderItems.map((oi) => ({
       orderItemId: oi.orderItemId,
@@ -241,6 +375,8 @@ export class OrderRepository {
       kitchenStationId: oi.kitchenStationId,
     }));
 
+    const initialStatus: OrderStatus = requiresWaiterConfirm ? 'PENDING_CONFIRMATION' : 'PLACED';
+
     const orderPayload: FirestoreOrder = {
       orderId,
       orderNumber,
@@ -250,8 +386,25 @@ export class OrderRepository {
       tableNumber: input.tableNumber,
       customerPhone: input.customerPhone || null,
       customerName: input.customerName || null,
-      status: 'PLACED',
+      status: initialStatus,
       paymentStatus: 'UNPAID',
+      paidAmount: 0,
+      balanceDue: totalAmount,
+      confirmationStatus: requiresWaiterConfirm ? 'PENDING' : 'CONFIRMED',
+      assignedWaiterId: requiresWaiterConfirm ? assignedWaiterId : null,
+      assignedWaiterName: requiresWaiterConfirm ? assignedWaiterName : null,
+      assignmentAttempts: requiresWaiterConfirm && assignedWaiterId ? 1 : 0,
+      assignmentStartedAt: requiresWaiterConfirm && assignedWaiterId ? nowIso : null,
+      assignmentExpiresAt: requiresWaiterConfirm && assignedWaiterId ? expiresIso : null,
+      reassignmentHistory: [],
+      escalatedToOwner: requiresWaiterConfirm ? escalatedToOwner : false,
+      escalatedAt: requiresWaiterConfirm && escalatedToOwner ? nowIso : null,
+      escalationReason: requiresWaiterConfirm ? escalationReason : null,
+      deviceId: appDeviceId || null,
+      riskLevel: input.riskLevel || 'NORMAL',
+      riskScore: input.riskScore || 0,
+      riskFlags: input.riskFlags || [],
+      preferredPaymentMode: input.preferredPaymentMode || 'PAY_AT_COUNTER',
       itemCount: input.items.reduce((sum, i) => sum + i.quantity, 0),
       subtotalAmount: subtotal,
       cgstAmount,
@@ -265,7 +418,7 @@ export class OrderRepository {
       updatedAt: serverTimestamp(),
     };
 
-    // 5. Execute atomic write batch
+    // 7. Execute atomic write batch
     const batch = writeBatch(firestore);
 
     const orderDocRef = doc(firestore, 'orders', orderId);
@@ -276,84 +429,110 @@ export class OrderRepository {
       batch.set(oiDocRef, oi);
     });
 
-    Object.keys(stationItemsMap).forEach((stId) => {
-      const ticketId = `tkt-${orderId}-${stId}`;
-      const ticketPayload: FirestoreKitchenTicket = {
-        ticketId,
-        ticketNumber: `KOT-${Math.floor(100 + Math.random() * 900)}`,
-        restaurantId: input.restaurantId,
-        orderId,
-        stationId: stId,
-        stationName: stId.toUpperCase(),
-        tableNumber: input.tableNumber,
-        status: 'NEW',
-        items: stationItemsMap[stId].map((item) => ({
-          orderItemId: item.orderItemId,
-          itemName: item.itemName,
-          quantity: item.quantity,
-          specialInstructions: item.specialInstructions,
-        })),
-        createdAt: serverTimestamp(),
-      };
-      const tktDocRef = doc(firestore, 'kitchenTickets', ticketId);
-      batch.set(tktDocRef, ticketPayload);
-    });
+    if (!requiresWaiterConfirm) {
+      // Direct staff/auto-accept path: dispatch KitchenTickets & occupy table immediately
+      Object.keys(stationItemsMap).forEach((stId) => {
+        const ticketId = `tkt-${orderId}-${stId}`;
+        const ticketPayload: FirestoreKitchenTicket = {
+          ticketId,
+          ticketNumber: `KOT-${Math.floor(100 + Math.random() * 900)}`,
+          restaurantId: input.restaurantId,
+          orderId,
+          stationId: stId,
+          stationName: stId.toUpperCase(),
+          tableNumber: input.tableNumber,
+          status: 'NEW',
+          items: stationItemsMap[stId].map((item) => ({
+            orderItemId: item.orderItemId,
+            itemName: item.itemName,
+            quantity: item.quantity,
+            specialInstructions: item.specialInstructions,
+          })),
+          createdAt: serverTimestamp(),
+        };
+        batch.set(doc(firestore, 'kitchenTickets', ticketId), ticketPayload);
+      });
+
+      if (tableSnap && tableSnap.exists()) {
+        batch.update(doc(firestore, 'restaurantTables', input.tableId), {
+          status: 'OCCUPIED',
+          currentSessionId: input.tableSessionId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (sessionSnap && sessionSnap.exists()) {
+        const currentTotal = Number(sessionSnap.data()?.totalAmount || 0);
+        batch.update(doc(firestore, 'tableSessions', input.tableSessionId), {
+          totalAmount: Math.round((currentTotal + totalAmount) * 100) / 100,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
 
     const historyId = `osh-${orderId}-new`;
     const historyPayload: FirestoreOrderStatusHistory = {
       historyId,
       orderId,
       restaurantId: input.restaurantId,
-      previousStatus: 'PLACED',
-      newStatus: 'PLACED',
-      changedByRole: 'customer',
-      reason: 'Customer placed order from table QR',
+      previousStatus: initialStatus,
+      newStatus: initialStatus,
+      changedByRole: input.preAuthorizedStaff ? input.actorRole || 'staff' : 'customer',
+      reason: requiresWaiterConfirm
+        ? escalatedToOwner
+          ? 'Customer submitted QR order; escalated to Owner & Counter (no waiter available)'
+          : `Customer submitted QR order; assigned to waiter ${assignedWaiterName || assignedWaiterId}`
+        : 'Order placed directly for kitchen preparation',
       timestamp: serverTimestamp(),
     };
     batch.set(doc(firestore, 'orderStatusHistory', historyId), historyPayload);
 
-    if (tableSnap && tableSnap.exists()) {
-      batch.update(doc(firestore, 'restaurantTables', input.tableId), {
-        status: 'OCCUPIED',
-        currentSessionId: input.tableSessionId,
-        updatedAt: serverTimestamp(),
-      });
-    }
+    // Emit appropriate notification event (Waiter confirmation vs Kitchen NEW_ORDER)
+    const eventType = !requiresWaiterConfirm
+      ? 'NEW_ORDER'
+      : escalatedToOwner
+      ? 'ORDER_ESCALATED'
+      : 'ORDER_CONFIRMATION_NEEDED';
 
-    if (sessionSnap && sessionSnap.exists()) {
-      const currentTotal = Number(sessionSnap.data()?.totalAmount || 0);
-      batch.update(doc(firestore, 'tableSessions', input.tableSessionId), {
-        totalAmount: Math.round((currentTotal + totalAmount) * 100) / 100,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    // Write durable NEW_ORDER persistent notification event atomically in the same batch
-    const newOrderEventId = `evt_NEW_ORDER_${orderId}`;
-    batch.set(doc(firestore, 'notificationEvents', newOrderEventId), {
-      eventId: newOrderEventId,
+    const eventId = `evt_${eventType}_${orderId}`;
+    batch.set(doc(firestore, 'notificationEvents', eventId), {
+      eventId,
       restaurantId: input.restaurantId,
-      recipientRole: 'all',
-      recipientRoles: ['kitchen', 'waiter', 'counter', 'admin', 'owner', 'customer'],
-      recipientUserId: null,
+      recipientRole: !requiresWaiterConfirm ? 'all' : escalatedToOwner ? 'counter' : 'waiter',
+      recipientRoles: !requiresWaiterConfirm
+        ? ['kitchen', 'waiter', 'counter', 'admin', 'owner', 'customer']
+        : escalatedToOwner
+        ? ['counter', 'admin', 'owner', 'customer']
+        : ['waiter', 'counter', 'admin', 'owner', 'customer'],
+      recipientUserId: assignedWaiterId || null,
       deviceId: deviceRegistrationService.getOrCreateDeviceId(),
       tableSessionId: input.tableSessionId,
-      eventType: 'NEW_ORDER',
+      eventType,
       orderId,
       callId: null,
       tableId: input.tableId,
       tableNumber: input.tableNumber,
-      title: `New Order ${orderNumber} — Table ${input.tableNumber}`,
+      title: !requiresWaiterConfirm
+        ? `New Order ${orderNumber} — Table ${input.tableNumber}`
+        : escalatedToOwner
+        ? `Escalated QR Order ${orderNumber} — Table ${input.tableNumber}`
+        : `Confirm QR Order ${orderNumber} — Table ${input.tableNumber}`,
       body: `${orderPayload.itemCount} item(s) • ₹${totalAmount}`,
-      clickAction: '/kitchen',
+      clickAction: !requiresWaiterConfirm ? '/kitchen' : escalatedToOwner ? '/counter' : '/waiter',
       eventPayload: {
         order_id: orderId,
         order_number: orderNumber,
         table_id: input.tableId,
         table_number: input.tableNumber,
         total_amount: totalAmount,
+        assigned_waiter_id: assignedWaiterId,
+        assigned_waiter_name: assignedWaiterName,
       },
-      spokenText: `New order received from Table ${input.tableNumber}.`,
+      spokenText: !requiresWaiterConfirm
+        ? `New order received from Table ${input.tableNumber}.`
+        : escalatedToOwner
+        ? `Order from Table ${input.tableNumber} requires manual confirmation.`
+        : `New QR order confirmation needed for Table ${input.tableNumber}.`,
       language: 'en',
       deliveryStatus: 'PENDING',
       deliveredToDevices: [],
@@ -367,19 +546,20 @@ export class OrderRepository {
 
     await batch.commit();
 
-    // 6. Dispatch optional background Web Push for Kitchen/Waiter/Counter (non-blocking, honest telemetry)
+    // 8. Dispatch optional Web Push to assigned role (never Kitchen while unconfirmed!)
+    const targetPushRole = !requiresWaiterConfirm ? 'kitchen' : escalatedToOwner ? 'counter' : 'waiter';
     notificationEventService
-      .dispatchServerPush(input.restaurantId, 'kitchen', {
-        eventId: newOrderEventId,
+      .dispatchServerPush(input.restaurantId, targetPushRole, {
+        eventId,
         restaurantId: input.restaurantId,
-        recipientRole: 'kitchen',
-        eventType: 'NEW_ORDER',
+        recipientRole: targetPushRole,
+        eventType,
         orderId,
         tableId: input.tableId,
         tableNumber: input.tableNumber,
-        title: `New Order ${orderNumber} — Table ${input.tableNumber}`,
+        title: `Order ${orderNumber} — Table ${input.tableNumber}`,
         body: `${orderPayload.itemCount} item(s) • ₹${totalAmount}`,
-        clickAction: '/kitchen',
+        clickAction: targetPushRole === 'kitchen' ? '/kitchen' : '/waiter',
         eventPayload: { order_id: orderId, table_number: input.tableNumber },
         deliveryStatus: 'PENDING',
         retryCount: 0,
@@ -387,18 +567,396 @@ export class OrderRepository {
       })
       .catch(() => {});
 
-    // Non-authoritative RTDB presence pulse
     rtdbPresenceService.emitLiveSignal(input.restaurantId, {
-      eventType: 'NEW_ORDER',
+      eventType,
       tableNumber: input.tableNumber,
       payload: {
         orderId,
         orderNumber,
         totalAmount,
+        assignedWaiterId,
       },
     });
 
     return orderPayload;
+  }
+
+  /**
+   * One-Tap Atomic Waiter / Counter / Owner Approval for PENDING_CONFIRMATION orders.
+   * Prevents duplicate acceptance or duplicate KitchenTicket dispatch via Firestore transaction.
+   */
+  public static async confirmPendingOrder(params: {
+    restaurantId: string;
+    orderId: string;
+    staffId: string;
+    staffName: string;
+    staffRole: StaffRoleType | string;
+  }): Promise<void> {
+    if (!['waiter', 'counter', 'owner', 'admin', 'master_admin'].includes(params.staffRole)) {
+      throw new Error('Unauthorized: only floor waiters, cashiers, or owners can confirm orders.');
+    }
+    const firestore = db;
+    if (!firestore) return;
+
+    const orderRef = doc(firestore, 'orders', params.orderId);
+    const txResult = await runTransaction(firestore, async (tx) => {
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) {
+        throw new Error('Order not found.');
+      }
+      const orderData = orderSnap.data() as FirestoreOrder;
+      if (orderData.restaurantId !== params.restaurantId) {
+        throw new Error('Restaurant mismatch.');
+      }
+      if (orderData.status !== 'PENDING_CONFIRMATION') {
+        throw new Error(`Order is already ${orderData.status} and cannot be confirmed again.`);
+      }
+
+      const sessionRef = doc(firestore, 'tableSessions', orderData.tableSessionId);
+      const sessionSnap = await tx.get(sessionRef);
+      if (sessionSnap.exists()) {
+        const sesStatus = sessionSnap.data()?.status;
+        if (sesStatus && !['ACTIVE', 'PAYMENT_PENDING'].includes(sesStatus)) {
+          throw new Error('Table session has closed. Order cannot be confirmed.');
+        }
+      }
+
+      const tableRef = doc(firestore, 'restaurantTables', orderData.tableId);
+      const tableSnap = await tx.get(tableRef);
+
+      tx.update(orderRef, {
+        status: 'ACCEPTED',
+        confirmationStatus: 'CONFIRMED',
+        confirmedByStaffId: params.staffId,
+        confirmedByName: params.staffName,
+        confirmedAt: serverTimestamp(),
+        assignedWaiterId: orderData.assignedWaiterId || params.staffId,
+        assignedWaiterName: orderData.assignedWaiterName || params.staffName,
+        escalatedToOwner: false,
+        updatedAt: serverTimestamp(),
+      });
+
+      const items = orderData.items || [];
+      const stationMap: Record<string, typeof items> = {};
+      items.forEach((it) => {
+        const stId = it.kitchenStationId || 'stn-1';
+        if (!stationMap[stId]) stationMap[stId] = [];
+        stationMap[stId].push(it);
+      });
+      if (Object.keys(stationMap).length === 0) {
+        stationMap['stn-1'] = [];
+      }
+
+      Object.keys(stationMap).forEach((stId) => {
+        const ticketId = `tkt-${params.orderId}-${stId}`;
+        const ticketPayload: FirestoreKitchenTicket = {
+          ticketId,
+          ticketNumber: `KOT-${Math.floor(100 + Math.random() * 900)}`,
+          restaurantId: params.restaurantId,
+          orderId: params.orderId,
+          stationId: stId,
+          stationName: stId.toUpperCase(),
+          tableNumber: orderData.tableNumber,
+          status: 'NEW',
+          items: stationMap[stId].map((item) => ({
+            orderItemId: item.orderItemId,
+            itemName: item.itemName,
+            quantity: item.quantity,
+            specialInstructions: item.specialInstructions || '',
+          })),
+          createdAt: serverTimestamp(),
+        };
+        tx.set(doc(firestore, 'kitchenTickets', ticketId), ticketPayload);
+      });
+
+      const historyId = `osh-${params.orderId}-confirm-${Date.now()}`;
+      tx.set(doc(firestore, 'orderStatusHistory', historyId), {
+        historyId,
+        orderId: params.orderId,
+        restaurantId: params.restaurantId,
+        previousStatus: 'PENDING_CONFIRMATION',
+        newStatus: 'ACCEPTED',
+        changedByUserId: params.staffId,
+        changedByRole: params.staffRole,
+        reason: `Confirmed by ${params.staffName} (${params.staffRole})`,
+        timestamp: serverTimestamp(),
+      });
+
+      if (tableSnap.exists()) {
+        const td = tableSnap.data();
+        tx.update(tableRef, {
+          status: 'OCCUPIED',
+          currentSessionId: orderData.tableSessionId,
+          currentWaiterId: td?.currentWaiterId || params.staffId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (sessionSnap.exists()) {
+        const curTotal = Number(sessionSnap.data()?.totalAmount || 0);
+        tx.update(sessionRef, {
+          totalAmount: Math.round((curTotal + Number(orderData.totalAmount || 0)) * 100) / 100,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      return orderData;
+    });
+
+    await notificationEventService.emitPersistentEvent(
+      {
+        eventId: `evt_NEW_ORDER_${params.orderId}`,
+        restaurantId: params.restaurantId,
+        eventType: 'NEW_ORDER',
+        recipientRoles: ['kitchen', 'waiter', 'counter', 'admin', 'owner', 'customer'],
+        tableSessionId: txResult.tableSessionId,
+        orderId: params.orderId,
+        tableId: txResult.tableId,
+        tableNumber: txResult.tableNumber,
+        title: `Order Confirmed ${txResult.orderNumber} — Table ${txResult.tableNumber}`,
+        body: `Confirmed by ${params.staffName} • ${txResult.itemCount} item(s) • ₹${txResult.totalAmount}`,
+        spokenText: `New confirmed order for Table ${txResult.tableNumber}.`,
+        clickAction: '/kitchen',
+      },
+      { dispatchBackgroundPush: true }
+    );
+  }
+
+  /**
+   * One-Tap Rejection by Waiter / Counter / Owner with mandatory reason.
+   * Rejected orders NEVER reach Kitchen.
+   */
+  public static async rejectPendingOrder(params: {
+    restaurantId: string;
+    orderId: string;
+    staffId: string;
+    staffName: string;
+    staffRole: StaffRoleType | string;
+    reason: string;
+  }): Promise<void> {
+    if (!['waiter', 'counter', 'owner', 'admin', 'master_admin'].includes(params.staffRole)) {
+      throw new Error('Unauthorized: only staff can reject orders.');
+    }
+    const cleanReason = (params.reason || '').trim();
+    if (!cleanReason) {
+      throw new Error('A rejection reason is required.');
+    }
+    const firestore = db;
+    if (!firestore) return;
+
+    const orderRef = doc(firestore, 'orders', params.orderId);
+    const txOrder = await runTransaction(firestore, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) throw new Error('Order not found.');
+      const data = snap.data() as FirestoreOrder;
+      if (data.status !== 'PENDING_CONFIRMATION') {
+        throw new Error(`Order is already ${data.status}.`);
+      }
+
+      tx.update(orderRef, {
+        status: 'REJECTED',
+        confirmationStatus: 'REJECTED',
+        rejectedByStaffId: params.staffId,
+        rejectedAt: serverTimestamp(),
+        rejectionReason: cleanReason.slice(0, 300),
+        escalatedToOwner: false,
+        updatedAt: serverTimestamp(),
+      });
+
+      const historyId = `osh-${params.orderId}-reject-${Date.now()}`;
+      tx.set(doc(firestore, 'orderStatusHistory', historyId), {
+        historyId,
+        orderId: params.orderId,
+        restaurantId: params.restaurantId,
+        previousStatus: 'PENDING_CONFIRMATION',
+        newStatus: 'REJECTED',
+        changedByUserId: params.staffId,
+        changedByRole: params.staffRole,
+        reason: cleanReason.slice(0, 300),
+        timestamp: serverTimestamp(),
+      });
+
+      return data;
+    });
+
+    if (txOrder.deviceId) {
+      abuseProtectionService.recordOutcomeSignal({
+        restaurantId: params.restaurantId,
+        deviceId: txOrder.deviceId,
+        outcome: 'REJECTED',
+        tableId: txOrder.tableId,
+        tableNumber: txOrder.tableNumber,
+        reason: cleanReason,
+      });
+    }
+
+    await notificationEventService.emitPersistentEvent({
+      eventId: `evt_ORDER_REJECTED_${params.orderId}`,
+      restaurantId: params.restaurantId,
+      eventType: 'ORDER_REJECTED',
+      recipientRoles: ['waiter', 'counter', 'admin', 'owner', 'customer'],
+      tableSessionId: txOrder.tableSessionId,
+      orderId: params.orderId,
+      tableId: txOrder.tableId,
+      tableNumber: txOrder.tableNumber,
+      title: `Order Rejected — Table ${txOrder.tableNumber}`,
+      body: `Reason: ${cleanReason}`,
+      clickAction: `/order/track/${params.orderId}`,
+    });
+  }
+
+  /**
+   * Reassign a timed-out/busy pending order to another AVAILABLE waiter or escalate to Owner & Counter.
+   */
+  public static async reassignOrEscalatePendingOrder(params: {
+    restaurantId: string;
+    orderId: string;
+    newWaiterId: string | null;
+    newWaiterName: string | null;
+    assignmentExpiresAt: string | null;
+    attempts: number;
+    historyEntry?: OrderReassignmentRecord;
+    escalateToOwner: boolean;
+    escalationReason?: string;
+  }): Promise<void> {
+    const firestore = db;
+    if (!firestore) return;
+
+    const orderRef = doc(firestore, 'orders', params.orderId);
+    const updatedOrder = await runTransaction(firestore, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) return null;
+      const data = snap.data() as FirestoreOrder;
+      if (data.status !== 'PENDING_CONFIRMATION') return null;
+
+      const nextHistory = [
+        ...(Array.isArray(data.reassignmentHistory) ? data.reassignmentHistory : []),
+        ...(params.historyEntry ? [params.historyEntry] : []),
+      ].slice(-25);
+
+      tx.update(orderRef, {
+        assignedWaiterId: params.newWaiterId,
+        assignedWaiterName: params.newWaiterName,
+        assignmentAttempts: params.attempts,
+        assignmentStartedAt: params.newWaiterId ? new Date().toISOString() : null,
+        assignmentExpiresAt: params.assignmentExpiresAt,
+        reassignmentHistory: nextHistory,
+        escalatedToOwner: params.escalateToOwner,
+        escalatedAt: params.escalateToOwner ? new Date().toISOString() : null,
+        escalationReason: params.escalationReason || null,
+        updatedAt: serverTimestamp(),
+      });
+
+      return data;
+    });
+
+    if (!updatedOrder) return;
+
+    if (params.escalateToOwner) {
+      await notificationEventService
+        .emitPersistentEvent(
+          {
+            eventId: `evt_ORDER_ESCALATED_${params.orderId}_${params.attempts}`,
+            restaurantId: params.restaurantId,
+            eventType: 'ORDER_ESCALATED',
+            recipientRoles: ['counter', 'admin', 'owner', 'customer'],
+            tableSessionId: updatedOrder.tableSessionId,
+            orderId: params.orderId,
+            tableId: updatedOrder.tableId,
+            tableNumber: updatedOrder.tableNumber,
+            title: `Escalated Order ${updatedOrder.orderNumber} — Table ${updatedOrder.tableNumber}`,
+            body: params.escalationReason || 'All waiters busy/offline. Manual approval required.',
+            spokenText: `Escalated order from Table ${updatedOrder.tableNumber} needs confirmation.`,
+            clickAction: '/counter',
+          },
+          { dispatchBackgroundPush: true }
+        )
+        .catch(() => {});
+    } else if (params.newWaiterId) {
+      await notificationEventService
+        .emitPersistentEvent({
+          eventId: `evt_ORDER_REASSIGN_${params.orderId}_${params.attempts}`,
+          restaurantId: params.restaurantId,
+          eventType: 'ORDER_CONFIRMATION_NEEDED',
+          recipientRoles: ['waiter', 'counter', 'admin', 'owner'],
+          recipientUserId: params.newWaiterId,
+          tableSessionId: updatedOrder.tableSessionId,
+          orderId: params.orderId,
+          tableId: updatedOrder.tableId,
+          tableNumber: updatedOrder.tableNumber,
+          title: `Reassigned Order ${updatedOrder.orderNumber} — Table ${updatedOrder.tableNumber}`,
+          body: `Assigned to ${params.newWaiterName || params.newWaiterId}. Please confirm.`,
+          spokenText: `Reassigned order confirmation for Table ${updatedOrder.tableNumber}.`,
+          clickAction: '/waiter',
+          eventPayload: {
+            assigned_waiter_id: params.newWaiterId,
+            assigned_waiter_name: params.newWaiterName,
+          },
+        })
+        .catch(() => {});
+    }
+  }
+
+  /**
+   * Auto-expire an abandoned PENDING_CONFIRMATION order without sending it to Kitchen.
+   */
+  public static async expirePendingOrder(params: {
+    restaurantId: string;
+    orderId: string;
+    reason: string;
+  }): Promise<void> {
+    const firestore = db;
+    if (!firestore) return;
+
+    const orderRef = doc(firestore, 'orders', params.orderId);
+    const expiredOrder = await runTransaction(firestore, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) return null;
+      const data = snap.data() as FirestoreOrder;
+      if (data.status !== 'PENDING_CONFIRMATION') return null;
+
+      tx.update(orderRef, {
+        status: 'EXPIRED',
+        confirmationStatus: 'EXPIRED',
+        rejectionReason: params.reason.slice(0, 300),
+        escalatedToOwner: false,
+        updatedAt: serverTimestamp(),
+      });
+
+      const historyId = `osh-${params.orderId}-expire-${Date.now()}`;
+      tx.set(doc(firestore, 'orderStatusHistory', historyId), {
+        historyId,
+        orderId: params.orderId,
+        restaurantId: params.restaurantId,
+        previousStatus: 'PENDING_CONFIRMATION',
+        newStatus: 'EXPIRED',
+        changedByRole: 'system',
+        reason: params.reason.slice(0, 300),
+        timestamp: serverTimestamp(),
+      });
+
+      return data;
+    });
+
+    if (!expiredOrder) return;
+
+    // Waiter timeout does NOT penalize customer unless no waiter ever got assigned/abandoned pattern tracked separately;
+    // keep EXPIRED clean and notify customer/counter
+    await notificationEventService
+      .emitPersistentEvent({
+        eventId: `evt_ORDER_EXPIRED_${params.orderId}`,
+        restaurantId: params.restaurantId,
+        eventType: 'ORDER_EXPIRED',
+        recipientRoles: ['waiter', 'counter', 'admin', 'owner', 'customer'],
+        tableSessionId: expiredOrder.tableSessionId,
+        orderId: params.orderId,
+        tableId: expiredOrder.tableId,
+        tableNumber: expiredOrder.tableNumber,
+        title: `Order Expired — Table ${expiredOrder.tableNumber}`,
+        body: params.reason,
+        clickAction: `/order/track/${params.orderId}`,
+      })
+      .catch(() => {});
   }
 
   /**

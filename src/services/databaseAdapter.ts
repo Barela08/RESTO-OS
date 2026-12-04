@@ -53,6 +53,11 @@ import {
   SecurityAuditEvent,
   StaffAccountCreateParams,
   StaffAccountUpdateParams,
+  WaiterAvailability,
+  WaiterAvailabilityStatus,
+  CustomerAbuseRecord,
+  AbuseAuditEntry,
+  OrderReassignmentRecord,
 } from '../types';
 import { QRService, createSafeQRTokenId, validateFirestoreQRTokenPayload } from './qrService';
 import { audioService } from './audioService';
@@ -71,6 +76,12 @@ import {
   notificationEventService,
   mapFirestoreCallToWaiterCall,
 } from './firebase';
+import { abuseProtectionService, ActorIdentity } from './abuseProtectionService';
+import {
+  waiterRoutingService,
+  DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS,
+  DEFAULT_PENDING_ORDER_EXPIRE_MINUTES,
+} from './waiterRoutingService';
 
 type Listener = () => void;
 
@@ -116,6 +127,15 @@ class DatabaseAdapter {
     allow_guest_ordering: true,
     auto_accept_orders: false,
     qr_auto_expire_hours: 24,
+    require_waiter_confirmation: true,
+    waiter_confirm_timeout_seconds: DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS,
+    pending_order_expire_minutes: DEFAULT_PENDING_ORDER_EXPIRE_MINUTES,
+    waiter_escalation_timeout_seconds: 60,
+    abuse_detection_enabled: true,
+    abuse_flag_threshold: 35,
+    abuse_temp_restrict_threshold: 70,
+    abuse_temp_restrict_minutes: 15,
+    max_orders_per_device_window: 5,
   };
 
   private profiles: Profile[] = [
@@ -202,9 +222,9 @@ class DatabaseAdapter {
   ];
 
   private staff: Staff[] = [
-    { id: 'st-wtr-1', restaurant_id: 'rest-001-main', profile_id: 'p-wtr-1', employee_code: 'EMP-WTR-01', designation: 'Senior Captain', shift_preference: 'evening', is_on_duty: true, profile: this.profiles[3] },
-    { id: 'st-kit-1', restaurant_id: 'rest-001-main', profile_id: 'p-kit-1', employee_code: 'EMP-KIT-01', designation: 'Head Chef', shift_preference: 'evening', is_on_duty: true, profile: this.profiles[4] },
-    { id: 'st-ctr-1', restaurant_id: 'rest-001-main', profile_id: 'p-ctr-1', employee_code: 'EMP-CTR-01', designation: 'Cashier & POS Lead', shift_preference: 'evening', is_on_duty: true, profile: this.profiles[2] },
+    { id: 'st-wtr-1', restaurant_id: 'rest-001-main', profile_id: 'p-wtr-1', name: 'Arun Kumar', role: 'waiter', employee_code: 'EMP-WTR-01', designation: 'Senior Captain', shift_preference: 'evening', is_on_duty: true, availability_status: 'AVAILABLE', last_heartbeat_at: new Date().toISOString(), profile: this.profiles[3] },
+    { id: 'st-kit-1', restaurant_id: 'rest-001-main', profile_id: 'p-kit-1', name: 'Chef Sanjeev Anand', role: 'kitchen', employee_code: 'EMP-KIT-01', designation: 'Head Chef', shift_preference: 'evening', is_on_duty: true, profile: this.profiles[4] },
+    { id: 'st-ctr-1', restaurant_id: 'rest-001-main', profile_id: 'p-ctr-1', name: 'Priya Deshmukh', role: 'counter', employee_code: 'EMP-CTR-01', designation: 'Cashier & POS Lead', shift_preference: 'evening', is_on_duty: true, profile: this.profiles[2] },
   ];
 
   private securityAuditEvents: SecurityAuditEvent[] = [
@@ -326,6 +346,10 @@ class DatabaseAdapter {
     qr_image_url: '',
     upi_enabled: true,
     cash_enabled: true,
+    pay_at_counter_enabled: true,
+    upi_at_counter_enabled: true,
+    online_prepaid_enabled: true,
+    require_advance_payment: false,
     manual_verification_enabled: true,
     require_transaction_ref: true,
     payment_instructions: 'Scan using any UPI app (GPay, PhonePe, Paytm, BHIM) and submit your 12-digit UPI Reference Number / UTR.',
@@ -333,6 +357,19 @@ class DatabaseAdapter {
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };
+
+  private waiterAvailabilityList: WaiterAvailability[] = [
+    {
+      staff_id: 'st-wtr-1',
+      restaurant_id: 'rest-001-main',
+      display_name: 'Arun Kumar',
+      availability_status: 'AVAILABLE',
+      is_on_duty: true,
+      active_pending_count: 0,
+      active_table_count: 0,
+      last_heartbeat_at: new Date().toISOString(),
+    },
+  ];
 
   private notificationEvents: NotificationEvent[] = [];
   private notificationDeliveryLogs: NotificationDeliveryLog[] = [];
@@ -598,6 +635,7 @@ class DatabaseAdapter {
           table_id: fo.tableId,
           table: tableRef,
           table_session_id: fo.tableSessionId,
+          waiter_id: fo.assignedWaiterId || tableRef?.current_waiter_id,
           customer_name: fo.customerName || undefined,
           customer_phone: fo.customerPhone || undefined,
           subtotal_amount: fo.subtotalAmount,
@@ -606,8 +644,33 @@ class DatabaseAdapter {
           service_charge_amount: 0,
           discount_amount: fo.discountAmount || 0,
           total_amount: fo.totalAmount,
+          paid_amount: fo.paidAmount ?? 0,
+          balance_due:
+            fo.balanceDue ??
+            Math.max(0, Math.round((fo.totalAmount - Number(fo.paidAmount || 0)) * 100) / 100),
           status: fo.status,
-          payment_status: fo.paymentStatus,
+          payment_status: fo.paymentStatus || 'UNPAID',
+          preferred_payment_mode: fo.preferredPaymentMode || undefined,
+          confirmation_status: fo.confirmationStatus || undefined,
+          assigned_waiter_id: fo.assignedWaiterId ?? null,
+          assigned_waiter_name: fo.assignedWaiterName ?? null,
+          assignment_attempts: fo.assignmentAttempts ?? 0,
+          assignment_started_at: fo.assignmentStartedAt ?? null,
+          assignment_expires_at: fo.assignmentExpiresAt ?? null,
+          reassignment_history: Array.isArray(fo.reassignmentHistory) ? fo.reassignmentHistory : [],
+          escalated_to_owner: Boolean(fo.escalatedToOwner),
+          escalated_at: fo.escalatedAt ?? null,
+          escalation_reason: fo.escalationReason ?? null,
+          confirmed_by_staff_id: fo.confirmedByStaffId ?? null,
+          confirmed_by_staff_name: fo.confirmedByName ?? null,
+          confirmed_at: fo.confirmedAt ? this.parseFirestoreTimestamp(fo.confirmedAt) : null,
+          rejected_by_staff_id: fo.rejectedByStaffId ?? null,
+          rejected_at: fo.rejectedAt ? this.parseFirestoreTimestamp(fo.rejectedAt) : null,
+          rejection_reason: fo.rejectionReason ?? null,
+          device_id: fo.deviceId || undefined,
+          risk_level: fo.riskLevel || 'NORMAL',
+          risk_score: Number(fo.riskScore || 0),
+          risk_flags: Array.isArray(fo.riskFlags) ? fo.riskFlags : [],
           special_notes: fo.specialNotes || undefined,
           items,
           created_at: this.parseFirestoreTimestamp(fo.createdAt),
@@ -667,6 +730,33 @@ class DatabaseAdapter {
                 loyalty_reward_name:
                   fsRest.settings.loyaltyRewardName ?? this.settings.loyalty_reward_name,
                 auto_accept_orders: fsRest.settings.autoAcceptOrders ?? this.settings.auto_accept_orders,
+                require_waiter_confirmation:
+                  (fsRest.settings as any).requireWaiterConfirmation ??
+                  this.settings.require_waiter_confirmation,
+                waiter_confirm_timeout_seconds:
+                  (fsRest.settings as any).waiterConfirmTimeoutSeconds ??
+                  this.settings.waiter_confirm_timeout_seconds,
+                pending_order_expire_minutes:
+                  (fsRest.settings as any).pendingOrderExpireMinutes ??
+                  this.settings.pending_order_expire_minutes,
+                waiter_escalation_timeout_seconds:
+                  (fsRest.settings as any).waiterEscalationTimeoutSeconds ??
+                  this.settings.waiter_escalation_timeout_seconds,
+                abuse_detection_enabled:
+                  (fsRest.settings as any).abuseDetectionEnabled ??
+                  this.settings.abuse_detection_enabled,
+                abuse_flag_threshold:
+                  (fsRest.settings as any).abuseFlagThreshold ??
+                  this.settings.abuse_flag_threshold,
+                abuse_temp_restrict_threshold:
+                  (fsRest.settings as any).abuseTempRestrictThreshold ??
+                  this.settings.abuse_temp_restrict_threshold,
+                abuse_temp_restrict_minutes:
+                  (fsRest.settings as any).abuseTempRestrictMinutes ??
+                  this.settings.abuse_temp_restrict_minutes,
+                max_orders_per_device_window:
+                  (fsRest.settings as any).maxOrdersPerDeviceWindow ??
+                  this.settings.max_orders_per_device_window,
               };
             }
             if (fsRest.paymentSettings) {
@@ -679,6 +769,22 @@ class DatabaseAdapter {
                 qr_image_url: ps.qrImageUrl ?? ps.qr_image_url ?? this.paymentSettings.qr_image_url,
                 upi_enabled: ps.upiEnabled ?? ps.upi_enabled ?? this.paymentSettings.upi_enabled,
                 cash_enabled: ps.cashEnabled ?? ps.cash_enabled ?? this.paymentSettings.cash_enabled,
+                pay_at_counter_enabled:
+                  ps.payAtCounterEnabled ??
+                  ps.pay_at_counter_enabled ??
+                  this.paymentSettings.pay_at_counter_enabled,
+                upi_at_counter_enabled:
+                  ps.upiAtCounterEnabled ??
+                  ps.upi_at_counter_enabled ??
+                  this.paymentSettings.upi_at_counter_enabled,
+                online_prepaid_enabled:
+                  ps.onlinePrepaidEnabled ??
+                  ps.online_prepaid_enabled ??
+                  this.paymentSettings.online_prepaid_enabled,
+                require_advance_payment:
+                  ps.requireAdvancePayment ??
+                  ps.require_advance_payment ??
+                  this.paymentSettings.require_advance_payment,
                 manual_verification_enabled:
                   ps.manualVerificationEnabled ??
                   ps.manual_verification_enabled ??
@@ -828,6 +934,14 @@ class DatabaseAdapter {
           },
           (err) => notificationEventService.reportSyncError('subscribeToTables', err)
         )
+      );
+
+      pushUnsub(
+        'waiterAvailability',
+        waiterRoutingService.subscribeToWaiterAvailability(restId, (list) => {
+          this.waiterAvailabilityList = list;
+          this.notify(false);
+        })
       );
 
       // CUSTOMER ROLE: strictly session-scoped listeners only
@@ -1069,10 +1183,14 @@ class DatabaseAdapter {
                 restaurant_id: fp.restaurantId,
                 table_session_id: fp.tableSessionId,
                 table_id: '',
+                order_id: fp.orderId || undefined,
                 amount: fp.amount,
                 payment_method: fp.paymentMethod,
                 payment_status: fp.status,
                 transaction_ref: fp.transactionReference,
+                idempotency_key: fp.idempotencyKey || undefined,
+                is_partial: Boolean(fp.isPartial),
+                notes: fp.notes || undefined,
                 cash_received_amount: fp.cashTenderedAmount,
                 cash_change_amount: fp.cashChangeAmount,
                 confirmed_by_staff_id: fp.verifiedByUserId,
@@ -1117,6 +1235,9 @@ class DatabaseAdapter {
                   service_charge_amount: 0,
                   discount_amount: fi.discountAmount || 0,
                   total_amount: fi.netAmount,
+                  paid_amount: fi.paidAmount ?? (fi.status === 'PAID' ? fi.netAmount : 0),
+                  balance_due: fi.balanceDue ?? (fi.status === 'PAID' ? 0 : fi.netAmount),
+                  status: fi.status,
                   payment_method: matchingPayment?.payment_method || 'UPI',
                   transaction_ref: matchingPayment?.transaction_ref,
                   issued_at: this.parseFirestoreTimestamp(fi.createdAt),
@@ -1253,10 +1374,16 @@ class DatabaseAdapter {
                   restaurant_id: sd.restaurantId || restId,
                   profile_id: profId,
                   name: sd.name,
+                  role: (sd.role || 'waiter') as StaffRoleType,
                   employee_code: sd.employeeCode || d.id,
                   designation: sd.designation || sd.role || 'Staff',
                   shift_preference: sd.shiftPreference || 'morning',
                   is_on_duty: sd.isOnDuty !== false,
+                  availability_status:
+                    sd.availabilityStatus || (sd.isOnDuty !== false ? 'AVAILABLE' : 'OFFLINE'),
+                  last_heartbeat_at: sd.lastHeartbeatAt
+                    ? this.parseFirestoreTimestamp(sd.lastHeartbeatAt)
+                    : undefined,
                   profile: prof,
                 });
               });
@@ -1322,6 +1449,15 @@ class DatabaseAdapter {
             }
           )
         );
+
+        if (ctx.role === 'owner' || ctx.role === 'admin' || ctx.role === 'master_admin' || ctx.role === 'waiter' || ctx.role === 'counter') {
+          pushUnsub(
+            'customerAbuseRecords',
+            abuseProtectionService.subscribeToRestaurantAbuseRecords(restId, () => {
+              this.notify(false);
+            })
+          );
+        }
 
         if (ctx.role === 'owner' || ctx.role === 'master_admin') {
           const auditQuery =
@@ -2313,7 +2449,7 @@ class DatabaseAdapter {
   }
 
   // ------------------------------------------------------------------
-  // 2. ORDER PLACEMENT & MULTI-STATION ROUTING
+  // 2. ORDER PLACEMENT, WAITER APPROVAL GATE & SMART ROUTING
   // ------------------------------------------------------------------
   public placeOrder(params: {
     tableSessionId: string;
@@ -2328,6 +2464,14 @@ class DatabaseAdapter {
     customerName?: string;
     specialNotes?: string;
     idempotencyKey?: string;
+    discountAmount?: number;
+    preferredPaymentMode?: 'PAY_AT_COUNTER' | 'CASH' | 'UPI_AT_COUNTER' | 'ONLINE_PREPAID';
+    onlinePaymentVerified?: boolean;
+    onlinePaymentRef?: string;
+    deviceId?: string;
+    orderSource?: 'CUSTOMER_QR' | 'STAFF_POS';
+    preAuthorizedStaff?: boolean;
+    skipWaiterConfirmation?: boolean;
   }): Order {
     if (params.idempotencyKey) {
       const existing = this.orders.find(o => (o as any).idempotency_key === params.idempotencyKey);
@@ -2344,13 +2488,51 @@ class DatabaseAdapter {
       throw new Error('Assigned table not found.');
     }
 
+    // Flexible payment policy guard: never require prepaid online payment unless Owner explicitly turned it on
+    if (
+      this.paymentSettings.require_advance_payment &&
+      !params.preAuthorizedStaff &&
+      params.orderSource !== 'STAFF_POS' &&
+      !params.onlinePaymentVerified
+    ) {
+      throw new Error('Advance online payment is required by this restaurant before placing an order.');
+    }
+
+    // Fake-order detection & device restriction check for QR customer orders
+    const deviceId =
+      !params.preAuthorizedStaff && params.orderSource !== 'STAFF_POS'
+        ? params.deviceId || abuseProtectionService.getOrCreateAppDeviceId()
+        : undefined;
+
+    let riskLevel: Order['risk_level'] = 'NORMAL';
+    let riskScore = 0;
+    let riskFlags: string[] = [];
+
+    if (deviceId) {
+      const abuseCheck = abuseProtectionService.evaluateOrderAttempt({
+        restaurantId: this.restaurant.id,
+        deviceId,
+        tableId: table.id,
+        tableNumber: table.table_number,
+        tableSessionId: session.id,
+        settings: this.settings,
+      });
+      if (!abuseCheck.allowed) {
+        throw new Error(
+          abuseCheck.customerMessage ||
+            'Ordering from this device is temporarily restricted. Please ask a waiter for assistance.'
+        );
+      }
+      riskLevel = abuseCheck.riskLevel;
+      riskScore = abuseCheck.riskScore;
+      riskFlags = abuseCheck.flags;
+    }
+
     const orderId = `ord-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     const orderNumber = `ORD-${new Date().getHours()}${new Date().getMinutes()}-${Math.floor(100 + Math.random() * 900)}`;
 
     let subtotal = 0;
     const orderItems: OrderItem[] = [];
-
-    // Group items by kitchen station
     const stationItemsMap: Record<string, OrderItem[]> = {};
 
     params.items.forEach((entry, idx) => {
@@ -2396,10 +2578,39 @@ class DatabaseAdapter {
       stationItemsMap[stnId].push(orderItem);
     });
 
-    // GST calculations (5% composite restaurant rate: 2.5% CGST + 2.5% SGST)
     const cgst = subtotal * (this.settings.cgst_rate / 100);
     const sgst = subtotal * (this.settings.sgst_rate / 100);
-    const total = subtotal + cgst + sgst;
+    const discountAmount = Math.max(0, Number(params.discountAmount || 0));
+    const total = Math.max(0, Math.round((subtotal + cgst + sgst - discountAmount) * 100) / 100);
+
+    const requiresWaiterConfirmation =
+      !params.preAuthorizedStaff &&
+      params.orderSource !== 'STAFF_POS' &&
+      !params.skipWaiterConfirmation &&
+      this.settings.require_waiter_confirmation !== false &&
+      !this.settings.auto_accept_orders;
+
+    const nowIso = new Date().toISOString();
+    const timeoutSec = Math.max(
+      5,
+      Number(this.settings.waiter_confirm_timeout_seconds ?? DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS)
+    );
+
+    const paymentStatus: Order['payment_status'] =
+      params.onlinePaymentVerified && params.onlinePaymentRef ? 'PAID' : 'UNPAID';
+    const paidAmount = paymentStatus === 'PAID' ? total : 0;
+    const balanceDue = Math.max(0, Math.round((total - paidAmount) * 100) / 100);
+
+    let routingDecision: ReturnType<typeof waiterRoutingService.selectWaiterForOrder> | null = null;
+    if (requiresWaiterConfirmation) {
+      routingDecision = waiterRoutingService.selectWaiterForOrder({
+        restaurantId: this.restaurant.id,
+        staffList: this.staff,
+        waiterPresenceList: this.waiterAvailabilityList,
+        orders: this.orders,
+        tables: this.tables,
+      });
+    }
 
     const order: Order = {
       id: orderId,
@@ -2408,77 +2619,48 @@ class DatabaseAdapter {
       table_id: table.id,
       table,
       table_session_id: session.id,
-      waiter_id: table.current_waiter_id,
+      waiter_id: routingDecision?.assignedWaiterId || table.current_waiter_id,
       customer_name: params.customerName || session.customer_name,
       customer_phone: params.customerPhone || session.customer_phone,
       subtotal_amount: subtotal,
       cgst_amount: cgst,
       sgst_amount: sgst,
       service_charge_amount: 0,
-      discount_amount: 0,
+      discount_amount: discountAmount,
       total_amount: total,
-      status: 'PLACED',
+      paid_amount: paidAmount,
+      balance_due: balanceDue,
+      status: requiresWaiterConfirmation ? 'PENDING_CONFIRMATION' : 'PLACED',
+      payment_status: paymentStatus,
+      preferred_payment_mode: params.preferredPaymentMode || 'PAY_AT_COUNTER',
+      confirmation_status: requiresWaiterConfirmation ? 'PENDING' : 'AUTO_ACCEPTED',
+      assigned_waiter_id: routingDecision?.assignedWaiterId ?? null,
+      assigned_waiter_name: routingDecision?.assignedWaiterName ?? null,
+      assignment_attempts: routingDecision?.assignedWaiterId ? 1 : 0,
+      assignment_started_at: routingDecision?.assignedWaiterId ? nowIso : null,
+      assignment_expires_at: routingDecision?.assignedWaiterId
+        ? new Date(Date.now() + timeoutSec * 1000).toISOString()
+        : null,
+      reassignment_history: [],
+      escalated_to_owner: Boolean(routingDecision?.escalatedToOwner),
+      escalated_at: routingDecision?.escalatedToOwner ? nowIso : null,
+      escalation_reason: routingDecision?.escalationReason ?? null,
+      device_id: deviceId,
+      risk_level: riskLevel,
+      risk_score: riskScore,
+      risk_flags: riskFlags,
       special_notes: params.specialNotes,
       items: orderItems,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      created_at: nowIso,
+      updated_at: nowIso,
     };
 
-    // Update table status to OCCUPIED upon order placement
-    table.status = 'OCCUPIED';
-    table.updated_at = new Date().toISOString();
+    if (params.idempotencyKey) {
+      (order as any).idempotency_key = params.idempotencyKey;
+    }
 
     this.orders.unshift(order);
 
-    // Create Kitchen Tickets for each station
-    Object.entries(stationItemsMap).forEach(([stationId, items], sIdx) => {
-      const station = this.kitchenStations.find(k => k.id === stationId);
-      const ticket: KitchenTicket = {
-        id: `tkt-${orderId}-${sIdx + 1}`,
-        restaurant_id: this.restaurant.id,
-        order_id: order.id,
-        order,
-        station_id: stationId,
-        station,
-        ticket_number: `TKT-${order.order_number}-${sIdx + 1}`,
-        status: 'NEW',
-        items,
-        table_number: table.table_number,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
-      this.kitchenTickets.unshift(ticket);
-    });
-
-    // Notify Kitchen, Waiter & Cash Counter (One Order -> Three Destinations)
-    this.addNotification({
-      recipient_role: 'kitchen',
-      title: `New Order: Table ${table.table_number}`,
-      message: `${order.order_number} received with ${order.items.length} items.`,
-      event_type: 'NEW_ORDER',
-      reference_id: order.id,
-      sound_type: 'CHIME',
-    });
-
-    this.addNotification({
-      recipient_role: 'waiter',
-      title: `Order Placed: Table ${table.table_number}`,
-      message: `Table ${table.table_number} placed order ${order.order_number}.`,
-      event_type: 'NEW_ORDER',
-      reference_id: order.id,
-      sound_type: 'CHIME',
-    });
-
-    this.addNotification({
-      recipient_role: 'counter',
-      title: `New Order: Table ${table.table_number}`,
-      message: `Table ${table.table_number} placed order ${order.order_number} (${this.restaurant.currency_symbol || '₹'}${order.total_amount.toFixed(2)}).`,
-      event_type: 'NEW_ORDER',
-      reference_id: order.id,
-      sound_type: 'CHIME',
-    });
-
-    // Ensure session tracks all orders placed at this table
     if (session.orders) {
       if (!session.orders.some(o => o.id === order.id)) {
         session.orders.push(order);
@@ -2487,20 +2669,111 @@ class DatabaseAdapter {
       session.orders = [order];
     }
 
-    if (params.idempotencyKey) {
-      (order as any).idempotency_key = params.idempotencyKey;
+    if (requiresWaiterConfirmation) {
+      // Do NOT create KitchenTickets and do NOT mark table OCCUPIED yet!
+      if (order.escalated_to_owner) {
+        this.addNotification({
+          recipient_role: 'counter',
+          title: `Escalated QR Order: Table ${table.table_number}`,
+          message: `${order.order_number} requires manual confirmation (no waiter available).`,
+          event_type: 'ORDER_ESCALATED',
+          reference_id: order.id,
+          sound_type: 'ALERT',
+        });
+        this.addNotification({
+          recipient_role: 'owner',
+          title: `Escalated QR Order: Table ${table.table_number}`,
+          message: `${order.order_number} escalated to Owner & Counter Desk.`,
+          event_type: 'ORDER_ESCALATED',
+          reference_id: order.id,
+          sound_type: 'ALERT',
+        });
+        this.emitNotificationEvent('ORDER_ESCALATED', order.id, {
+          order_id: order.id,
+          table_id: table.id,
+          table_number: table.table_number,
+          order_number: order.order_number,
+          reason: order.escalation_reason,
+        });
+      } else {
+        this.addNotification({
+          recipient_role: 'waiter',
+          title: `Confirm QR Order: Table ${table.table_number}`,
+          message: `${order.order_number} assigned to ${order.assigned_waiter_name || 'Waiter'} (${this.restaurant.currency_symbol}${order.total_amount.toFixed(2)}).`,
+          event_type: 'ORDER_CONFIRMATION_NEEDED',
+          reference_id: order.id,
+          sound_type: 'BELL',
+        });
+        this.emitNotificationEvent('ORDER_CONFIRMATION_NEEDED', order.id, {
+          order_id: order.id,
+          table_id: table.id,
+          table_number: table.table_number,
+          order_number: order.order_number,
+          assigned_waiter_id: order.assigned_waiter_id,
+          assigned_waiter_name: order.assigned_waiter_name,
+        });
+      }
+    } else {
+      // Staff POS / Auto-accept direct path
+      table.status = 'OCCUPIED';
+      table.updated_at = nowIso;
+
+      Object.entries(stationItemsMap).forEach(([stationId, items], sIdx) => {
+        const station = this.kitchenStations.find(k => k.id === stationId);
+        const ticket: KitchenTicket = {
+          id: `tkt-${orderId}-${sIdx + 1}`,
+          restaurant_id: this.restaurant.id,
+          order_id: order.id,
+          order,
+          station_id: stationId,
+          station,
+          ticket_number: `TKT-${order.order_number}-${sIdx + 1}`,
+          status: 'NEW',
+          items,
+          table_number: table.table_number,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+        this.kitchenTickets.unshift(ticket);
+      });
+
+      this.addNotification({
+        recipient_role: 'kitchen',
+        title: `New Order: Table ${table.table_number}`,
+        message: `${order.order_number} received with ${order.items.length} items.`,
+        event_type: 'NEW_ORDER',
+        reference_id: order.id,
+        sound_type: 'CHIME',
+      });
+
+      this.addNotification({
+        recipient_role: 'waiter',
+        title: `Order Placed: Table ${table.table_number}`,
+        message: `Table ${table.table_number} placed order ${order.order_number}.`,
+        event_type: 'NEW_ORDER',
+        reference_id: order.id,
+        sound_type: 'CHIME',
+      });
+
+      this.addNotification({
+        recipient_role: 'counter',
+        title: `New Order: Table ${table.table_number}`,
+        message: `Table ${table.table_number} placed order ${order.order_number} (${this.restaurant.currency_symbol || '₹'}${order.total_amount.toFixed(2)}).`,
+        event_type: 'NEW_ORDER',
+        reference_id: order.id,
+        sound_type: 'CHIME',
+      });
+
+      this.emitNotificationEvent('NEW_ORDER', order.id, {
+        order_id: order.id,
+        table_id: table.id,
+        table_number: table.table_number,
+        order_number: order.order_number,
+        waiter_id: table.current_waiter_id,
+        waiter_name: this.staff.find(s => s.id === table.current_waiter_id)?.designation || 'Server',
+      });
     }
 
-    this.emitNotificationEvent('NEW_ORDER', order.id, {
-      table_id: table.id,
-      table_number: table.table_number,
-      order_number: order.order_number,
-      waiter_id: table.current_waiter_id,
-      waiter_name: this.staff.find(s => s.id === table.current_waiter_id)?.designation || 'Server',
-    });
-
-    // Customer device placing the order remains silent.
-    // Kitchen station device receives the ticket via Firestore and plays the kitchen chime.
     this.notify();
 
     // Background Firestore Persistence with shared orderId & orderNumber
@@ -2531,7 +2804,21 @@ class DatabaseAdapter {
         customerPhone: params.customerPhone || session.customer_phone,
         customerName: params.customerName || session.customer_name,
         specialNotes: params.specialNotes,
+        discountAmount,
         idempotencyKey: params.idempotencyKey,
+        preferredPaymentMode: order.preferred_payment_mode,
+        deviceId,
+        riskLevel,
+        riskScore,
+        riskFlags,
+        assignedWaiterId: order.assigned_waiter_id,
+        assignedWaiterName: order.assigned_waiter_name,
+        escalatedToOwner: order.escalated_to_owner,
+        escalationReason: order.escalation_reason,
+        requireWaiterConfirmation: requiresWaiterConfirmation,
+        waiterConfirmTimeoutSeconds: timeoutSec,
+        preAuthorizedStaff: !requiresWaiterConfirmation,
+        actorRole: params.preAuthorizedStaff ? 'waiter' : 'customer',
       }).catch((err) => {
         notificationEventService.reportSyncError('placeOrder', err);
       });
@@ -2573,6 +2860,13 @@ class DatabaseAdapter {
     specialNotes?: string;
     idempotencyKey?: string;
     discountAmount?: number;
+    preferredPaymentMode?: 'PAY_AT_COUNTER' | 'CASH' | 'UPI_AT_COUNTER' | 'ONLINE_PREPAID';
+    onlinePaymentVerified?: boolean;
+    onlinePaymentRef?: string;
+    deviceId?: string;
+    orderSource?: 'CUSTOMER_QR' | 'STAFF_POS';
+    preAuthorizedStaff?: boolean;
+    skipWaiterConfirmation?: boolean;
   }): Promise<Order> {
     if (this.isFirebaseMode() && db) {
       const session = this.sessions.find((s) => s.id === params.tableSessionId);
@@ -2580,6 +2874,66 @@ class DatabaseAdapter {
       if (!session || !table) {
         throw new Error('Active table session required to place orders.');
       }
+
+      if (
+        this.paymentSettings.require_advance_payment &&
+        !params.preAuthorizedStaff &&
+        params.orderSource !== 'STAFF_POS' &&
+        !params.onlinePaymentVerified
+      ) {
+        throw new Error('Advance online payment is required by this restaurant before placing an order.');
+      }
+
+      const deviceId =
+        !params.preAuthorizedStaff && params.orderSource !== 'STAFF_POS'
+          ? params.deviceId || abuseProtectionService.getOrCreateAppDeviceId()
+          : undefined;
+
+      if (deviceId) {
+        await abuseProtectionService.fetchRemoteRestrictionForCustomer(this.restaurant.id, deviceId);
+        const abuseCheck = abuseProtectionService.evaluateOrderAttempt({
+          restaurantId: this.restaurant.id,
+          deviceId,
+          tableId: table.id,
+          tableNumber: table.table_number,
+          tableSessionId: session.id,
+          settings: this.settings,
+        });
+        if (!abuseCheck.allowed) {
+          throw new Error(
+            abuseCheck.customerMessage ||
+              'Ordering from this device is temporarily restricted. Please ask a waiter for assistance.'
+          );
+        }
+      }
+
+      // Refresh non-PII waiter availability telemetry before smart routing selection
+      const remoteWaiters = await waiterRoutingService.fetchWaiterAvailability(this.restaurant.id);
+      if (remoteWaiters.length > 0) {
+        this.waiterAvailabilityList = remoteWaiters;
+      }
+
+      const requiresWaiterConfirmation =
+        !params.preAuthorizedStaff &&
+        params.orderSource !== 'STAFF_POS' &&
+        !params.skipWaiterConfirmation &&
+        this.settings.require_waiter_confirmation !== false &&
+        !this.settings.auto_accept_orders;
+
+      const timeoutSec = Math.max(
+        5,
+        Number(this.settings.waiter_confirm_timeout_seconds ?? DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS)
+      );
+
+      const routingDecision = requiresWaiterConfirmation
+        ? waiterRoutingService.selectWaiterForOrder({
+            restaurantId: this.restaurant.id,
+            staffList: this.staff,
+            waiterPresenceList: this.waiterAvailabilityList,
+            orders: this.orders,
+            tables: this.tables,
+          })
+        : null;
 
       const orderId = `ord-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
       const orderNumber = `ORD-${new Date().getHours()}${new Date().getMinutes()}-${Math.floor(100 + Math.random() * 900)}`;
@@ -2599,6 +2953,8 @@ class DatabaseAdapter {
         };
       });
 
+      const activeRiskRec = deviceId ? abuseProtectionService.getRecord(this.restaurant.id, deviceId) : undefined;
+
       try {
         const fo = await OrderRepository.createOrder({
           orderId,
@@ -2613,6 +2969,19 @@ class DatabaseAdapter {
           specialNotes: params.specialNotes,
           idempotencyKey: params.idempotencyKey,
           discountAmount: params.discountAmount,
+          preferredPaymentMode: params.preferredPaymentMode || 'PAY_AT_COUNTER',
+          deviceId,
+          riskLevel: activeRiskRec?.risk_level || 'NORMAL',
+          riskScore: activeRiskRec?.risk_score || 0,
+          riskFlags: activeRiskRec?.flags || [],
+          assignedWaiterId: routingDecision?.assignedWaiterId ?? null,
+          assignedWaiterName: routingDecision?.assignedWaiterName ?? null,
+          escalatedToOwner: routingDecision?.escalatedToOwner ?? false,
+          escalationReason: routingDecision?.escalationReason ?? null,
+          requireWaiterConfirmation: requiresWaiterConfirmation,
+          waiterConfirmTimeoutSeconds: timeoutSec,
+          preAuthorizedStaff: !requiresWaiterConfirmation,
+          actorRole: params.preAuthorizedStaff ? 'waiter' : 'customer',
         });
 
         const confirmedOrder: Order = {
@@ -2622,7 +2991,7 @@ class DatabaseAdapter {
           table_id: fo.tableId,
           table,
           table_session_id: fo.tableSessionId,
-          waiter_id: table.current_waiter_id,
+          waiter_id: fo.assignedWaiterId || table.current_waiter_id,
           customer_name: fo.customerName || undefined,
           customer_phone: fo.customerPhone || undefined,
           subtotal_amount: fo.subtotalAmount,
@@ -2631,7 +3000,25 @@ class DatabaseAdapter {
           service_charge_amount: 0,
           discount_amount: fo.discountAmount || 0,
           total_amount: fo.totalAmount,
+          paid_amount: fo.paidAmount ?? 0,
+          balance_due: fo.balanceDue ?? fo.totalAmount,
           status: fo.status,
+          payment_status: fo.paymentStatus || 'UNPAID',
+          preferred_payment_mode: fo.preferredPaymentMode || undefined,
+          confirmation_status: fo.confirmationStatus || undefined,
+          assigned_waiter_id: fo.assignedWaiterId ?? null,
+          assigned_waiter_name: fo.assignedWaiterName ?? null,
+          assignment_attempts: fo.assignmentAttempts ?? 0,
+          assignment_started_at: fo.assignmentStartedAt ?? null,
+          assignment_expires_at: fo.assignmentExpiresAt ?? null,
+          reassignment_history: fo.reassignmentHistory || [],
+          escalated_to_owner: Boolean(fo.escalatedToOwner),
+          escalated_at: fo.escalatedAt ?? null,
+          escalation_reason: fo.escalationReason ?? null,
+          device_id: fo.deviceId || deviceId,
+          risk_level: fo.riskLevel || 'NORMAL',
+          risk_score: fo.riskScore || 0,
+          risk_flags: fo.riskFlags || [],
           special_notes: fo.specialNotes || undefined,
           items: (fo.items || []).map((it) => ({
             id: it.orderItemId,
@@ -2652,7 +3039,9 @@ class DatabaseAdapter {
         };
 
         this.orders = [confirmedOrder, ...this.orders.filter((o) => o.id !== confirmedOrder.id)];
-        table.status = 'OCCUPIED';
+        if (!requiresWaiterConfirmation) {
+          table.status = 'OCCUPIED';
+        }
         this.notify(false);
         return confirmedOrder;
       } catch (err) {
@@ -2662,6 +3051,540 @@ class DatabaseAdapter {
     }
 
     return this.placeOrder(params);
+  }
+
+  // ------------------------------------------------------------------
+  // 2B. WAITER CONFIRMATION, LIVE AVAILABILITY & SMART REASSIGNMENT
+  // ------------------------------------------------------------------
+  public getWaiterAvailabilityRoster() {
+    return waiterRoutingService.getWaiterWorkloadRoster({
+      restaurantId: this.restaurant.id,
+      staffList: this.staff,
+      waiterPresenceList: this.waiterAvailabilityList,
+      orders: this.orders,
+      tables: this.tables,
+    });
+  }
+
+  public setWaiterAvailability(
+    staffId: string,
+    availabilityStatus: WaiterAvailabilityStatus,
+    displayName?: string
+  ): WaiterAvailability {
+    const nowIso = new Date().toISOString();
+    const staffObj = this.staff.find((s) => s.id === staffId);
+    const resolvedName =
+      displayName || staffObj?.name || staffObj?.profile?.full_name || 'Waiter';
+    const isOnDuty = availabilityStatus !== 'OFFLINE';
+
+    if (staffObj) {
+      staffObj.availability_status = availabilityStatus;
+      staffObj.is_on_duty = isOnDuty;
+      staffObj.last_heartbeat_at = nowIso;
+    }
+
+    const activePendingCount = this.orders.filter(
+      (o) => o.status === 'PENDING_CONFIRMATION' && o.assigned_waiter_id === staffId
+    ).length;
+    const activeTableCount = this.tables.filter(
+      (t) =>
+        t.current_waiter_id === staffId &&
+        (t.status === 'OCCUPIED' || t.status === 'PAYMENT_PENDING')
+    ).length;
+
+    const record: WaiterAvailability = {
+      staff_id: staffId,
+      restaurant_id: this.restaurant.id,
+      display_name: resolvedName,
+      availability_status: availabilityStatus,
+      is_on_duty: isOnDuty,
+      active_pending_count: activePendingCount,
+      active_table_count: activeTableCount,
+      last_heartbeat_at: nowIso,
+    };
+
+    this.waiterAvailabilityList = [
+      record,
+      ...this.waiterAvailabilityList.filter((w) => w.staff_id !== staffId),
+    ];
+
+    if (this.isFirebaseMode()) {
+      waiterRoutingService
+        .publishWaiterAvailability({
+          restaurantId: this.restaurant.id,
+          staffId,
+          displayName: resolvedName,
+          availabilityStatus,
+          isOnDuty,
+          activePendingCount,
+          activeTableCount,
+        })
+        .catch(() => {});
+    }
+
+    // If waiter went BUSY or OFFLINE, immediately reroute any pending confirmations assigned to them
+    if (availabilityStatus !== 'AVAILABLE') {
+      this.processPendingOrderRoutingTick();
+    }
+
+    this.notify();
+    return record;
+  }
+
+  public sendWaiterHeartbeat(staffId: string, displayName?: string): WaiterAvailability {
+    const existingPresence = this.waiterAvailabilityList.find((w) => w.staff_id === staffId);
+    const staffObj = this.staff.find((s) => s.id === staffId);
+    const currentStatus: WaiterAvailabilityStatus =
+      existingPresence?.availability_status ||
+      staffObj?.availability_status ||
+      (staffObj?.is_on_duty === false ? 'OFFLINE' : 'AVAILABLE');
+
+    return this.setWaiterAvailability(staffId, currentStatus, displayName);
+  }
+
+  public confirmPendingOrder(orderId: string, actor: ActorIdentity): Order {
+    if (!['waiter', 'counter', 'owner', 'admin', 'master_admin'].includes(actor.role)) {
+      throw new Error('Unauthorized: only authorized staff can confirm pending QR orders.');
+    }
+
+    const order = this.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+    if (order.status !== 'PENDING_CONFIRMATION') {
+      throw new Error(`Order ${order.order_number} is already ${order.status} and cannot be confirmed twice.`);
+    }
+
+    const nowIso = new Date().toISOString();
+    order.status = 'ACCEPTED';
+    order.confirmation_status = 'CONFIRMED';
+    order.confirmed_by_staff_id = actor.staffId;
+    order.confirmed_by_staff_name = actor.name;
+    order.confirmed_at = nowIso;
+    order.waiter_id = order.assigned_waiter_id || actor.staffId;
+    order.escalated_to_owner = false;
+    order.updated_at = nowIso;
+
+    const table = this.tables.find((t) => t.id === order.table_id);
+    if (table) {
+      table.status = 'OCCUPIED';
+      table.updated_at = nowIso;
+    }
+
+    // Prevent duplicate KitchenTicket creation
+    const hasTickets = this.kitchenTickets.some((t) => t.order_id === order.id);
+    if (!hasTickets) {
+      const stationMap: Record<string, OrderItem[]> = {};
+      order.items.forEach((it) => {
+        const stId = it.kitchen_station_id || 'stn-1';
+        if (!stationMap[stId]) stationMap[stId] = [];
+        stationMap[stId].push(it);
+      });
+      if (Object.keys(stationMap).length === 0) {
+        stationMap['stn-1'] = [];
+      }
+
+      Object.entries(stationMap).forEach(([stationId, items], sIdx) => {
+        const station = this.kitchenStations.find((k) => k.id === stationId);
+        const ticket: KitchenTicket = {
+          id: `tkt-${order.id}-${stationId}`,
+          restaurant_id: this.restaurant.id,
+          order_id: order.id,
+          order,
+          station_id: stationId,
+          station,
+          ticket_number: `TKT-${order.order_number}-${sIdx + 1}`,
+          status: 'NEW',
+          items,
+          table_number: table?.table_number || 'T-00',
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+        this.kitchenTickets.unshift(ticket);
+      });
+    }
+
+    this.addNotification({
+      recipient_role: 'kitchen',
+      title: `Confirmed Order: Table ${table?.table_number || 'T-00'}`,
+      message: `${order.order_number} verified by ${actor.name} (${order.items.length} items).`,
+      event_type: 'NEW_ORDER',
+      reference_id: order.id,
+      sound_type: 'CHIME',
+    });
+
+    this.addNotification({
+      recipient_role: 'counter',
+      title: `Order Accepted: Table ${table?.table_number || 'T-00'}`,
+      message: `${order.order_number} (${this.restaurant.currency_symbol}${order.total_amount.toFixed(2)}) — ${order.payment_status || 'UNPAID'}`,
+      event_type: 'ORDER_CONFIRMED',
+      reference_id: order.id,
+      sound_type: 'CHIME',
+    });
+
+    this.emitNotificationEvent('NEW_ORDER', order.id, {
+      order_id: order.id,
+      table_id: order.table_id,
+      table_number: table?.table_number || 'T-00',
+      order_number: order.order_number,
+      waiter_id: order.waiter_id,
+      confirmed_by: actor.name,
+    });
+
+    if (this.isFirebaseMode()) {
+      OrderRepository.confirmPendingOrder({
+        restaurantId: this.restaurant.id,
+        orderId: order.id,
+        staffId: actor.staffId,
+        staffName: actor.name,
+        staffRole: actor.role,
+      }).catch((err) => notificationEventService.reportSyncError('confirmPendingOrder', err));
+    }
+
+    this.notify();
+    return order;
+  }
+
+  public async confirmPendingOrderAsync(orderId: string, actor: ActorIdentity): Promise<Order> {
+    if (!['waiter', 'counter', 'owner', 'admin', 'master_admin'].includes(actor.role)) {
+      throw new Error('Unauthorized: only authorized staff can confirm pending QR orders.');
+    }
+    if (this.isFirebaseMode() && db) {
+      await OrderRepository.confirmPendingOrder({
+        restaurantId: this.restaurant.id,
+        orderId,
+        staffId: actor.staffId,
+        staffName: actor.name,
+        staffRole: actor.role,
+      });
+      const existing = this.orders.find((o) => o.id === orderId);
+      if (existing && existing.status === 'PENDING_CONFIRMATION') {
+        existing.status = 'ACCEPTED';
+        existing.confirmation_status = 'CONFIRMED';
+        existing.confirmed_by_staff_id = actor.staffId;
+        existing.confirmed_by_staff_name = actor.name;
+        existing.confirmed_at = new Date().toISOString();
+      }
+      this.notify(false);
+      return existing!;
+    }
+    return this.confirmPendingOrder(orderId, actor);
+  }
+
+  public rejectPendingOrder(orderId: string, reason: string, actor: ActorIdentity): Order {
+    if (!['waiter', 'counter', 'owner', 'admin', 'master_admin'].includes(actor.role)) {
+      throw new Error('Unauthorized: only staff can reject QR orders.');
+    }
+    const cleanReason = (reason || '').trim();
+    if (cleanReason.length < 3) {
+      throw new Error('Please enter a clear rejection reason (at least 3 characters).');
+    }
+
+    const order = this.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+    if (order.status !== 'PENDING_CONFIRMATION') {
+      throw new Error(`Order ${order.order_number} is already ${order.status}.`);
+    }
+
+    const nowIso = new Date().toISOString();
+    order.status = 'REJECTED';
+    order.confirmation_status = 'REJECTED';
+    order.rejection_reason = cleanReason;
+    order.rejected_by_staff_id = actor.staffId;
+    order.rejected_at = nowIso;
+    order.escalated_to_owner = false;
+    order.updated_at = nowIso;
+
+    // Never dispatch KitchenTickets for rejected orders
+    this.checkAndRevertTableIfNoActiveOrders(order.table_id);
+
+    if (order.device_id) {
+      abuseProtectionService.recordOutcomeSignal({
+        restaurantId: this.restaurant.id,
+        deviceId: order.device_id,
+        outcome: 'REJECTED',
+        tableId: order.table_id,
+        tableNumber: order.table?.table_number,
+        reason: cleanReason,
+        settings: this.settings,
+      });
+    }
+
+    this.emitNotificationEvent('ORDER_REJECTED', order.id, {
+      order_id: order.id,
+      table_id: order.table_id,
+      table_number: order.table?.table_number || 'T-00',
+      order_number: order.order_number,
+      reason: cleanReason,
+    });
+
+    if (this.isFirebaseMode()) {
+      OrderRepository.rejectPendingOrder({
+        restaurantId: this.restaurant.id,
+        orderId: order.id,
+        staffId: actor.staffId,
+        staffName: actor.name,
+        staffRole: actor.role,
+        reason: cleanReason,
+      }).catch((err) => notificationEventService.reportSyncError('rejectPendingOrder', err));
+    }
+
+    this.notify();
+    return order;
+  }
+
+  public async rejectPendingOrderAsync(orderId: string, reason: string, actor: ActorIdentity): Promise<Order> {
+    if (this.isFirebaseMode() && db) {
+      const cleanReason = (reason || '').trim();
+      if (cleanReason.length < 3) {
+        throw new Error('Please enter a clear rejection reason (at least 3 characters).');
+      }
+      await OrderRepository.rejectPendingOrder({
+        restaurantId: this.restaurant.id,
+        orderId,
+        staffId: actor.staffId,
+        staffName: actor.name,
+        staffRole: actor.role,
+        reason: cleanReason,
+      });
+      const existing = this.orders.find((o) => o.id === orderId);
+      if (existing) {
+        existing.status = 'REJECTED';
+        existing.confirmation_status = 'REJECTED';
+        existing.rejection_reason = cleanReason;
+      }
+      this.notify(false);
+      return existing!;
+    }
+    return this.rejectPendingOrder(orderId, reason, actor);
+  }
+
+  public manualAssignPendingOrder(orderId: string, waiterStaffId: string, actor: ActorIdentity): Order {
+    if (!['counter', 'owner', 'admin', 'master_admin', 'waiter'].includes(actor.role)) {
+      throw new Error('Unauthorized to assign waiter.');
+    }
+    const order = this.orders.find((o) => o.id === orderId);
+    if (!order || order.status !== 'PENDING_CONFIRMATION') {
+      throw new Error('Pending order not found.');
+    }
+
+    const rosterEntry = this.getWaiterAvailabilityRoster().find((w) => w.staffId === waiterStaffId);
+    const staffMember = this.staff.find((s) => s.id === waiterStaffId);
+    const waiterName = rosterEntry?.name || staffMember?.name || staffMember?.profile?.full_name || 'Waiter';
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const timeoutSec = Math.max(
+      5,
+      Number(this.settings.waiter_confirm_timeout_seconds ?? DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS)
+    );
+    const attempts = (order.assignment_attempts || 0) + 1;
+    const historyEntry: OrderReassignmentRecord = {
+      attempt: attempts,
+      from_waiter_id: order.assigned_waiter_id || null,
+      from_waiter_name: order.assigned_waiter_name || (order.escalated_to_owner ? 'Owner/Counter Desk' : null),
+      to_waiter_id: waiterStaffId,
+      to_waiter_name: waiterName,
+      reason: `Manually assigned by ${actor.name} (${actor.role})`,
+      timestamp: nowIso,
+    };
+
+    order.assigned_waiter_id = waiterStaffId;
+    order.assigned_waiter_name = waiterName;
+    order.waiter_id = waiterStaffId;
+    order.assignment_attempts = attempts;
+    order.assignment_started_at = nowIso;
+    order.assignment_expires_at = new Date(nowMs + timeoutSec * 1000).toISOString();
+    order.escalated_to_owner = false;
+    order.escalation_reason = null;
+    order.reassignment_history = [...(order.reassignment_history || []), historyEntry];
+    order.updated_at = nowIso;
+
+    if (this.isFirebaseMode()) {
+      OrderRepository.reassignOrEscalatePendingOrder({
+        restaurantId: this.restaurant.id,
+        orderId: order.id,
+        newWaiterId: waiterStaffId,
+        newWaiterName: waiterName,
+        assignmentExpiresAt: order.assignment_expires_at,
+        attempts,
+        historyEntry,
+        escalateToOwner: false,
+      }).catch(() => {});
+    }
+
+    this.notify();
+    return order;
+  }
+
+  public cancelPendingOrderByCustomer(orderId: string, reason = 'Cancelled by customer before kitchen dispatch'): Order {
+    const order = this.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+    if (order.status !== 'PENDING_CONFIRMATION') {
+      throw new Error('This order has already been accepted by staff. Please speak with a waiter to modify it.');
+    }
+
+    const nowIso = new Date().toISOString();
+    order.status = 'CANCELLED';
+    order.confirmation_status = 'CANCELLED';
+    order.rejection_reason = reason;
+    order.updated_at = nowIso;
+
+    if (order.device_id) {
+      abuseProtectionService.recordOutcomeSignal({
+        restaurantId: this.restaurant.id,
+        deviceId: order.device_id,
+        outcome: 'CANCELLED',
+        tableId: order.table_id,
+        tableNumber: order.table?.table_number,
+        reason,
+        settings: this.settings,
+      });
+    }
+
+    if (this.isFirebaseMode()) {
+      OrderRepository.updateOrderStatus(
+        this.restaurant.id,
+        order.id,
+        'CANCELLED',
+        undefined,
+        'customer',
+        reason
+      ).catch(() => {});
+    }
+
+    this.notify();
+    return order;
+  }
+
+  public processPendingOrderRoutingTick(nowMs: number = Date.now()): number {
+    let changesCount = 0;
+    const pendingOrders = this.orders.filter((o) => o.status === 'PENDING_CONFIRMATION');
+    if (pendingOrders.length === 0) return 0;
+
+    pendingOrders.forEach((order) => {
+      const decision = waiterRoutingService.computePendingOrderRoutingDecision({
+        order,
+        staffList: this.staff,
+        waiterPresenceList: this.waiterAvailabilityList,
+        orders: this.orders,
+        tables: this.tables,
+        settings: this.settings,
+        nowMs,
+      });
+
+      if (decision.type === 'NO_CHANGE') return;
+
+      const nowIso = new Date(nowMs).toISOString();
+      if (decision.type === 'EXPIRE_ORDER') {
+        order.status = 'EXPIRED';
+        order.confirmation_status = 'EXPIRED';
+        order.rejection_reason = decision.reason;
+        order.escalated_to_owner = false;
+        order.updated_at = nowIso;
+        changesCount += 1;
+
+        if (order.device_id && !order.assigned_waiter_id) {
+          abuseProtectionService.recordOutcomeSignal({
+            restaurantId: this.restaurant.id,
+            deviceId: order.device_id,
+            outcome: 'ABANDONED',
+            tableId: order.table_id,
+            tableNumber: order.table?.table_number,
+            reason: decision.reason,
+            settings: this.settings,
+          });
+        }
+
+        if (this.isFirebaseMode()) {
+          OrderRepository.expirePendingOrder({
+            restaurantId: this.restaurant.id,
+            orderId: order.id,
+            reason: decision.reason,
+          }).catch(() => {});
+        }
+      } else if (decision.type === 'REASSIGN_WAITER') {
+        order.assigned_waiter_id = decision.newWaiterId;
+        order.assigned_waiter_name = decision.newWaiterName;
+        order.waiter_id = decision.newWaiterId;
+        order.assignment_attempts = decision.attempts;
+        order.assignment_started_at = nowIso;
+        order.assignment_expires_at = decision.assignmentExpiresAt;
+        order.escalated_to_owner = false;
+        order.reassignment_history = [...(order.reassignment_history || []), decision.historyEntry];
+        order.updated_at = nowIso;
+        changesCount += 1;
+
+        this.addNotification({
+          recipient_role: 'waiter',
+          title: `Reassigned QR Order: Table ${order.table?.table_number || 'T-00'}`,
+          message: `${order.order_number} routed to ${decision.newWaiterName}. Please verify & confirm.`,
+          event_type: 'ORDER_CONFIRMATION_NEEDED',
+          reference_id: order.id,
+          sound_type: 'BELL',
+        });
+
+        if (this.isFirebaseMode()) {
+          OrderRepository.reassignOrEscalatePendingOrder({
+            restaurantId: this.restaurant.id,
+            orderId: order.id,
+            newWaiterId: decision.newWaiterId,
+            newWaiterName: decision.newWaiterName,
+            assignmentExpiresAt: decision.assignmentExpiresAt,
+            attempts: decision.attempts,
+            historyEntry: decision.historyEntry,
+            escalateToOwner: false,
+          }).catch(() => {});
+        }
+      } else if (decision.type === 'ESCALATE_OWNER_COUNTER') {
+        order.assigned_waiter_id = null;
+        order.assigned_waiter_name = null;
+        order.escalated_to_owner = true;
+        order.escalated_at = nowIso;
+        order.escalation_reason = decision.reason;
+        order.assignment_attempts = (order.assignment_attempts || 0) + 1;
+        order.reassignment_history = [
+          ...(order.reassignment_history || []),
+          ...(decision.historyEntry ? [decision.historyEntry] : []),
+        ];
+        order.updated_at = nowIso;
+        changesCount += 1;
+
+        this.addNotification({
+          recipient_role: 'counter',
+          title: `Escalated Order: Table ${order.table?.table_number || 'T-00'}`,
+          message: `${order.order_number} requires Counter/Owner approval (${decision.reason}).`,
+          event_type: 'ORDER_ESCALATED',
+          reference_id: order.id,
+          sound_type: 'ALERT',
+        });
+
+        if (this.isFirebaseMode()) {
+          OrderRepository.reassignOrEscalatePendingOrder({
+            restaurantId: this.restaurant.id,
+            orderId: order.id,
+            newWaiterId: null,
+            newWaiterName: null,
+            assignmentExpiresAt: null,
+            attempts: order.assignment_attempts,
+            historyEntry: decision.historyEntry,
+            escalateToOwner: true,
+            escalationReason: decision.reason,
+          }).catch(() => {});
+        }
+      }
+    });
+
+    if (changesCount > 0) {
+      this.notify();
+    }
+    return changesCount;
+  }
+
+  public getCustomerAbuseRecords(): CustomerAbuseRecord[] {
+    return abuseProtectionService.getRecordsForRestaurant(this.restaurant.id);
+  }
+
+  public getAbuseAuditLogs(): AbuseAuditEntry[] {
+    return abuseProtectionService.getAuditLogsForRestaurant(this.restaurant.id);
   }
 
   // ------------------------------------------------------------------
@@ -3603,17 +4526,26 @@ class DatabaseAdapter {
     if (!session) throw new Error('Session not found');
 
     const tableOrders = this.orders.filter(
-      o => o.table_session_id === session.id && o.status !== 'CANCELLED' && o.status !== 'REJECTED'
+      o =>
+        o.table_session_id === session.id &&
+        o.status !== 'CANCELLED' &&
+        o.status !== 'REJECTED' &&
+        o.status !== 'EXPIRED' &&
+        o.status !== 'PENDING_CONFIRMATION'
     );
     const totalAmount = tableOrders.reduce((sum, o) => sum + o.total_amount, 0);
+    const alreadyPaid = this.payments
+      .filter(p => p.table_session_id === session.id && p.payment_status === 'PAID')
+      .reduce((sum, p) => sum + p.amount, 0);
+    const balanceDue = Math.max(0, Math.round((totalAmount - alreadyPaid) * 100) / 100);
 
     const payment: Payment = {
-      id: `pay-${Date.now()}`,
+      id: `pay-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       restaurant_id: this.restaurant.id,
       table_session_id: session.id,
       table_id: session.table_id,
       order_id: tableOrders[0]?.id,
-      amount: totalAmount > 0 ? totalAmount : 350.00,
+      amount: tableOrders.length > 0 ? (balanceDue > 0 ? balanceDue : totalAmount) : 350.00,
       payment_method: params.method,
       payment_status: params.method === 'CASH' ? 'PENDING' : 'PROCESSING',
       gateway_order_id: params.method === 'UPI' ? `rzp_ord_${Date.now()}` : undefined,
@@ -3685,12 +4617,21 @@ class DatabaseAdapter {
     if (!session) throw new Error('Session not found');
 
     const tableOrders = this.orders.filter(
-      o => o.table_session_id === session.id && o.status !== 'CANCELLED' && o.status !== 'REJECTED'
+      o =>
+        o.table_session_id === session.id &&
+        o.status !== 'CANCELLED' &&
+        o.status !== 'REJECTED' &&
+        o.status !== 'EXPIRED' &&
+        o.status !== 'PENDING_CONFIRMATION'
     );
     const totalAmount = tableOrders.reduce((sum, o) => sum + o.total_amount, 0);
+    const alreadyPaid = this.payments
+      .filter(p => p.table_session_id === session.id && p.payment_status === 'PAID')
+      .reduce((sum, p) => sum + p.amount, 0);
+    const balanceDue = Math.max(0, Math.round((totalAmount - alreadyPaid) * 100) / 100);
     const table = this.tables.find(t => t.id === session.table_id);
     const paymentId = `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    const amount = totalAmount > 0 ? totalAmount : 0;
+    const amount = balanceDue > 0 ? balanceDue : 0;
 
     await BillingRepository.initiateCustomerPayment({
       paymentId,
@@ -3735,6 +4676,277 @@ class DatabaseAdapter {
     });
   }
 
+  public getActivePaymentMethodsForCustomer() {
+    const ps = this.paymentSettings;
+    return {
+      payAtCounter: ps.pay_at_counter_enabled !== false,
+      cash: ps.cash_enabled !== false,
+      upiAtCounter: ps.upi_at_counter_enabled !== false && ps.upi_enabled !== false,
+      onlinePrepaid: Boolean(ps.online_prepaid_enabled && ps.upi_enabled),
+      requireAdvancePayment: Boolean(ps.require_advance_payment),
+      upiId: ps.upi_id,
+      merchantName: ps.merchant_name,
+      upiDisplayName: ps.upi_display_name || 'Direct UPI',
+      paymentInstructions: ps.payment_instructions || '',
+    };
+  }
+
+  public getOrderPaymentBreakdown(tableSessionId: string) {
+    const sessionOrders = this.orders.filter(
+      (o) =>
+        o.table_session_id === tableSessionId &&
+        o.status !== 'CANCELLED' &&
+        o.status !== 'REJECTED' &&
+        o.status !== 'EXPIRED' &&
+        o.status !== 'PENDING_CONFIRMATION'
+    );
+    const totalBilled = Math.round(sessionOrders.reduce((sum, o) => sum + Number(o.total_amount || 0), 0) * 100) / 100;
+    const paidPayments = this.payments.filter(
+      (p) => p.table_session_id === tableSessionId && p.payment_status === 'PAID'
+    );
+    const paidAmount = Math.round(paidPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0) * 100) / 100;
+    const balanceDue = Math.max(0, Math.round((totalBilled - paidAmount) * 100) / 100);
+    const paymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' =
+      totalBilled <= 0
+        ? 'UNPAID'
+        : balanceDue <= 0.01
+        ? 'PAID'
+        : paidAmount > 0
+        ? 'PARTIALLY_PAID'
+        : 'UNPAID';
+
+    return {
+      orders: sessionOrders,
+      totalBilled,
+      paidAmount,
+      balanceDue,
+      paymentStatus,
+      payments: paidPayments,
+    };
+  }
+
+  public recordOrderOrSessionPayment(params: {
+    tableSessionId: string;
+    orderId?: string;
+    amount: number;
+    paymentMethod: 'CASH' | 'UPI' | 'CARD';
+    staffId: string;
+    staffName?: string;
+    cashReceivedAmount?: number;
+    transactionRef?: string;
+    idempotencyKey?: string;
+    closeSessionOnFullSettlement?: boolean;
+    notes?: string;
+  }): { payment: Payment; invoice: Invoice; paymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID'; balanceDue: number } {
+    if (params.idempotencyKey) {
+      const existingPay = this.payments.find(
+        (p) => p.idempotency_key === params.idempotencyKey && p.payment_status === 'PAID'
+      );
+      if (existingPay) {
+        const breakdown = this.getOrderPaymentBreakdown(params.tableSessionId);
+        const existingInv = this.invoices.find((i) => i.table_session_id === params.tableSessionId);
+        if (existingInv) {
+          return {
+            payment: existingPay,
+            invoice: existingInv,
+            paymentStatus: breakdown.paymentStatus,
+            balanceDue: breakdown.balanceDue,
+          };
+        }
+      }
+    }
+
+    const session = this.sessions.find((s) => s.id === params.tableSessionId);
+    const breakdownBefore = this.getOrderPaymentBreakdown(params.tableSessionId);
+    const targetTotal = breakdownBefore.totalBilled;
+    if (targetTotal <= 0) {
+      throw new Error('No confirmed orders found for this session to bill.');
+    }
+    if (breakdownBefore.balanceDue <= 0.01) {
+      throw new Error('Bill is already fully paid. Duplicate payment blocked.');
+    }
+
+    const payAmount = Math.round(Number(params.amount) * 100) / 100;
+    if (!Number.isFinite(payAmount) || payAmount <= 0) {
+      throw new Error('Payment amount must be greater than zero.');
+    }
+    if (payAmount > breakdownBefore.balanceDue + 0.01) {
+      throw new Error(
+        `Payment exceeds balance due (${this.restaurant.currency_symbol}${breakdownBefore.balanceDue.toFixed(2)}).`
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const isPartial = payAmount < breakdownBefore.balanceDue - 0.01;
+    const tableId = session?.table_id || breakdownBefore.orders[0]?.table_id || '';
+    const table = this.tables.find((t) => t.id === tableId);
+
+    const payment: Payment = {
+      id: `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      restaurant_id: this.restaurant.id,
+      table_session_id: params.tableSessionId,
+      table_id: tableId,
+      order_id: params.orderId || breakdownBefore.orders[0]?.id,
+      amount: payAmount,
+      payment_method: params.paymentMethod,
+      payment_status: 'PAID',
+      transaction_ref:
+        params.transactionRef ||
+        (params.paymentMethod === 'CASH'
+          ? `CASH-REC-${params.staffId.slice(-4)}-${Date.now().toString().slice(-4)}`
+          : `UPI-CTR-${Date.now().toString().slice(-6)}`),
+      idempotency_key: params.idempotencyKey,
+      is_partial: isPartial,
+      notes: params.notes,
+      cash_received_amount: params.paymentMethod === 'CASH' ? params.cashReceivedAmount : undefined,
+      cash_change_amount:
+        params.paymentMethod === 'CASH' && params.cashReceivedAmount
+          ? Math.max(0, Math.round((params.cashReceivedAmount - payAmount) * 100) / 100)
+          : undefined,
+      confirmed_by_staff_id: params.staffId,
+      confirmed_at: nowIso,
+      created_at: nowIso,
+    };
+
+    this.payments.unshift(payment);
+
+    const breakdownAfter = this.getOrderPaymentBreakdown(params.tableSessionId);
+    const overallStatus = breakdownAfter.paymentStatus;
+
+    // Update payment status strictly independent of kitchen/waiter order status
+    breakdownBefore.orders.forEach((o) => {
+      o.payment_status = overallStatus;
+      o.paid_amount = breakdownAfter.paidAmount;
+      o.balance_due = breakdownAfter.balanceDue;
+      o.updated_at = nowIso;
+    });
+
+    if (params.closeSessionOnFullSettlement && overallStatus === 'PAID') {
+      if (table) {
+        table.status = 'CLEANING';
+        table.updated_at = nowIso;
+      }
+      if (session) {
+        session.status = 'CLOSED';
+        session.closed_at = nowIso;
+      }
+    }
+
+    let invoice = this.invoices.find((i) => i.table_session_id === params.tableSessionId);
+    const subtotal = breakdownBefore.orders.reduce((sum, o) => sum + Number(o.subtotal_amount || 0), 0);
+    const cgst = breakdownBefore.orders.reduce((sum, o) => sum + Number(o.cgst_amount || 0), 0);
+    const sgst = breakdownBefore.orders.reduce((sum, o) => sum + Number(o.sgst_amount || 0), 0);
+
+    if (!invoice) {
+      const invoiceNum = `INV-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${Math.floor(1000 + Math.random() * 9000)}`;
+      invoice = {
+        id: `inv-${Date.now()}`,
+        restaurant_id: this.restaurant.id,
+        invoice_number: invoiceNum,
+        payment_id: payment.id,
+        table_session_id: params.tableSessionId,
+        table_id: tableId,
+        order_id: breakdownBefore.orders[0]?.id,
+        customer_name: breakdownBefore.orders[0]?.customer_name || session?.customer_name || 'Guest',
+        customer_phone: breakdownBefore.orders[0]?.customer_phone || session?.customer_phone,
+        subtotal_amount: subtotal,
+        cgst_rate: this.settings.cgst_rate,
+        cgst_amount: cgst,
+        sgst_rate: this.settings.sgst_rate,
+        sgst_amount: sgst,
+        service_charge_amount: 0,
+        discount_amount: breakdownBefore.orders.reduce((sum, o) => sum + Number(o.discount_amount || 0), 0),
+        total_amount: targetTotal,
+        paid_amount: breakdownAfter.paidAmount,
+        balance_due: breakdownAfter.balanceDue,
+        status: overallStatus === 'PAID' ? 'PAID' : 'PARTIALLY_PAID',
+        payment_method: params.paymentMethod,
+        transaction_ref: payment.transaction_ref,
+        issued_at: nowIso,
+      };
+      this.invoices.unshift(invoice);
+    } else {
+      invoice.payment_id = payment.id;
+      invoice.paid_amount = breakdownAfter.paidAmount;
+      invoice.balance_due = breakdownAfter.balanceDue;
+      invoice.status = overallStatus === 'PAID' ? 'PAID' : 'PARTIALLY_PAID';
+      invoice.payment_method = params.paymentMethod;
+      invoice.transaction_ref = payment.transaction_ref;
+    }
+
+    if (this.isFirebaseMode()) {
+      BillingRepository.generateInvoiceForSession(this.restaurant.id, params.tableSessionId)
+        .then((fi) =>
+          BillingRepository.settlePayment({
+            restaurantId: this.restaurant.id,
+            invoiceId: fi.invoiceId,
+            tableSessionId: params.tableSessionId,
+            tableId,
+            tableNumber: table?.table_number,
+            orderId: payment.order_id,
+            amount: payAmount,
+            paymentMethod: params.paymentMethod,
+            transactionReference: payment.transaction_ref,
+            cashTenderedAmount: params.cashReceivedAmount,
+            verifiedByUserId: params.staffId,
+            idempotencyKey: params.idempotencyKey,
+            closeSessionOnFullSettlement: params.closeSessionOnFullSettlement,
+          })
+        )
+        .catch((err) => notificationEventService.reportSyncError('recordOrderOrSessionPayment', err));
+    }
+
+    this.notify();
+    return {
+      payment,
+      invoice,
+      paymentStatus: overallStatus,
+      balanceDue: breakdownAfter.balanceDue,
+    };
+  }
+
+  public async recordOrderOrSessionPaymentAsync(params: {
+    tableSessionId: string;
+    orderId?: string;
+    amount: number;
+    paymentMethod: 'CASH' | 'UPI' | 'CARD';
+    staffId: string;
+    staffName?: string;
+    cashReceivedAmount?: number;
+    transactionRef?: string;
+    idempotencyKey?: string;
+    closeSessionOnFullSettlement?: boolean;
+    notes?: string;
+  }) {
+    if (this.isFirebaseMode() && db) {
+      const localResult = this.recordOrderOrSessionPayment({
+        ...params,
+      });
+      const fi = await BillingRepository.generateInvoiceForSession(
+        this.restaurant.id,
+        params.tableSessionId
+      );
+      const table = this.tables.find((t) => t.id === localResult.payment.table_id);
+      await BillingRepository.settlePayment({
+        restaurantId: this.restaurant.id,
+        invoiceId: fi.invoiceId,
+        tableSessionId: params.tableSessionId,
+        tableId: localResult.payment.table_id,
+        tableNumber: table?.table_number,
+        orderId: localResult.payment.order_id,
+        amount: localResult.payment.amount,
+        paymentMethod: params.paymentMethod,
+        transactionReference: localResult.payment.transaction_ref,
+        cashTenderedAmount: params.cashReceivedAmount,
+        verifiedByUserId: params.staffId,
+        idempotencyKey: params.idempotencyKey,
+        closeSessionOnFullSettlement: params.closeSessionOnFullSettlement,
+      });
+      return localResult;
+    }
+    return this.recordOrderOrSessionPayment(params);
+  }
+
   public confirmPayment(params: {
     paymentId: string;
     staffId: string;
@@ -3755,16 +4967,16 @@ class DatabaseAdapter {
       payment.cash_change_amount = params.cashReceivedAmount - payment.amount;
     }
 
-    // Update orders in this session
+    // Update orders in this session without overwriting active kitchen fulfillment status if retainOccupied
     const sessionOrders = this.orders.filter(o => o.table_session_id === payment.table_session_id);
     const table = this.tables.find(t => t.id === payment.table_id);
     const session = this.sessions.find(s => s.id === payment.table_session_id);
 
     if (params.retainOccupied) {
-      // Retain table OCCUPIED while guests are finishing meal/dessert.
-      // Payment status is marked PAID on all orders.
       sessionOrders.forEach(o => {
         o.payment_status = 'PAID';
+        o.paid_amount = o.total_amount;
+        o.balance_due = 0;
         o.updated_at = new Date().toISOString();
       });
       if (table) {
@@ -3777,10 +4989,11 @@ class DatabaseAdapter {
         }
       }
     } else {
-      // Standard settlement: transition table to CLEANING and close dining session
       sessionOrders.forEach(o => {
         o.status = 'COMPLETED';
         o.payment_status = 'PAID';
+        o.paid_amount = o.total_amount;
+        o.balance_due = 0;
         o.updated_at = new Date().toISOString();
       });
 
@@ -3825,6 +5038,9 @@ class DatabaseAdapter {
       service_charge_amount: 0,
       discount_amount: 0,
       total_amount: payment.amount,
+      paid_amount: payment.amount,
+      balance_due: 0,
+      status: 'PAID',
       payment_method: payment.payment_method,
       transaction_ref: params.transactionRef || (payment.payment_method === 'CASH' ? `CASH-REC-${params.staffId.slice(-4)}` : `UPI-TXN-${Date.now()}`),
       issued_at: new Date().toISOString(),
@@ -3875,6 +5091,7 @@ class DatabaseAdapter {
             transactionReference: invoice.transaction_ref,
             cashTenderedAmount: params.cashReceivedAmount,
             verifiedByUserId: params.staffId,
+            closeSessionOnFullSettlement: !params.retainOccupied,
           })
         )
         .catch((err) => notificationEventService.reportSyncError('confirmPayment', err));
@@ -4322,6 +5539,11 @@ class DatabaseAdapter {
           'TABLE_CLEANING',
           'TABLE_AVAILABLE',
           'URGENT_ASSISTANCE',
+          'ORDER_CONFIRMATION_NEEDED',
+          'ORDER_CONFIRMED',
+          'ORDER_REJECTED',
+          'ORDER_EXPIRED',
+          'ORDER_ESCALATED',
         ].includes(persistentType)
       ) {
         notificationEventService
@@ -4382,11 +5604,15 @@ class DatabaseAdapter {
           qrImageUrl: this.paymentSettings.qr_image_url,
           upiEnabled: this.paymentSettings.upi_enabled,
           cashEnabled: this.paymentSettings.cash_enabled,
+          payAtCounterEnabled: this.paymentSettings.pay_at_counter_enabled,
+          upiAtCounterEnabled: this.paymentSettings.upi_at_counter_enabled,
+          onlinePrepaidEnabled: this.paymentSettings.online_prepaid_enabled,
+          requireAdvancePayment: this.paymentSettings.require_advance_payment,
           manualVerificationEnabled: this.paymentSettings.manual_verification_enabled,
           requireTransactionRef: this.paymentSettings.require_transaction_ref,
           paymentInstructions: this.paymentSettings.payment_instructions,
           upiDisplayName: this.paymentSettings.upi_display_name,
-        },
+        } as any,
       }).catch((err) => notificationEventService.reportSyncError('updatePaymentSettings', err));
     }
     return this.paymentSettings;
@@ -6174,12 +7400,22 @@ class DatabaseAdapter {
           loyaltyStampsForReward: this.settings.loyalty_stamps_for_reward,
           loyaltyRewardName: this.settings.loyalty_reward_name,
           autoAcceptOrders: this.settings.auto_accept_orders,
+          requireWaiterConfirmation: this.settings.require_waiter_confirmation ?? true,
+          waiterConfirmTimeoutSeconds:
+            this.settings.waiter_confirm_timeout_seconds ?? DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS,
+          pendingOrderExpireMinutes:
+            this.settings.pending_order_expire_minutes ?? DEFAULT_PENDING_ORDER_EXPIRE_MINUTES,
           voiceEnabled: this.voiceSettings.voice_enabled,
           voiceLanguage: this.voiceSettings.language,
           soundVolume: this.voiceSettings.volume,
           waiterEscalationTimeoutSeconds: this.settings.waiter_escalation_timeout_seconds || 60,
           backupWaiterId: this.settings.backup_waiter_id,
-        },
+          abuseDetectionEnabled: this.settings.abuse_detection_enabled ?? true,
+          abuseFlagThreshold: this.settings.abuse_flag_threshold ?? 35,
+          abuseTempRestrictThreshold: this.settings.abuse_temp_restrict_threshold ?? 70,
+          abuseTempRestrictMinutes: this.settings.abuse_temp_restrict_minutes ?? 15,
+          maxOrdersPerDeviceWindow: this.settings.max_orders_per_device_window ?? 5,
+        } as any,
       }).catch((err) => notificationEventService.reportSyncError('updateSettings', err));
     }
     this.notify();

@@ -71,6 +71,8 @@ export const TableStatusBadge: React.FC<{ status: TableStatus }> = ({ status }) 
 
 export const OrderStatusBadge: React.FC<{ status: OrderStatus | KitchenTicketStatus }> = ({ status }) => {
   switch (status) {
+    case 'PENDING_CONFIRMATION':
+      return <Badge variant="warning" dot>Awaiting Confirmation</Badge>;
     case 'PLACED':
     case 'NEW':
       return <Badge variant="warning" dot>New Ticket</Badge>;
@@ -90,6 +92,9 @@ export const OrderStatusBadge: React.FC<{ status: OrderStatus | KitchenTicketSta
     case 'COMPLETED':
       return <Badge variant="default">Completed</Badge>;
     case 'REJECTED':
+      return <Badge variant="danger">Rejected</Badge>;
+    case 'EXPIRED':
+      return <Badge variant="danger">Expired</Badge>;
     case 'CANCELLED':
       return <Badge variant="danger">Cancelled</Badge>;
     default:
@@ -101,6 +106,10 @@ export const PaymentStatusBadge: React.FC<{ status: PaymentStatus }> = ({ status
   switch (status) {
     case 'PAID':
       return <Badge variant="success" dot>Paid</Badge>;
+    case 'PARTIALLY_PAID':
+      return <Badge variant="warning" dot>Partially Paid</Badge>;
+    case 'UNPAID':
+      return <Badge variant="danger" dot>Unpaid</Badge>;
     case 'PENDING':
       return <Badge variant="warning" dot>Payment Pending</Badge>;
     case 'PROCESSING':
@@ -108,6 +117,7 @@ export const PaymentStatusBadge: React.FC<{ status: PaymentStatus }> = ({ status
     case 'FAILED':
       return <Badge variant="danger" dot>Failed</Badge>;
     case 'REFUNDED':
+    case 'PARTIALLY_REFUNDED':
       return <Badge variant="default">Refunded</Badge>;
     default:
       return <Badge>{status}</Badge>;

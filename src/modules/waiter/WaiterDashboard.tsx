@@ -11,11 +11,12 @@ import {
   LoyaltyReward,
   Customer,
   TableStatus,
+  WaiterAvailabilityStatus,
 } from '../../types';
 import { StaffLayout } from '../../components/layout/StaffLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
-import { TableStatusBadge, OrderStatusBadge } from '../../components/ui/Badge';
+import { TableStatusBadge, OrderStatusBadge, PaymentStatusBadge } from '../../components/ui/Badge';
 import { formatTime, formatDate, formatDateTime } from '../../utils/date';
 import { formatCurrency } from '../../utils/currency';
 import {
@@ -40,6 +41,9 @@ import {
   Radio,
   Sliders,
   Shield,
+  ShieldAlert,
+  UserCheck,
+  X,
 } from 'lucide-react';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
 
@@ -95,6 +99,13 @@ export const WaiterDashboard: React.FC = () => {
   const [selectedOrderForModal, setSelectedOrderForModal] = useState<Order | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  // Live availability, one-tap QR confirmation & rejection modal state
+  const [waiterAvailability, setWaiterAvailability] = useState<WaiterAvailabilityStatus>('AVAILABLE');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [confirmBusyId, setConfirmBusyId] = useState<string | null>(null);
+  const [rejectingOrder, setRejectingOrder] = useState<Order | null>(null);
+  const [rejectionReason, setRejectionReason] = useState<string>('Guest requested table/order cancellation');
+
   // Set of call IDs already announced to prevent duplicate audio/voice on re-renders
   const notifiedCallIdsRef = useRef<Set<string>>(new Set());
   const notifiedReadyTicketIdsRef = useRef<Set<string>>(new Set());
@@ -105,6 +116,12 @@ export const WaiterDashboard: React.FC = () => {
       setTables([...dbAdapter.getTables()]);
       setOrders([...dbAdapter.getOrders()]);
       setWaiterCalls([...dbAdapter.getWaiterCalls()]);
+      const rosterEntry = dbAdapter
+        .getWaiterAvailabilityRoster()
+        .find((w) => w.staffId === currentWaiterId);
+      if (rosterEntry) {
+        setWaiterAvailability(rosterEntry.availabilityStatus);
+      }
       const readyList = dbAdapter
         .getKitchenTickets()
         .filter((t) => t.status === 'READY' || (t.status as any) === 'READY_FOR_HANDOVER');
@@ -153,13 +170,24 @@ export const WaiterDashboard: React.FC = () => {
     };
   }, [currentProfile?.restaurant_id, isAdminOrSupervisor, currentWaiterId]);
 
-  // Periodic automatic escalation check
+  // Periodic automatic escalation & smart pending-order routing checks
   useEffect(() => {
-    const interval = setInterval(() => {
+    dbAdapter.sendWaiterHeartbeat(currentWaiterId, currentWaiterName);
+    const callInterval = setInterval(() => {
       dbAdapter.checkAndEscalateWaiterCalls();
     }, 15000);
-    return () => clearInterval(interval);
-  }, []);
+    const heartbeatInterval = setInterval(() => {
+      dbAdapter.sendWaiterHeartbeat(currentWaiterId, currentWaiterName);
+    }, 25000);
+    const routingInterval = setInterval(() => {
+      dbAdapter.processPendingOrderRoutingTick();
+    }, 5000);
+    return () => {
+      clearInterval(callInterval);
+      clearInterval(heartbeatInterval);
+      clearInterval(routingInterval);
+    };
+  }, [currentWaiterId, currentWaiterName]);
 
   // Realtime audio chime and voice announcement listener (never drops pending calls on mount)
   useEffect(() => {
@@ -221,7 +249,25 @@ export const WaiterDashboard: React.FC = () => {
     return true;
   });
 
-  const activeOrders = orders.filter((o) => o.status !== 'COMPLETED' && o.status !== 'CANCELLED');
+  const activeOrders = orders.filter(
+    (o) =>
+      o.status !== 'COMPLETED' &&
+      o.status !== 'CANCELLED' &&
+      o.status !== 'REJECTED' &&
+      o.status !== 'EXPIRED'
+  );
+
+  // Incoming unverified QR orders waiting for one-tap Waiter Accept/Reject
+  const pendingConfirmOrders = orders.filter((o) => {
+    if (o.status !== 'PENDING_CONFIRMATION') return false;
+    return isAdminOrSupervisor || !o.assigned_waiter_id || o.assigned_waiter_id === currentWaiterId;
+  });
+
+  useEffect(() => {
+    if (pendingConfirmOrders.length === 0) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [pendingConfirmOrders.length]);
 
   // Filter incoming new orders for waiter acknowledgement (Module 4)
   const newPlacedOrders = orders.filter((o) => {
@@ -238,6 +284,76 @@ export const WaiterDashboard: React.FC = () => {
     }
     return true;
   });
+
+  const handleSetAvailability = (status: WaiterAvailabilityStatus) => {
+    setWaiterAvailability(status);
+    dbAdapter.setWaiterAvailability(currentWaiterId, status, currentWaiterName);
+    setActionFeedback({
+      type: 'success',
+      message:
+        status === 'AVAILABLE'
+          ? 'Your status is AVAILABLE — eligible for new QR table orders.'
+          : status === 'BUSY'
+          ? 'Your status is BUSY — incoming QR orders are routed to available colleagues.'
+          : 'Your status is OFFLINE — pending orders have been reassigned.',
+    });
+  };
+
+  const handleAcceptPendingOrder = async (order: Order) => {
+    setConfirmBusyId(order.id);
+    setActionFeedback(null);
+    try {
+      await dbAdapter.confirmPendingOrderAsync(order.id, {
+        staffId: currentWaiterId,
+        name: currentWaiterName,
+        role: isAdminOrSupervisor ? 'admin' : 'waiter',
+      });
+      setActionFeedback({
+        type: 'success',
+        message: `Order ${order.order_number} confirmed & dispatched to Kitchen!`,
+      });
+    } catch (err: unknown) {
+      setActionFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not confirm order.',
+      });
+    } finally {
+      setConfirmBusyId(null);
+    }
+  };
+
+  const handleConfirmRejectPendingOrder = async () => {
+    if (!rejectingOrder) return;
+    const reason = rejectionReason.trim();
+    if (reason.length < 3) {
+      setActionFeedback({
+        type: 'error',
+        message: 'Please provide a clear rejection reason (at least 3 characters).',
+      });
+      return;
+    }
+    setConfirmBusyId(rejectingOrder.id);
+    try {
+      await dbAdapter.rejectPendingOrderAsync(rejectingOrder.id, reason, {
+        staffId: currentWaiterId,
+        name: currentWaiterName,
+        role: isAdminOrSupervisor ? 'admin' : 'waiter',
+      });
+      setActionFeedback({
+        type: 'success',
+        message: `Order ${rejectingOrder.order_number} rejected (kitchen not notified).`,
+      });
+      setRejectingOrder(null);
+      setRejectionReason('Guest requested table/order cancellation');
+    } catch (err: unknown) {
+      setActionFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not reject order.',
+      });
+    } finally {
+      setConfirmBusyId(null);
+    }
+  };
 
   const handleAcknowledgeOrder = (orderId: string) => {
     setAcknowledgedOrderIds((prev) => new Set([...prev, orderId]));
@@ -402,7 +518,29 @@ export const WaiterDashboard: React.FC = () => {
       }
       activeRole="waiter"
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap justify-end">
+          {/* Live Waiter Availability Status Switcher */}
+          <div className="flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-xl p-1 text-[11px] font-bold">
+            {(['AVAILABLE', 'BUSY', 'OFFLINE'] as WaiterAvailabilityStatus[]).map((statusOption) => (
+              <button
+                key={statusOption}
+                type="button"
+                onClick={() => handleSetAvailability(statusOption)}
+                className={`px-2 py-1 rounded-lg transition-all ${
+                  waiterAvailability === statusOption
+                    ? statusOption === 'AVAILABLE'
+                      ? 'bg-emerald-600 text-white'
+                      : statusOption === 'BUSY'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-slate-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {statusOption === 'AVAILABLE' ? 'Available' : statusOption === 'BUSY' ? 'Busy' : 'Offline'}
+              </button>
+            ))}
+          </div>
+
           {isAdminOrSupervisor && (
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold">
               <Shield className="w-3.5 h-3.5 text-amber-400" />
@@ -501,6 +639,130 @@ export const WaiterDashboard: React.FC = () => {
             <span>Reward Verification</span>
           </button>
         </div>
+
+        {/* ============================================================== */}
+        {/* ONE-TAP QR ORDER APPROVAL QUEUE (PENDING_CONFIRMATION)         */}
+        {/* ============================================================== */}
+        {pendingConfirmOrders.length > 0 && (
+          <div className="bg-amber-950/50 border-2 border-amber-500/70 rounded-3xl p-5 shadow-elevated space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-amber-500/30">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                  <UserCheck className="w-5 h-5 animate-pulse" />
+                </div>
+                <div>
+                  <h3 className="font-black text-base uppercase tracking-wider text-amber-300">
+                    Pending QR Order Approvals ({pendingConfirmOrders.length})
+                  </h3>
+                  <p className="text-xs text-amber-200/80">
+                    One-tap Accept dispatches directly to Kitchen & marks table occupied. Unconfirmed orders reassign automatically on timeout.
+                  </p>
+                </div>
+              </div>
+              <span className="text-[11px] font-mono text-amber-300 font-bold bg-amber-500/20 px-2.5 py-1 rounded-lg self-start sm:self-auto">
+                No Kitchen Ticket Until Accepted
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {pendingConfirmOrders.map((ord) => {
+                const summary = ord.items.map((i) => `${i.quantity}x ${i.item_name}`).join(', ');
+                const expiresMs = ord.assignment_expires_at ? new Date(ord.assignment_expires_at).getTime() : 0;
+                const secondsLeft = expiresMs > 0 ? Math.max(0, Math.ceil((expiresMs - nowMs) / 1000)) : null;
+                const isFlagged = ord.risk_level && ord.risk_level !== 'NORMAL';
+
+                return (
+                  <div
+                    key={ord.id}
+                    className={`bg-slate-900 rounded-2xl p-4 space-y-3 border-2 shadow-md ${
+                      isFlagged ? 'border-red-500/70' : 'border-amber-500/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="px-2.5 py-1 rounded bg-amber-500/20 text-amber-300 font-black text-xs">
+                        Table {ord.table?.table_number || (ord as any).table_number || 'T-00'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {ord.escalated_to_owner ? (
+                          <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-black uppercase">
+                            Escalated
+                          </span>
+                        ) : secondsLeft !== null ? (
+                          <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 text-[10px] font-mono font-bold">
+                            {secondsLeft > 0 ? `${secondsLeft}s left` : 'Reassigning...'}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {isFlagged && (
+                      <div className="p-2 rounded-xl bg-red-950/60 border border-red-700/60 text-red-200 text-[11px] flex items-center gap-1.5 font-semibold">
+                        <ShieldAlert className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                        <span>Flagged Device ({ord.risk_level}) — Verify table guest before accepting</span>
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="text-white font-bold">{ord.order_number}</span>
+                        <span className="text-green-400 font-extrabold">{formatCurrency(ord.total_amount)}</span>
+                      </div>
+                      <p className="text-xs text-slate-300 line-clamp-2">
+                        <span className="font-semibold text-slate-400">Items: </span>
+                        {summary}
+                      </p>
+                      <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1">
+                        <span>
+                          Pay Mode:{' '}
+                          <strong className="text-slate-200">
+                            {(ord.preferred_payment_mode || 'PAY_AT_COUNTER').replace(/_/g, ' ')}
+                          </strong>
+                        </span>
+                        <span>
+                          Assigned:{' '}
+                          <strong className="text-amber-300">
+                            {ord.assigned_waiter_name || ord.assigned_waiter_id || 'Escalated Desk'}
+                          </strong>
+                        </span>
+                      </div>
+                      {ord.special_notes && (
+                        <p className="text-[10px] text-amber-300/90 italic mt-1 bg-amber-950/30 p-1.5 rounded">
+                          Note: {ord.special_notes}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800">
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        className="text-xs py-1.5"
+                        disabled={confirmBusyId === ord.id}
+                        leftIcon={<X className="w-3.5 h-3.5" />}
+                        onClick={() => {
+                          setRejectingOrder(ord);
+                          setRejectionReason('Guest not at table / unconfirmed order');
+                        }}
+                      >
+                        Reject
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="success"
+                        className="text-xs py-1.5 font-extrabold"
+                        disabled={confirmBusyId === ord.id}
+                        leftIcon={<Check className="w-3.5 h-3.5" />}
+                        onClick={() => handleAcceptPendingOrder(ord)}
+                      >
+                        Accept Order
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* ============================================================== */}
         {/* NEW CUSTOMER ORDER ALERT CARD (MODULE 4)                       */}
@@ -1139,7 +1401,10 @@ export const WaiterDashboard: React.FC = () => {
                     >
                       <div className="flex items-center justify-between">
                         <strong className="text-brand-orange font-mono">{ord.order_number}</strong>
-                        <OrderStatusBadge status={ord.status} />
+                        <div className="flex items-center gap-1.5">
+                          <PaymentStatusBadge status={ord.payment_status || 'UNPAID'} />
+                          <OrderStatusBadge status={ord.status} />
+                        </div>
                       </div>
                       <div className="space-y-1">
                         {ord.items.map((i) => (
@@ -1531,6 +1796,50 @@ export const WaiterDashboard: React.FC = () => {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Reject Pending QR Order Modal */}
+      <Modal
+        isOpen={Boolean(rejectingOrder)}
+        onClose={() => setRejectingOrder(null)}
+        title={rejectingOrder ? `Reject QR Order ${rejectingOrder.order_number}` : 'Reject Order'}
+        description="Rejected orders never reach the Kitchen. Provide a brief reason for the customer."
+      >
+        <div className="space-y-4 text-xs">
+          <div>
+            <label className="block font-bold text-slate-300 mb-1.5">Rejection Reason (required)</label>
+            <select
+              value={rejectionReason}
+              onChange={(e) => setRejectionReason(e.target.value)}
+              className="w-full p-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs mb-2"
+            >
+              <option value="Guest not at table / unconfirmed order">Guest not at table / unconfirmed order</option>
+              <option value="Item temporarily unavailable in kitchen">Item temporarily unavailable in kitchen</option>
+              <option value="Duplicate order request from same table">Duplicate order request from same table</option>
+              <option value="Guest asked waiter to cancel request">Guest asked waiter to cancel request</option>
+            </select>
+            <input
+              type="text"
+              value={rejectionReason}
+              onChange={(e) => setRejectionReason(e.target.value)}
+              placeholder="Or type custom reason..."
+              className="w-full p-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="outline" onClick={() => setRejectingOrder(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={rejectionReason.trim().length < 3 || Boolean(confirmBusyId)}
+              onClick={handleConfirmRejectPendingOrder}
+            >
+              Confirm Rejection
+            </Button>
+          </div>
+        </div>
       </Modal>
     </StaffLayout>
   );
