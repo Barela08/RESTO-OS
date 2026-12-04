@@ -7,7 +7,7 @@ import { StaffLayout } from '../../components/layout/StaffLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { audioService } from '../../services/audioService';
-import { isFirebaseConfigured } from '../../lib/firebase';
+import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
 import {
   ChefHat,
@@ -44,16 +44,33 @@ export const KitchenDashboard: React.FC = () => {
         incomingNew.forEach((t) => notifiedTicketIdsRef.current.add(t.id));
         isInitialMountRef.current = false;
       } else {
-        let hasFreshNew = false;
-        incomingNew.forEach((t) => {
-          if (!notifiedTicketIdsRef.current.has(t.id)) {
-            notifiedTicketIdsRef.current.add(t.id);
-            hasFreshNew = true;
+        const freshNewTickets = incomingNew.filter((t) => !notifiedTicketIdsRef.current.has(t.id));
+        freshNewTickets.forEach((t) => {
+          notifiedTicketIdsRef.current.add(t.id);
+          const dedupKey = t.order_id ? `evt_NEW_ORDER_${t.order_id}` : `ev-kds-${t.id}`;
+          if (voiceAnnouncementService.hasAnnounced(dedupKey)) return;
+          voiceAnnouncementService.markAnnounced(dedupKey);
+          const currentVoice = dbAdapter.getVoiceSettings();
+          if (currentVoice.sound_enabled !== false) {
+            audioService.playNewOrderChime();
           }
+          voiceAnnouncementService.processNotificationEvent(
+            {
+              id: `ev-kds-${t.id}`,
+              restaurant_id: t.restaurant_id,
+              event_type: 'NEW_ORDER',
+              reference_id: t.order_id || t.id,
+              event_payload: {
+                table_number: t.table_number,
+                ticket_number: t.ticket_number,
+                order_id: t.order_id,
+              },
+              created_at: new Date().toISOString(),
+            },
+            { ...currentVoice, sound_enabled: false },
+            'kitchen'
+          );
         });
-        if (hasFreshNew && !isFirebaseConfigured()) {
-          audioService.playNewOrderChime();
-        }
       }
     };
 

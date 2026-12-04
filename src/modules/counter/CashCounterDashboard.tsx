@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { audioService } from '../../services/audioService';
+import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { useAuthStore } from '../../store/authStore';
-import { isFirebaseConfigured } from '../../lib/firebase';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
 import {
   Order,
@@ -116,16 +116,32 @@ export const CashCounterDashboard: React.FC = () => {
         currentOrders.forEach((o) => notifiedCounterOrderIdsRef.current.add(o.id));
         isInitialCounterMountRef.current = false;
       } else {
-        let hasNewOrder = false;
-        currentOrders.forEach((o) => {
-          if (!notifiedCounterOrderIdsRef.current.has(o.id)) {
-            notifiedCounterOrderIdsRef.current.add(o.id);
-            hasNewOrder = true;
+        const freshOrders = currentOrders.filter((o) => !notifiedCounterOrderIdsRef.current.has(o.id));
+        freshOrders.forEach((o) => {
+          notifiedCounterOrderIdsRef.current.add(o.id);
+          const dedupKey = `evt_NEW_ORDER_${o.id}`;
+          if (voiceAnnouncementService.hasAnnounced(dedupKey)) return;
+          voiceAnnouncementService.markAnnounced(dedupKey);
+          const currentVoice = dbAdapter.getVoiceSettings();
+          if (currentVoice.sound_enabled !== false) {
+            audioService.playCounterChime();
           }
+          voiceAnnouncementService.processNotificationEvent(
+            {
+              id: `ev-ctr-${o.id}`,
+              restaurant_id: o.restaurant_id,
+              event_type: 'NEW_ORDER',
+              reference_id: o.id,
+              event_payload: {
+                table_number: o.table?.table_number || o.table_id,
+                order_id: o.id,
+              },
+              created_at: new Date().toISOString(),
+            },
+            { ...currentVoice, sound_enabled: false },
+            'counter'
+          );
         });
-        if (hasNewOrder && !isFirebaseConfigured()) {
-          audioService.playCounterChime();
-        }
       }
     };
     updateData();

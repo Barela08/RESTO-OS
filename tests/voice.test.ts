@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { dbAdapter } from '../src/services/databaseAdapter';
 import { voiceAnnouncementService } from '../src/services/voiceAnnouncementService';
+import { notificationEventService } from '../src/services/firebase/notificationEventService';
 import { VoiceSettings, NotificationEvent } from '../src/types';
 
 describe('Module 1 Acceptance Tests: Smart Voice Announcement System', () => {
@@ -136,5 +137,42 @@ describe('Module 1 Acceptance Tests: Smart Voice Announcement System', () => {
     };
     const historicalCall = voiceAnnouncementService.processNotificationEvent(historicalEvent, settings, 'counter');
     expect(historicalCall).toBe(false);
+  });
+
+  it('VOICE-06: Routes bell chimes and voice announcements to Admin/Owner supervisory stations while keeping Customer silent', () => {
+    const adminWaiterCall = notificationEventService.getRoutingPolicy('CALL_WAITER', 'admin');
+    expect(adminWaiterCall.sound).toBe('WAITER_BELL');
+    expect(adminWaiterCall.voiceAnnounce).toBe(true);
+
+    const adminNewOrder = notificationEventService.getRoutingPolicy('NEW_ORDER', 'admin');
+    expect(adminNewOrder.sound).toBe('KITCHEN_CHIME');
+    expect(adminNewOrder.voiceAnnounce).toBe(true);
+
+    const adminBill = notificationEventService.getRoutingPolicy('REQUEST_BILL', 'owner');
+    expect(adminBill.sound).toBe('COUNTER_CHIME');
+    expect(adminBill.voiceAnnounce).toBe(true);
+
+    const customerWaiterCall = notificationEventService.getRoutingPolicy('CALL_WAITER', 'customer');
+    expect(customerWaiterCall.sound).toBe('NONE');
+    expect(customerWaiterCall.voiceAnnounce).toBe(false);
+  });
+
+  it('VOICE-07: Supervisor mode announces table waiter calls assigned to floor waiters without dropping them', () => {
+    const settings = dbAdapter.getVoiceSettings();
+    const event: NotificationEvent = {
+      id: `ev-sup-${Date.now()}`,
+      restaurant_id: 'rest-001-main',
+      event_type: 'CALL_WAITER',
+      event_payload: { table_number: 'T-01', waiter_id: 'st-wtr-1' },
+      created_at: new Date().toISOString(),
+    };
+
+    const announced = voiceAnnouncementService.processNotificationEvent(
+      event,
+      settings,
+      'admin',
+      'adm-supervisor'
+    );
+    expect(announced).toBe(true);
   });
 });

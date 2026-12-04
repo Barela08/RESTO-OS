@@ -42,7 +42,6 @@ import {
   Shield,
 } from 'lucide-react';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
-import { isFirebaseConfigured } from '../../lib/firebase';
 
 export const WaiterDashboard: React.FC = () => {
   const [tables, setTables] = useState<RestaurantTable[]>([]);
@@ -116,17 +115,34 @@ export const WaiterDashboard: React.FC = () => {
         readyList.forEach((t) => notifiedReadyTicketIdsRef.current.add(t.id));
         isInitialTicketMountRef.current = false;
       } else {
-        let hasNewReady = false;
-        readyList.forEach((t) => {
-          if (!notifiedReadyTicketIdsRef.current.has(t.id)) {
-            notifiedReadyTicketIdsRef.current.add(t.id);
-            hasNewReady = true;
+        const freshReadyTickets = readyList.filter((t) => !notifiedReadyTicketIdsRef.current.has(t.id));
+        freshReadyTickets.forEach((t) => {
+          notifiedReadyTicketIdsRef.current.add(t.id);
+          const dedupKey = t.order_id ? `evt_ORDER_READY_${t.order_id}` : `ev-ready-${t.id}`;
+          if (voiceAnnouncementService.hasAnnounced(dedupKey)) return;
+          voiceAnnouncementService.markAnnounced(dedupKey);
+          const currentVoice = dbAdapter.getVoiceSettings();
+          if (currentVoice.sound_enabled !== false) {
+            audioService.playWaiterCallBell();
+            audioService.vibrate([250, 100, 250]);
           }
+          voiceAnnouncementService.processNotificationEvent(
+            {
+              id: `ev-ready-${t.id}`,
+              restaurant_id: t.restaurant_id,
+              event_type: 'ORDER_READY',
+              reference_id: t.order_id || t.id,
+              event_payload: {
+                table_number: t.table_number,
+                ticket_number: t.ticket_number,
+                order_id: t.order_id,
+              },
+              created_at: new Date().toISOString(),
+            },
+            { ...currentVoice, sound_enabled: false },
+            isAdminOrSupervisor ? 'admin' : 'waiter'
+          );
         });
-        if (hasNewReady && !isFirebaseConfigured()) {
-          audioService.playWaiterCallBell();
-          audioService.vibrate([250, 100, 250]);
-        }
       }
     };
     updateState();
@@ -155,22 +171,30 @@ export const WaiterDashboard: React.FC = () => {
     });
 
     if (myNewCalls.length > 0) {
-      // Mark all new calls as announced
-      myNewCalls.forEach((call) => {
+      const callToAnnounce = myNewCalls.find((call) => {
         notifiedCallIdsRef.current.add(call.id);
+        const dedupKey = `evt_${call.request_type === 'REQUEST_BILL' ? 'REQUEST_BILL' : 'CALL_WAITER'}_${call.id}`;
+        return !voiceAnnouncementService.hasAnnounced(dedupKey);
       });
 
-      if (!isFirebaseConfigured()) {
-        // Play bell alert sound + vibrate on mobile when operating offline
-        audioService.playWaiterCallBell();
-        audioService.vibrate([250, 100, 250]);
+      myNewCalls.forEach((call) => notifiedCallIdsRef.current.add(call.id));
 
-        const callToAnnounce = myNewCalls[0];
-        voiceAnnouncementService.announceEvent(
+      if (callToAnnounce) {
+        const evtType = callToAnnounce.request_type === 'REQUEST_BILL' ? 'REQUEST_BILL' : 'CALL_WAITER';
+        const dedupKey = `evt_${evtType}_${callToAnnounce.id}`;
+        voiceAnnouncementService.markAnnounced(dedupKey);
+
+        const currentVoice = dbAdapter.getVoiceSettings();
+        if (currentVoice.sound_enabled !== false) {
+          audioService.playWaiterCallBell();
+          audioService.vibrate([250, 100, 250]);
+        }
+
+        voiceAnnouncementService.processNotificationEvent(
           {
             id: `ev-${callToAnnounce.id}`,
             restaurant_id: callToAnnounce.restaurant_id,
-            event_type: 'CALL_WAITER',
+            event_type: evtType,
             reference_id: callToAnnounce.id,
             event_payload: {
               table_number: callToAnnounce.table_number,
@@ -179,9 +203,11 @@ export const WaiterDashboard: React.FC = () => {
               call_id: callToAnnounce.id,
               notes: callToAnnounce.notes,
             },
-            created_at: callToAnnounce.created_at,
+            created_at: new Date().toISOString(),
           },
-          dbAdapter.getVoiceSettings()
+          { ...currentVoice, sound_enabled: false },
+          isAdminOrSupervisor ? 'admin' : 'waiter',
+          isAdminOrSupervisor ? undefined : currentWaiterId
         );
       }
     }
@@ -293,6 +319,9 @@ export const WaiterDashboard: React.FC = () => {
   const handleToggleSound = () => {
     const next = !isMuted;
     audioService.setMuted(next);
+    if (!next) {
+      voiceAnnouncementService.unlockAudio(true);
+    }
     setIsMuted(next);
   };
 
@@ -320,6 +349,7 @@ export const WaiterDashboard: React.FC = () => {
   };
 
   const handleTestAlertSound = () => {
+    voiceAnnouncementService.unlockAudio(false);
     audioService.playWaiterCallBell();
   };
 

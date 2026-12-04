@@ -15,6 +15,8 @@ interface QueuedAnnouncement {
   repeatCount: number;
 }
 
+const SPEECH_WATCHDOG_MS = 12000;
+
 class VoiceAnnouncementService {
   private queue: QueuedAnnouncement[] = [];
   private isSpeaking: boolean = false;
@@ -23,6 +25,9 @@ class VoiceAnnouncementService {
   private sessionStartTime: number = Date.now();
   private availableVoices: SpeechSynthesisVoice[] = [];
   private voicesLoaded: boolean = false;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private speechWatchdogId: ReturnType<typeof setTimeout> | null = null;
+  private unlockListeners = new Set<(unlocked: boolean) => void>();
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -32,11 +37,17 @@ class VoiceAnnouncementService {
           this.initVoices();
         };
       }
-      // Check if previously unlocked in this session
-      const unlocked = sessionStorage.getItem('resto_audio_unlocked');
-      if (unlocked === 'true') {
-        this.isAudioUnlocked = true;
-      }
+
+      const handleGestureUnlock = () => {
+        if (!this.isAudioUnlocked) {
+          this.markUnlockedSilently();
+        } else {
+          audioService.unlock();
+        }
+      };
+      window.addEventListener('pointerdown', handleGestureUnlock, { passive: true });
+      window.addEventListener('touchstart', handleGestureUnlock, { passive: true });
+      window.addEventListener('keydown', handleGestureUnlock, { passive: true });
     }
   }
 
@@ -53,26 +64,70 @@ class VoiceAnnouncementService {
     }
   }
 
+  private markUnlockedSilently() {
+    this.isAudioUnlocked = true;
+    audioService.unlock();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.resume();
+      } catch {
+        // ignore
+      }
+    }
+    this.unlockListeners.forEach((fn) => {
+      try {
+        fn(true);
+      } catch {
+        // ignore
+      }
+    });
+    if (this.queue.length > 0 && !this.isSpeaking) {
+      this.processNextInQueue();
+    }
+  }
+
   /**
    * Browser autoplay policy compliance:
-   * Requires explicit user activation before playing speech
+   * Explicit user activation primes both WebAudio and SpeechSynthesis
    */
-  public unlockAudio(): boolean {
+  public unlockAudio(playPrimeChime = true): boolean {
     this.isAudioUnlocked = true;
+    audioService.unlock();
     if (typeof window !== 'undefined') {
-      sessionStorage.setItem('resto_audio_unlocked', 'true');
-      // Play brief synth sound to prime the audio pipeline
-      audioService.playNewOrderChime();
-      // Resume speechSynthesis if pending/paused
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.resume();
+      if (playPrimeChime) {
+        audioService.playNewOrderChime();
       }
+      if ('speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.resume();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.unlockListeners.forEach((fn) => {
+      try {
+        fn(true);
+      } catch {
+        // ignore
+      }
+    });
+    if (this.queue.length > 0 && !this.isSpeaking) {
+      this.processNextInQueue();
     }
     return true;
   }
 
   public getIsAudioUnlocked(): boolean {
     return this.isAudioUnlocked;
+  }
+
+  public subscribeUnlock(listener: (unlocked: boolean) => void): () => void {
+    this.unlockListeners.add(listener);
+    listener(this.isAudioUnlocked);
+    return () => {
+      this.unlockListeners.delete(listener);
+    };
   }
 
   /**
@@ -84,8 +139,8 @@ class VoiceAnnouncementService {
     payload: Record<string, any>,
     currentStaffId?: string
   ): boolean {
-    // Admin receives all critical events
-    if (role === 'admin' || role === 'owner') {
+    // Admin / Owner receives all critical events
+    if (role === 'admin' || role === 'owner' || role === 'master_admin') {
       return true;
     }
 
@@ -102,7 +157,7 @@ class VoiceAnnouncementService {
     }
 
     if (role === 'waiter') {
-      // If table is assigned to this waiter, or unassigned broadcast
+      // If order/table is assigned to another waiter, skip personal waiter alert
       if (payload.waiter_id && currentStaffId && payload.waiter_id !== currentStaffId) {
         return false;
       }
@@ -177,7 +232,6 @@ class VoiceAnnouncementService {
           return `Dhyan dijiye! Table number ${tableNum} se notification praapt hui hai.`;
       }
     } else {
-      // English phrasing
       switch (eventType) {
         case 'NEW_ORDER':
         case 'NEW_TABLE_ORDER':
@@ -225,24 +279,20 @@ class VoiceAnnouncementService {
     currentRole: StaffRoleType | 'customer',
     currentStaffId?: string
   ): boolean {
-    // 0. Customers never receive staff voice announcements or staff fallback sounds
     if (currentRole === 'customer') {
       return false;
     }
 
-    // 1. Prevent duplicate announcements of the same event ID
     if (this.announcedEventIds.has(event.id)) {
       return false;
     }
 
-    // 2. Prevent announcing stale historical events that occurred prior to current session mount
     const eventTime = new Date(event.created_at).getTime();
-    if (eventTime < this.sessionStartTime - 5000) {
+    if (!Number.isNaN(eventTime) && eventTime < this.sessionStartTime - 5000) {
       this.announcedEventIds.add(event.id);
       return false;
     }
 
-    // 3. Role relevance filter FIRST: If event is not relevant to this staff role, ignore completely
     const isRelevant = this.isEventRelevantToRole(
       event.event_type,
       currentRole as StaffRoleType,
@@ -255,13 +305,11 @@ class VoiceAnnouncementService {
       return false;
     }
 
-    // 4. Check if event type is explicitly disabled in voice settings
     if (settings.enabled_events && settings.enabled_events[event.event_type] === false) {
       this.announcedEventIds.add(event.id);
       return false;
     }
 
-    // 5. If voice is disabled but sound is enabled: play role-appropriate fallback sound
     if (!settings.voice_enabled) {
       if (settings.sound_enabled) {
         this.playFallbackSound(event.event_type);
@@ -270,15 +318,12 @@ class VoiceAnnouncementService {
       return false;
     }
 
-    // Mark as announced
     this.announcedEventIds.add(event.id);
 
-    // 5. Play chime first if sound enabled
     if (settings.sound_enabled) {
       this.playFallbackSound(event.event_type);
     }
 
-    // 6. Generate text and enqueue announcement
     const text = this.formatAnnouncementText(
       event.event_type,
       event.event_payload,
@@ -302,6 +347,9 @@ class VoiceAnnouncementService {
    * Enqueue speech item into non-overlapping queue
    */
   public enqueueAnnouncement(item: QueuedAnnouncement) {
+    if (this.queue.length >= 10) {
+      this.queue.shift();
+    }
     this.queue.push(item);
     if (!this.isSpeaking) {
       this.processNextInQueue();
@@ -319,54 +367,90 @@ class VoiceAnnouncementService {
       .replace(/\bTable\s+T(\d+)\b/gi, 'Table number $1');
   }
 
+  private clearSpeechWatchdog() {
+    if (this.speechWatchdogId !== null) {
+      clearTimeout(this.speechWatchdogId);
+      this.speechWatchdogId = null;
+    }
+  }
+
   private processNextInQueue() {
+    this.clearSpeechWatchdog();
+
     if (this.queue.length === 0) {
       this.isSpeaking = false;
+      this.activeUtterance = null;
       return;
     }
 
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       this.queue.shift();
+      this.isSpeaking = false;
+      this.activeUtterance = null;
       return;
     }
 
     this.isSpeaking = true;
     const current = this.queue[0];
-
     const spokenText = this.getSpokenAnnouncementText(current.text);
 
+    try {
+      window.speechSynthesis.resume();
+    } catch {
+      // ignore
+    }
+
     const utterance = new SpeechSynthesisUtterance(spokenText);
+    this.activeUtterance = utterance; // Keep strong reference so Chromium doesn't GC before onend
     utterance.volume = Math.max(0.1, Math.min(1.0, current.volume));
     utterance.rate = Math.max(0.5, Math.min(2.0, current.rate));
 
-    // Choose voice
     const voice = this.selectBestVoice(current.language);
     if (voice) {
       utterance.voice = voice;
+      utterance.lang = voice.lang || (current.language === 'hi' ? 'hi-IN' : 'en-IN');
+    } else {
+      utterance.lang = current.language === 'hi' ? 'hi-IN' : 'en-IN';
     }
-    utterance.lang = current.language === 'hi' ? 'hi-IN' : 'en-IN';
 
-    utterance.onend = () => {
-      current.repeatCount -= 1;
-      if (current.repeatCount > 0) {
-        // Repeat after small pause
-        setTimeout(() => this.processNextInQueue(), 600);
-      } else {
-        this.queue.shift();
-        setTimeout(() => this.processNextInQueue(), 400);
+    let settled = false;
+    const finishItem = (allowRepeat: boolean) => {
+      if (settled) return;
+      settled = true;
+      this.clearSpeechWatchdog();
+      this.activeUtterance = null;
+
+      if (allowRepeat) {
+        current.repeatCount -= 1;
+        if (current.repeatCount > 0) {
+          setTimeout(() => this.processNextInQueue(), 500);
+          return;
+        }
       }
+
+      this.queue.shift();
+      setTimeout(() => this.processNextInQueue(), 300);
     };
 
-    utterance.onerror = () => {
-      this.queue.shift();
-      this.processNextInQueue();
-    };
+    utterance.onend = () => finishItem(true);
+    utterance.onerror = () => finishItem(false);
+
+    // Watchdog in case Chromium drops onend/onerror silently
+    this.speechWatchdogId = setTimeout(() => {
+      if (!settled) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+        finishItem(false);
+      }
+    }, SPEECH_WATCHDOG_MS);
 
     try {
       window.speechSynthesis.speak(utterance);
     } catch {
-      this.queue.shift();
-      this.processNextInQueue();
+      finishItem(false);
     }
   }
 
@@ -380,18 +464,17 @@ class VoiceAnnouncementService {
 
     if (lang === 'hi') {
       const hindiVoice = this.availableVoices.find(
-        v => v.lang.toLowerCase().startsWith('hi') || v.name.toLowerCase().includes('hindi')
+        (v) => v.lang.toLowerCase().startsWith('hi') || v.name.toLowerCase().includes('hindi')
       );
       if (hindiVoice) return hindiVoice;
     }
 
-    // Default to Indian English or any English
     const indianEnglish = this.availableVoices.find(
-      v => v.lang.toLowerCase() === 'en-in' || v.name.toLowerCase().includes('india')
+      (v) => v.lang.toLowerCase() === 'en-in' || v.name.toLowerCase().includes('india')
     );
     if (indianEnglish) return indianEnglish;
 
-    const anyEnglish = this.availableVoices.find(v => v.lang.toLowerCase().startsWith('en'));
+    const anyEnglish = this.availableVoices.find((v) => v.lang.toLowerCase().startsWith('en'));
     return anyEnglish || this.availableVoices[0] || null;
   }
 
@@ -417,9 +500,24 @@ class VoiceAnnouncementService {
   }
 
   /**
-   * Manual test button helper
+   * Manual test button helper: resets any stalled SpeechSynthesis queue & plays immediately
    */
   public testSpeech(text?: string, lang: VoiceLanguage = 'hi', volume = 1.0, rate = 1.0) {
+    this.unlockAudio(false);
+    audioService.playWaiterCallBell(volume);
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    this.clearSpeechWatchdog();
+    this.queue = [];
+    this.isSpeaking = false;
+    this.activeUtterance = null;
+
     const sampleText =
       text ||
       (lang === 'hi'
@@ -448,23 +546,33 @@ class VoiceAnnouncementService {
   }
 
   public testSpeakerSound() {
+    this.unlockAudio(false);
     audioService.playNewOrderChime();
     setTimeout(() => audioService.playWaiterCallBell(), 500);
   }
 
-  public updateSettings(settings: Partial<VoiceSettings>) {
+  public updateSettings(_settings: Partial<VoiceSettings>) {
     // Allows service to update internal cached parameters if needed
   }
 
-  public announceEvent(event: NotificationEvent, settings: VoiceSettings) {
-    const storedRole = typeof window !== 'undefined'
-      ? (localStorage.getItem('resto_active_role') || localStorage.getItem('resto_staff_role'))
-      : null;
+  public announceEvent(
+    event: NotificationEvent,
+    settings: VoiceSettings,
+    explicitRole?: StaffRoleType | 'customer',
+    explicitStaffId?: string
+  ) {
+    const storedRole =
+      explicitRole ||
+      (typeof window !== 'undefined'
+        ? localStorage.getItem('resto_active_role') || localStorage.getItem('resto_staff_role')
+        : null);
     const role = storedRole || 'customer';
     if (role === 'customer') {
-      return; // Customers never receive staff voice announcements
+      return;
     }
-    const staffId = typeof window !== 'undefined' ? localStorage.getItem('resto_staff_id') || undefined : undefined;
+    const staffId =
+      explicitStaffId ??
+      (typeof window !== 'undefined' ? localStorage.getItem('resto_staff_id') || undefined : undefined);
     this.processNotificationEvent(event, settings, role as StaffRoleType, staffId);
   }
 

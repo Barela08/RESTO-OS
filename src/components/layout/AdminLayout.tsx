@@ -71,6 +71,9 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   const toggleSound = () => {
     const next = !isMuted;
     audioService.setMuted(next);
+    if (!next) {
+      audioService.playNewOrderChime();
+    }
     setIsMuted(next);
   };
 

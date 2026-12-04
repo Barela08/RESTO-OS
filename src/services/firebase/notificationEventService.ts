@@ -118,6 +118,7 @@ export class NotificationEventService {
   private recentEvents: FirestoreNotificationEvent[] = [];
 
   private activeRole: DeviceRoleContext | null = null;
+  private activeStationRole: 'waiter' | 'kitchen' | 'counter' | null = null;
   private activeUserId: string | null = null;
   private activeRestaurantId: string | null = null;
   private activeSessionId: string | null = null;
@@ -293,12 +294,25 @@ export class NotificationEventService {
     }
 
     // Admin / Owner supervisory console
+    const isUrgentOrWaiter =
+      eventType === 'CALL_WAITER' ||
+      eventType === 'ORDER_READY' ||
+      eventType === 'URGENT_ASSISTANCE';
+    const isOrderEvent = eventType === 'NEW_ORDER';
+    const isCounterEvent = eventType === 'REQUEST_BILL' || eventType === 'PAYMENT_RECEIVED';
+
     return {
       notify: true,
-      sound: eventType === 'URGENT_ASSISTANCE' ? 'WAITER_BELL' : 'NONE',
-      vibrate: false,
-      browserPush: eventType === 'URGENT_ASSISTANCE',
-      voiceAnnounce: false,
+      sound: isUrgentOrWaiter
+        ? 'WAITER_BELL'
+        : isOrderEvent
+        ? 'KITCHEN_CHIME'
+        : isCounterEvent
+        ? 'COUNTER_CHIME'
+        : 'NONE',
+      vibrate: isUrgentOrWaiter,
+      browserPush: isUrgentOrWaiter || isOrderEvent || isCounterEvent,
+      voiceAnnounce: isUrgentOrWaiter || isOrderEvent || isCounterEvent,
       clickAction: role === 'owner' ? '/owner' : '/admin',
     };
   }
@@ -332,6 +346,10 @@ export class NotificationEventService {
     if (!token) return null;
     if (token.length <= 16) return `${token.slice(0, 4)}...`;
     return `${token.slice(0, 10)}...${token.slice(-6)}`;
+  }
+
+  public setActiveStationRole(stationRole: 'waiter' | 'kitchen' | 'counter' | null) {
+    this.activeStationRole = stationRole;
   }
 
   public setDeviceContext(params: {
@@ -786,18 +804,31 @@ export class NotificationEventService {
     role: DeviceRoleContext,
     voiceSettings?: VoiceSettings
   ) {
-    const directive = this.getRoutingPolicy(evt.eventType, role, evt.orderId);
+    const effectiveRole: DeviceRoleContext =
+      (role === 'admin' || role === 'owner' || role === 'master_admin') && this.activeStationRole
+        ? this.activeStationRole
+        : role;
+
+    const directive = this.getRoutingPolicy(evt.eventType, effectiveRole, evt.orderId);
     if (!directive.notify) return;
 
     // Customer devices strictly NEVER play audio bells, speech, or vibration
     if (role === 'customer') return;
 
-    if (directive.sound === 'KITCHEN_CHIME') {
-      audioService.playNewOrderChime();
-    } else if (directive.sound === 'WAITER_BELL') {
-      audioService.playWaiterCallBell();
-    } else if (directive.sound === 'COUNTER_CHIME') {
-      audioService.playCounterChime();
+    // Avoid duplicate bell/voice if station collection listener already announced this event
+    if (voiceAnnouncementService.hasAnnounced(evt.eventId)) {
+      return;
+    }
+
+    const soundEnabled = voiceSettings ? voiceSettings.sound_enabled !== false : true;
+    if (soundEnabled) {
+      if (directive.sound === 'KITCHEN_CHIME') {
+        audioService.playNewOrderChime();
+      } else if (directive.sound === 'WAITER_BELL') {
+        audioService.playWaiterCallBell();
+      } else if (directive.sound === 'COUNTER_CHIME') {
+        audioService.playCounterChime();
+      }
     }
 
     if (directive.vibrate) {
@@ -814,9 +845,12 @@ export class NotificationEventService {
           event_payload: evt.eventPayload || {},
           created_at: new Date().toISOString(),
         },
-        voiceSettings,
-        role
+        // Sound already played above according to directive.sound
+        { ...voiceSettings, sound_enabled: false },
+        effectiveRole
       );
+    } else {
+      voiceAnnouncementService.markAnnounced(evt.eventId);
     }
 
     if (

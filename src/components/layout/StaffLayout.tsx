@@ -37,32 +37,42 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
     if (typeof window !== 'undefined') {
       localStorage.setItem('resto_active_role', activeRole);
     }
+    notificationEventService.setActiveStationRole(activeRole);
+
     const updateVoice = () => {
       setVoiceSettings(dbAdapter.getVoiceSettings());
     };
     const unsubDb = dbAdapter.subscribe(updateVoice);
     const unsubDiag = notificationEventService.subscribeDiagnostics(setDiag);
+    const unsubUnlock = voiceAnnouncementService.subscribeUnlock(setIsAudioUnlocked);
 
     return () => {
       unsubDb();
       unsubDiag();
+      unsubUnlock();
+      notificationEventService.setActiveStationRole(null);
     };
   }, [activeRole]);
 
   const toggleSound = () => {
     const next = !isMuted;
     audioService.setMuted(next);
+    if (!next) {
+      voiceAnnouncementService.unlockAudio(true);
+    }
     setIsMuted(next);
   };
 
   const handleUnlockAudio = () => {
-    voiceAnnouncementService.unlockAudio();
+    voiceAnnouncementService.unlockAudio(true);
     setIsAudioUnlocked(true);
     voiceAnnouncementService.testSpeech(
       voiceSettings.language === 'hi'
         ? `Audio active ho gaya hai. ${activeRole} station ready hai.`
         : `Audio activated. ${activeRole} station is ready.`,
-      voiceSettings.language
+      voiceSettings.language,
+      voiceSettings.volume,
+      voiceSettings.speech_rate
     );
   };
 
@@ -184,7 +194,13 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
           <button
             onClick={() => {
               if (!isAudioUnlocked) handleUnlockAudio();
-              else voiceAnnouncementService.testSpeech(undefined, voiceSettings.language);
+              else
+                voiceAnnouncementService.testSpeech(
+                  undefined,
+                  voiceSettings.language,
+                  voiceSettings.volume,
+                  voiceSettings.speech_rate
+                );
             }}
             title="Test Voice Announcement"
             className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs flex items-center gap-1.5 transition-colors border border-slate-700"
