@@ -1,4 +1,6 @@
 import ws from 'ws';
+import { beforeEach } from 'vitest';
+import { abuseProtectionService } from '../src/services/abuseProtectionService';
 
 if (typeof globalThis.WebSocket === 'undefined') {
   (globalThis as any).WebSocket = ws;
@@ -20,3 +22,7 @@ if (typeof (globalThis as any).sessionStorage === 'undefined') {
 if (typeof (globalThis as any).localStorage === 'undefined') {
   (globalThis as any).localStorage = new MemoryStorage();
 }
+
+beforeEach(() => {
+  abuseProtectionService.resetMemoryStateForTests();
+});

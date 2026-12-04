@@ -27,6 +27,7 @@ import {
 
 export const AdminDashboard: React.FC = () => {
   const [tables, setTables] = useState(dbAdapter.getTables());
+  const [qrTokens, setQrTokens] = useState(dbAdapter.getQRTokens());
   const [orders, setOrders] = useState(dbAdapter.getOrders());
   const [payments, setPayments] = useState(dbAdapter.getPayments());
   const [tickets, setTickets] = useState(dbAdapter.getKitchenTickets());
@@ -39,6 +40,7 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => {
     const update = () => {
       setTables([...dbAdapter.getTables()]);
+      setQrTokens([...dbAdapter.getQRTokens()]);
       setOrders([...dbAdapter.getOrders()]);
       setPayments([...dbAdapter.getPayments()]);
       setTickets([...dbAdapter.getKitchenTickets()]);
@@ -64,6 +66,13 @@ export const AdminDashboard: React.FC = () => {
   const onlinePayments = payments.filter(p => p.payment_method !== 'CASH' && p.payment_status === 'PAID').reduce((sum, p) => sum + p.amount, 0);
 
   const pendingRepeatScans = repeatScans.filter(r => r.status === 'PENDING').length;
+  const activeTableIds = new Set(tables.filter((t) => t.is_active !== false).map((t) => t.id));
+  const activeQrTableIds = new Set(
+    qrTokens
+      .filter((tok) => !tok.is_revoked && activeTableIds.has(tok.table_id))
+      .map((tok) => tok.table_id)
+  );
+  const activeQrCount = activeQrTableIds.size;
 
   const analytics = dbAdapter.getWaiterCallAnalytics();
   const activeCalls = waiterCalls.filter(c => c.status !== 'COMPLETED' && c.status !== 'CANCELLED');
@@ -146,17 +155,21 @@ export const AdminDashboard: React.FC = () => {
 
           <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
             <div className="flex items-center justify-between text-slate-400 mb-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Daily QR Status</span>
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Table QR Status</span>
               <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
                 <QrCode className="w-4 h-4" />
               </div>
             </div>
-            <p className="text-2xl font-extrabold text-slate-900">{tables.length} <span className="text-sm font-normal text-slate-400">active</span></p>
+            <p className="text-2xl font-extrabold text-slate-900 tabular-nums">
+              {activeQrCount} <span className="text-sm font-normal text-slate-400">/ {tables.length}</span>
+            </p>
             <p className="text-[11px] text-slate-500 mt-1">
               {pendingRepeatScans > 0 ? (
                 <span className="text-amber-600 font-bold">{pendingRepeatScans} Repeat Scans Pending</span>
+              ) : activeQrCount > 0 ? (
+                <span className="text-emerald-600 font-semibold">Permanent & daily QRs synced</span>
               ) : (
-                <span className="text-slate-400">Tokens valid till 11:59 PM</span>
+                <span className="text-slate-400">No active QR tokens synced</span>
               )}
             </p>
           </div>

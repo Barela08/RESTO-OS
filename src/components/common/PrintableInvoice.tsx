@@ -135,7 +135,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
       <div className="mt-6 pt-4 border-t border-dashed border-slate-300 text-center text-[10px] text-slate-500">
         <p className="font-semibold text-slate-700">Thank you for dining with us!</p>
         <p className="mt-0.5">Please visit again. For feedback & party bookings, call {restaurant.phone}.</p>
-        <p className="mt-1 font-mono text-slate-400">Powered by RESTO OS • Real-Time Cloud POS</p>
+        <p className="mt-1 font-mono text-slate-400">Powered by RESTO OS • A product of HackifyPro</p>
       </div>
     </div>
   );

@@ -127,7 +127,7 @@ class DatabaseAdapter {
     allow_guest_ordering: true,
     auto_accept_orders: false,
     qr_auto_expire_hours: 24,
-    require_waiter_confirmation: true,
+    require_waiter_confirmation: false,
     waiter_confirm_timeout_seconds: DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS,
     pending_order_expire_minutes: DEFAULT_PENDING_ORDER_EXPIRE_MINUTES,
     waiter_escalation_timeout_seconds: 60,
@@ -322,6 +322,11 @@ class DatabaseAdapter {
     enabled_events: {
       NEW_ORDER: true,
       NEW_TABLE_ORDER: true,
+      ORDER_CONFIRMATION_NEEDED: true,
+      ORDER_CONFIRMED: true,
+      ORDER_REJECTED: true,
+      ORDER_EXPIRED: true,
+      ORDER_ESCALATED: true,
       CALL_WAITER: true,
       REQUEST_BILL: true,
       ORDER_READY: true,
@@ -415,6 +420,9 @@ class DatabaseAdapter {
   private storageFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private qrGenerationInFlight: Map<string, Promise<any>> = new Map();
   private qrTokensHydratedFromFirestore = false;
+  private hasLoadedFirestoreTables = false;
+  private hasPersistedFirestoreTables = false;
+  private hasLoadedFirestoreQRTokens = false;
 
   private isFirebaseMode(): boolean {
     return isFirebaseConfigured() && Boolean(db);
@@ -655,13 +663,14 @@ class DatabaseAdapter {
           assigned_waiter_id: fo.assignedWaiterId ?? null,
           assigned_waiter_name: fo.assignedWaiterName ?? null,
           assignment_attempts: fo.assignmentAttempts ?? 0,
-          assignment_started_at: fo.assignmentStartedAt ?? null,
-          assignment_expires_at: fo.assignmentExpiresAt ?? null,
+          assignment_started_at: fo.assignmentStartedAt ? this.parseFirestoreTimestamp(fo.assignmentStartedAt) : null,
+          assignment_expires_at: fo.assignmentExpiresAt ? this.parseFirestoreTimestamp(fo.assignmentExpiresAt) : null,
           reassignment_history: Array.isArray(fo.reassignmentHistory) ? fo.reassignmentHistory : [],
           escalated_to_owner: Boolean(fo.escalatedToOwner),
-          escalated_at: fo.escalatedAt ?? null,
+          escalated_at: fo.escalatedAt ? this.parseFirestoreTimestamp(fo.escalatedAt) : null,
           escalation_reason: fo.escalationReason ?? null,
           confirmed_by_staff_id: fo.confirmedByStaffId ?? null,
+          confirmed_by_name: fo.confirmedByName ?? null,
           confirmed_by_staff_name: fo.confirmedByName ?? null,
           confirmed_at: fo.confirmedAt ? this.parseFirestoreTimestamp(fo.confirmedAt) : null,
           rejected_by_staff_id: fo.rejectedByStaffId ?? null,
@@ -909,9 +918,12 @@ class DatabaseAdapter {
         TableRepository.subscribeToTables(
           restId,
           (firestoreTables) => {
+            this.hasLoadedFirestoreTables = true;
             if (firestoreTables.length === 0) {
+              this.hasPersistedFirestoreTables = false;
               return;
             }
+            this.hasPersistedFirestoreTables = true;
             const authoritativeTables: RestaurantTable[] = firestoreTables
               .map((ft) => ({
                 id: ft.tableId,
@@ -930,6 +942,7 @@ class DatabaseAdapter {
               );
 
             this.tables = authoritativeTables;
+            this.maybeAutoProvisionQRsAfterSync();
             this.notify(false);
           },
           (err) => notificationEventService.reportSyncError('subscribeToTables', err)
@@ -1313,6 +1326,7 @@ class DatabaseAdapter {
             restId,
             (fsTokens) => {
               this.qrTokensHydratedFromFirestore = true;
+              this.hasLoadedFirestoreQRTokens = true;
               const mapped: TableQRToken[] = fsTokens
                 .filter((t) => Boolean(t.tokenId && t.tableId && t.tokenHash && t.restaurantId === restId))
                 .map((t) => ({
@@ -1338,6 +1352,7 @@ class DatabaseAdapter {
                 this.qrTokens = mapped;
                 this.saveLocalQRTokenCache();
               }
+              this.maybeAutoProvisionQRsAfterSync();
               this.notify(false);
             },
             (err) => notificationEventService.reportSyncError('subscribeToQRTokens', err)
@@ -1760,6 +1775,22 @@ class DatabaseAdapter {
 
   public isQRTokensHydratedFromFirestore(): boolean {
     return !this.isFirebaseMode() || this.qrTokensHydratedFromFirestore;
+  }
+
+  private maybeAutoProvisionQRsAfterSync(): void {
+    if (!this.isFirebaseMode() || !auth?.currentUser) return;
+    if (!this.hasLoadedFirestoreTables || !this.hasPersistedFirestoreTables || !this.hasLoadedFirestoreQRTokens) return;
+    const existingSyncError = (notificationEventService.getDiagnosticsSnapshot().lastSyncError || '').toLowerCase();
+    if (existingSyncError.includes('permission')) return;
+    const role = this.activeSyncContext?.role;
+    if (role !== 'admin' && role !== 'owner' && role !== 'master_admin') return;
+
+    const missingPermanent = this.tables.some(
+      (t) => t.is_active !== false && !this.getPermanentQRForTable(t.id)
+    );
+    if (missingPermanent) {
+      void this.ensureQRTokensAsync('permanent').catch(() => {});
+    }
   }
 
   public getDailyQRForTable(tableId: string): TableQRToken | undefined {
@@ -2587,7 +2618,7 @@ class DatabaseAdapter {
       !params.preAuthorizedStaff &&
       params.orderSource !== 'STAFF_POS' &&
       !params.skipWaiterConfirmation &&
-      this.settings.require_waiter_confirmation !== false &&
+      this.settings.require_waiter_confirmation === true &&
       !this.settings.auto_accept_orders;
 
     const nowIso = new Date().toISOString();
@@ -2917,7 +2948,7 @@ class DatabaseAdapter {
         !params.preAuthorizedStaff &&
         params.orderSource !== 'STAFF_POS' &&
         !params.skipWaiterConfirmation &&
-        this.settings.require_waiter_confirmation !== false &&
+        this.settings.require_waiter_confirmation === true &&
         !this.settings.auto_accept_orders;
 
       const timeoutSec = Math.max(
@@ -3009,11 +3040,11 @@ class DatabaseAdapter {
           assigned_waiter_id: fo.assignedWaiterId ?? null,
           assigned_waiter_name: fo.assignedWaiterName ?? null,
           assignment_attempts: fo.assignmentAttempts ?? 0,
-          assignment_started_at: fo.assignmentStartedAt ?? null,
-          assignment_expires_at: fo.assignmentExpiresAt ?? null,
+          assignment_started_at: fo.assignmentStartedAt ? this.parseFirestoreTimestamp(fo.assignmentStartedAt) : null,
+          assignment_expires_at: fo.assignmentExpiresAt ? this.parseFirestoreTimestamp(fo.assignmentExpiresAt) : null,
           reassignment_history: fo.reassignmentHistory || [],
           escalated_to_owner: Boolean(fo.escalatedToOwner),
-          escalated_at: fo.escalatedAt ?? null,
+          escalated_at: fo.escalatedAt ? this.parseFirestoreTimestamp(fo.escalatedAt) : null,
           escalation_reason: fo.escalationReason ?? null,
           device_id: fo.deviceId || deviceId,
           risk_level: fo.riskLevel || 'NORMAL',
@@ -3157,6 +3188,7 @@ class DatabaseAdapter {
     order.status = 'ACCEPTED';
     order.confirmation_status = 'CONFIRMED';
     order.confirmed_by_staff_id = actor.staffId;
+    order.confirmed_by_name = actor.name;
     order.confirmed_by_staff_name = actor.name;
     order.confirmed_at = nowIso;
     order.waiter_id = order.assigned_waiter_id || actor.staffId;
@@ -3260,6 +3292,7 @@ class DatabaseAdapter {
         existing.status = 'ACCEPTED';
         existing.confirmation_status = 'CONFIRMED';
         existing.confirmed_by_staff_id = actor.staffId;
+        existing.confirmed_by_name = actor.name;
         existing.confirmed_by_staff_name = actor.name;
         existing.confirmed_at = new Date().toISOString();
       }
@@ -7195,6 +7228,67 @@ class DatabaseAdapter {
     return newTable;
   }
 
+  public async seedStarterTablesAsync(): Promise<{ created: number; total: number }> {
+    if (this.tables.length > 0) {
+      return { created: 0, total: this.tables.length };
+    }
+
+    const now = new Date().toISOString();
+    const restId = this.restaurant.id;
+    const starterSpecs: Array<{
+      id: string;
+      table_number: string;
+      seating_capacity: number;
+      floor_area: string;
+    }> = [
+      { id: 'tbl-1', table_number: 'T-01', seating_capacity: 2, floor_area: 'Main Dining' },
+      { id: 'tbl-2', table_number: 'T-02', seating_capacity: 4, floor_area: 'Main Dining' },
+      { id: 'tbl-3', table_number: 'T-03', seating_capacity: 4, floor_area: 'Main Dining' },
+      { id: 'tbl-4', table_number: 'T-04', seating_capacity: 6, floor_area: 'Patio Garden' },
+      { id: 'tbl-5', table_number: 'T-05', seating_capacity: 4, floor_area: 'Patio Garden' },
+      { id: 'tbl-6', table_number: 'T-06', seating_capacity: 8, floor_area: 'First Floor Lounge' },
+      { id: 'tbl-7', table_number: 'T-07', seating_capacity: 2, floor_area: 'Terrace Deck' },
+      { id: 'tbl-8', table_number: 'T-08', seating_capacity: 4, floor_area: 'Terrace Deck' },
+    ];
+
+    const createdTables: RestaurantTable[] = starterSpecs.map((spec) => ({
+      id: spec.id,
+      restaurant_id: restId,
+      table_number: spec.table_number,
+      seating_capacity: spec.seating_capacity,
+      floor_area: spec.floor_area,
+      status: 'AVAILABLE',
+      current_waiter_id: this.staff.find((s) => s.role === 'waiter')?.id || 'st-wtr-1',
+      is_active: true,
+      created_at: now,
+      updated_at: now,
+    }));
+
+    this.tables = createdTables;
+    this.ensureTodayQRs();
+    this.ensurePermanentQRs();
+
+    if (this.isFirebaseMode() && auth?.currentUser) {
+      for (const tbl of createdTables) {
+        await TableRepository.upsertTable({
+          tableId: tbl.id,
+          restaurantId: restId,
+          tableNumber: tbl.table_number,
+          seatingCapacity: tbl.seating_capacity,
+          floorArea: tbl.floor_area,
+          status: tbl.status,
+          currentWaiterId: tbl.current_waiter_id,
+          isActive: true,
+        }).catch((err) => notificationEventService.reportSyncError('seedStarterTablesAsync', err));
+      }
+      this.hasPersistedFirestoreTables = true;
+      await this.ensureQRTokensAsync('both').catch(() => {});
+    }
+
+    this.notify();
+    return { created: createdTables.length, total: this.tables.length };
+  }
+
   public updateTable(id: string, updates: Partial<RestaurantTable>) {
     const tbl = this.tables.find(t => t.id === id);
     if (!tbl) return;
@@ -7400,7 +7494,7 @@ class DatabaseAdapter {
           loyaltyStampsForReward: this.settings.loyalty_stamps_for_reward,
           loyaltyRewardName: this.settings.loyalty_reward_name,
           autoAcceptOrders: this.settings.auto_accept_orders,
-          requireWaiterConfirmation: this.settings.require_waiter_confirmation ?? true,
+          requireWaiterConfirmation: Boolean(this.settings.require_waiter_confirmation),
           waiterConfirmTimeoutSeconds:
             this.settings.waiter_confirm_timeout_seconds ?? DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS,
           pendingOrderExpireMinutes:

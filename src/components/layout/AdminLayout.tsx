@@ -24,7 +24,6 @@ import {
 import { useAuthStore } from '../../store/authStore';
 import { audioService } from '../../services/audioService';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { StaffRoleType } from '../../types';
 
 interface NavItem {
   label: string;
@@ -36,7 +35,7 @@ interface NavItem {
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { currentProfile, role, logout, loginAsRole } = useAuthStore();
+  const { currentProfile, role, logout } = useAuthStore();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isMuted, setIsMuted] = useState(audioService.getIsMuted());
   const [activeRequestsCount, setActiveRequestsCount] = useState(0);
@@ -77,16 +76,6 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsMuted(next);
   };
 
-  const handleRoleChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const selectedRole = e.target.value as StaffRoleType;
-    loginAsRole(selectedRole);
-    if (selectedRole === 'kitchen') navigate('/kitchen');
-    else if (selectedRole === 'waiter') navigate('/waiter');
-    else if (selectedRole === 'counter') navigate('/counter');
-    else if (selectedRole === 'owner') navigate('/owner');
-    else navigate('/admin');
-  };
-
   return (
     <div className="min-h-screen bg-[#F7F8FC] flex text-slate-900 font-sans">
       {/* Mobile Sidebar Overlay */}
@@ -113,7 +102,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               <h1 className="font-bold text-white text-base tracking-wide flex items-center gap-1.5">
                 RESTO <span className="text-brand-purple">OS</span>
               </h1>
-              <span className="text-[10px] text-slate-400 uppercase tracking-widest font-mono">Restaurant Operations</span>
+              <span className="text-[10px] text-slate-400 uppercase tracking-widest font-mono">By HackifyPro</span>
             </div>
           </Link>
           <button
@@ -190,6 +179,9 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
           >
             <LogOut className="w-4 h-4" />
           </button>
+        </div>
+        <div className="px-4 py-2 bg-slate-950/70 border-t border-slate-800/80 text-center text-[10px] text-slate-400">
+          A product of <span className="font-bold text-slate-200">HackifyPro</span>
         </div>
       </aside>
 

@@ -7,6 +7,7 @@ import { dbAdapter } from '../../services/databaseAdapter';
 import { abuseProtectionService } from '../../services/abuseProtectionService';
 import { formatCurrency } from '../../utils/currency';
 import { Button } from '../../components/ui/Button';
+import { DishImage } from '../../components/ui/DishImage';
 import {
   ShoppingBag,
   Plus,
@@ -247,7 +248,7 @@ export const CustomerBagPage: React.FC = () => {
                   className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 border border-slate-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="flex items-start gap-3">
-                    <img
+                    <DishImage
                       src={item.menu_item.image_url}
                       alt={item.menu_item.name}
                       className="w-14 h-14 rounded-xl object-cover flex-shrink-0"

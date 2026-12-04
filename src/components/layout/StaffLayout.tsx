@@ -251,6 +251,10 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
       <main className="flex-1 p-4 md:p-6 overflow-y-auto max-w-7xl w-full mx-auto">
         {children}
       </main>
+
+      <footer className="border-t border-slate-800/80 bg-[#0F172A] px-6 py-2.5 text-center text-[11px] text-slate-400">
+        RESTO OS Staff Terminal • A product of <span className="font-bold text-slate-200">HackifyPro</span>
+      </footer>
     </div>
   );
 };

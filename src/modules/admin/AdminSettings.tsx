@@ -61,7 +61,7 @@ export const AdminSettings: React.FC = () => {
 
   // QR Order Confirmation, Smart Routing & Fake-Order Abuse Protection State
   const [requireWaiterConfirmation, setRequireWaiterConfirmation] = useState(
-    settings.require_waiter_confirmation !== false
+    Boolean(settings.require_waiter_confirmation)
   );
   const [waiterConfirmTimeoutSeconds, setWaiterConfirmTimeoutSeconds] = useState(
     settings.waiter_confirm_timeout_seconds || 20

@@ -10,6 +10,7 @@ import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
+import { DishImage } from '../../components/ui/DishImage';
 import {
   Search,
   Plus,
@@ -438,7 +439,7 @@ export const MenuPage: React.FC = () => {
                       className="relative h-44 w-full overflow-hidden cursor-pointer bg-slate-100"
                       onClick={() => handleOpenCustomize(item)}
                     >
-                      <img
+                      <DishImage
                         src={item.image_url}
                         alt={item.name}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
@@ -820,7 +821,7 @@ export const MenuPage: React.FC = () => {
         >
           <div className="space-y-4">
             <div className="relative h-44 rounded-2xl overflow-hidden bg-slate-100">
-              <img
+              <DishImage
                 src={customizingItem.image_url}
                 alt={customizingItem.name}
                 className="w-full h-full object-cover"

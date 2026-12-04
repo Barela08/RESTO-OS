@@ -11,6 +11,8 @@ import {
   createUserWithEmailAndPassword,
   signOut,
   onAuthStateChanged,
+  sendEmailVerification,
+  reload,
   User as FirebaseUser,
 } from 'firebase/auth';
 import {
@@ -571,6 +573,59 @@ export class FirebaseAuthService {
       } catch (err) {
         console.warn('[Firebase Auth] Sign out error:', err);
       }
+    }
+  }
+
+  /**
+   * Send Firebase verification email to the currently signed-in user
+   */
+  public static async sendVerificationEmailToCurrentUser(): Promise<{
+    success: boolean;
+    error?: string;
+  }> {
+    if (!auth?.currentUser) {
+      return { success: false, error: 'No signed-in user available for email verification.' };
+    }
+    try {
+      await sendEmailVerification(auth.currentUser);
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Failed to send verification email.',
+      };
+    }
+  }
+
+  /**
+   * Force reload of the Firebase Auth user, refresh ID token claims, and re-resolve Firestore profile
+   */
+  public static async refreshCurrentUserTokenAndProfile(): Promise<{
+    success: boolean;
+    data?: StaffAuthResolution;
+    token?: string;
+    emailVerified?: boolean;
+    error?: string;
+  }> {
+    if (!auth?.currentUser) {
+      return { success: false, error: 'No signed-in Firebase user.' };
+    }
+    try {
+      await reload(auth.currentUser);
+      const token = await auth.currentUser.getIdToken(true);
+      const resolution = await this.resolveFirebaseUserProfile(auth.currentUser);
+      return {
+        success: resolution.success,
+        data: resolution.data,
+        token,
+        emailVerified: auth.currentUser.emailVerified,
+        error: resolution.error,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Failed to refresh user token and profile.',
+      };
     }
   }
 

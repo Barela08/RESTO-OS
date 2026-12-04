@@ -181,87 +181,84 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* 1. DESKTOP PROFESSIONAL NAVIGATION HEADER (lg:flex)            */}
       {/* ============================================================== */}
       <header className="hidden lg:block bg-white border-b border-orange-100/90 sticky top-0 z-40 shadow-sm backdrop-blur-md bg-white/95">
-        <div className="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between gap-6">
+        <div className="max-w-7xl mx-auto px-6 h-[72px] flex items-center justify-between gap-4">
           {/* Brand Logo & Name */}
-          <Link to="/home" className="flex items-center gap-3.5 group">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
-              <Sparkles className="w-6 h-6" />
+          <Link to="/home" className="flex items-center gap-3 group min-w-0 shrink">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white shadow-md shrink-0 group-hover:scale-105 transition-transform">
+              <Sparkles className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-extrabold text-slate-900 text-lg tracking-tight">
-                  {restaurant.name}
-                </span>
-                <span className="text-[10px] font-bold uppercase tracking-wider bg-orange-100 text-brand-orange px-2 py-0.5 rounded-full">
-                  Dining OS
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 font-medium">{restaurant.tagline || 'Artisanal Flavors & Smart Dining'}</p>
+            <div className="min-w-0">
+              <span className="block font-extrabold text-slate-900 text-sm xl:text-base tracking-tight truncate max-w-[180px] xl:max-w-[235px]">
+                {restaurant.name}
+              </span>
+              <p className="text-[11px] text-slate-500 font-medium truncate max-w-[180px] xl:max-w-[235px]">
+                RESTO OS by HackifyPro
+              </p>
             </div>
           </Link>
 
           {/* Center Navigation Links */}
-          <nav className="flex items-center gap-1.5 bg-slate-50/80 p-1.5 rounded-2xl border border-slate-200/60">
+          <nav className="flex items-center gap-1 bg-slate-50/90 p-1 rounded-2xl border border-slate-200/70 shrink-0">
             <Link
               to="/home"
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 isCurrentActive('/home', ['/'])
                   ? 'bg-white text-brand-orange shadow-sm border border-orange-100'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <Home className="w-4 h-4" />
+              <Home className="w-3.5 h-3.5 shrink-0" />
               <span>Home</span>
             </Link>
 
             <Link
               to="/menu"
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 isCurrentActive('/menu', ['/order'])
                   ? 'bg-white text-brand-orange shadow-sm border border-orange-100'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <UtensilsCrossed className="w-4 h-4" />
+              <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" />
               <span>Menu</span>
             </Link>
 
             <Link
               to="/orders"
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 isCurrentActive('/orders', ['/my-orders'])
                   ? 'bg-white text-brand-orange shadow-sm border border-orange-100'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <Clock className="w-4 h-4" />
-              <span>My Orders</span>
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>Orders</span>
             </Link>
 
             <Link
               to="/my-rewards"
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 isCurrentActive('/my-rewards')
                   ? 'bg-white text-brand-orange shadow-sm border border-orange-100'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <Award className="w-4 h-4 text-amber-500" />
-              <span>My Rewards</span>
+              <Award className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>Rewards</span>
             </Link>
 
             <Link
               to="/bag"
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 relative ${
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap relative ${
                 isCurrentActive('/bag', ['/cart'])
                   ? 'bg-white text-brand-orange shadow-sm border border-orange-100'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <ShoppingBag className="w-4 h-4" />
-              <span>My Bag</span>
+              <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+              <span>Bag</span>
               {itemCount > 0 && (
-                <span className="bg-brand-orange text-white text-[10px] font-extrabold px-1.5 py-0.2 rounded-full min-w-4 text-center">
+                <span className="bg-brand-orange text-white text-[10px] font-extrabold px-1.5 py-0.5 leading-none rounded-full min-w-[18px] text-center">
                   {itemCount}
                 </span>
               )}
@@ -269,30 +266,27 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           </nav>
 
           {/* Right Header Actions: Table Badge, Call Waiter, Profile */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 shrink-0">
             {/* Table Verified Status Badge */}
             {isVerified && table ? (
               <button
                 onClick={() => setIsTableModalOpen(true)}
-                className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200/80 hover:bg-orange-100 transition-colors text-left"
+                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-orange-50 border border-orange-200/80 hover:bg-orange-100 transition-colors text-left whitespace-nowrap"
                 title="View verified table session"
               >
-                <div className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" />
-                <div>
-                  <p className="text-xs font-extrabold text-slate-900 leading-tight">
-                    Table {table.table_number}
-                  </p>
-                  <p className="text-[10px] text-amber-800 font-medium">{table.floor_area}</p>
-                </div>
+                <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse shrink-0" />
+                <span className="text-xs font-extrabold text-slate-900 leading-none">
+                  Table {table.table_number}
+                </span>
               </button>
             ) : (
               <button
                 onClick={() => setIsTableModalOpen(true)}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold hover:bg-amber-100 transition-colors"
+                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold hover:bg-amber-100 transition-colors whitespace-nowrap"
                 title="Table QR Required"
               >
-                <span className="w-2 h-2 rounded-full bg-amber-500" />
-                <span>Scan Table QR</span>
+                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                <span>Scan QR</span>
               </button>
             )}
 
@@ -302,42 +296,42 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                 setAssistanceType('CALL_WAITER');
                 setIsAssistanceModalOpen(true);
               }}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-brand-orange border border-orange-200 text-xs font-bold transition-all shadow-sm active:scale-95"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-brand-orange border border-orange-200 text-xs font-bold transition-all shadow-sm active:scale-95 whitespace-nowrap"
             >
-              <PhoneCall className="w-3.5 h-3.5" />
-              <span>Call Waiter</span>
+              <PhoneCall className="w-3.5 h-3.5 shrink-0" />
+              <span>Waiter</span>
             </button>
 
-            {/* Quick Request Bill Button */}
+            {/* Quick Request Bill Button (visible on xl+) */}
             <button
               onClick={() => {
                 setAssistanceType('REQUEST_BILL');
                 setIsAssistanceModalOpen(true);
               }}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition-all shadow-sm active:scale-95"
+              className="hidden xl:flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition-all shadow-sm active:scale-95 whitespace-nowrap"
             >
-              <Receipt className="w-3.5 h-3.5" />
-              <span>Request Bill</span>
+              <Receipt className="w-3.5 h-3.5 shrink-0" />
+              <span>Bill</span>
             </button>
 
             {/* Profile Dropdown */}
             <div className="relative">
               <button
                 onClick={() => setIsProfileDropdownOpen(!isProfileDropdownOpen)}
-                className="flex items-center gap-2.5 p-1.5 pr-3 rounded-2xl border border-slate-200 hover:border-slate-300 bg-white transition-all shadow-sm"
+                className="flex items-center gap-2 p-1 pr-2.5 rounded-2xl border border-slate-200 hover:border-slate-300 bg-white transition-all shadow-sm whitespace-nowrap"
               >
-                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white font-extrabold flex items-center justify-center text-xs shadow-inner">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white font-extrabold flex items-center justify-center text-xs shadow-inner shrink-0">
                   {customer?.full_name ? customer.full_name.charAt(0).toUpperCase() : 'G'}
                 </div>
                 <div className="text-left hidden xl:block">
-                  <p className="text-xs font-extrabold text-slate-900 leading-tight">
-                    {isLoggedIn && customer ? customer.full_name : 'Guest Customer'}
+                  <p className="text-xs font-extrabold text-slate-900 leading-tight max-w-[96px] truncate">
+                    {isLoggedIn && customer ? customer.full_name : 'Guest'}
                   </p>
-                  <p className="text-[10px] text-slate-500 font-medium">
-                    {isLoggedIn && customer ? customer.phone : 'Tap to Login'}
+                  <p className="text-[10px] text-slate-500 font-medium leading-tight">
+                    {isLoggedIn && customer ? customer.phone : 'Sign In'}
                   </p>
                 </div>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               </button>
 
               {isProfileDropdownOpen && (
@@ -406,16 +400,18 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* 2. MOBILE APP-LIKE COMPACT HEADER (< lg:hidden)                */}
       {/* ============================================================== */}
       <header className="lg:hidden bg-white border-b border-orange-100/90 sticky top-0 z-30 shadow-sm">
-        <div className="px-4 py-3 flex items-center justify-between">
-          <Link to="/home" className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white font-extrabold shadow-sm">
+        <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+          <Link to="/home" className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white font-extrabold shadow-sm shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
-            <div>
-              <h1 className="font-extrabold text-slate-900 text-sm tracking-tight leading-tight">
+            <div className="min-w-0">
+              <h1 className="font-extrabold text-slate-900 text-sm tracking-tight leading-tight truncate max-w-[185px]">
                 {restaurant.name}
               </h1>
-              <p className="text-[10px] text-amber-800 font-medium">Smart Dining Experience</p>
+              <p className="text-[10px] text-amber-800 font-medium leading-tight truncate">
+                RESTO OS by HackifyPro
+              </p>
             </div>
           </Link>
 
@@ -605,6 +601,36 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
 
         {children}
       </main>
+
+      {/* ============================================================== */}
+      {/* 3B. BRAND & PLATFORM FOOTER                                    */}
+      {/* ============================================================== */}
+      <footer className="mt-10 border-t border-orange-100/90 bg-white/80">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+            <span className="font-bold text-slate-800">{restaurant.name}</span>
+            <span className="text-slate-300">•</span>
+            <span>
+              Powered by <strong className="font-extrabold text-slate-800">RESTO OS</strong> — a product of{' '}
+              <strong className="font-extrabold text-brand-orange">HackifyPro</strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-4 font-semibold">
+            <Link to="/menu" className="hover:text-brand-orange transition-colors">
+              Menu
+            </Link>
+            <Link to="/orders" className="hover:text-brand-orange transition-colors">
+              Orders
+            </Link>
+            <Link to="/my-rewards" className="hover:text-brand-orange transition-colors">
+              Rewards
+            </Link>
+            <Link to="/staff/login" className="text-slate-400 hover:text-slate-700 transition-colors">
+              Staff Terminal
+            </Link>
+          </div>
+        </div>
+      </footer>
 
       {/* ============================================================== */}
       {/* 4. MOBILE FLOATING CART BAR (WHEN ITEMS IN CART ON MOBILE)     */}

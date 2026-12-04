@@ -12,6 +12,7 @@ import { formatCurrency } from '../../utils/currency';
 import { formatTime, formatDateTime } from '../../utils/date';
 import { TableStatusBadge, OrderStatusBadge } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import { DishImage } from '../ui/DishImage';
 import {
   X,
   UtensilsCrossed,
@@ -332,17 +333,11 @@ export const TableDetailModal: React.FC<TableDetailModalProps> = ({
                         : 'bg-slate-50/80 border-slate-200 opacity-60'
                     }`}
                   >
-                    {item.image_url ? (
-                      <img
-                        src={item.image_url}
-                        alt={item.name}
-                        className="w-16 h-16 rounded-xl object-cover shrink-0"
-                      />
-                    ) : (
-                      <div className="w-16 h-16 rounded-xl bg-orange-100 text-brand-orange flex items-center justify-center shrink-0">
-                        <UtensilsCrossed className="w-6 h-6" />
-                      </div>
-                    )}
+                    <DishImage
+                      src={item.image_url}
+                      alt={item.name}
+                      className="w-16 h-16 rounded-xl object-cover shrink-0"
+                    />
 
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5 mb-0.5">

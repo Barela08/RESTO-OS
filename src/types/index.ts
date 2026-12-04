@@ -22,7 +22,7 @@ export type OrderStatus =
   | 'REJECTED'
   | 'EXPIRED';
 
-export type OrderConfirmationStatus = 'PENDING' | 'CONFIRMED' | 'REJECTED' | 'EXPIRED';
+export type OrderConfirmationStatus = 'PENDING' | 'CONFIRMED' | 'AUTO_ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
 
 export type WaiterAvailabilityStatus = 'AVAILABLE' | 'BUSY' | 'OFFLINE';
 
@@ -420,6 +420,7 @@ export interface Order {
   escalation_reason?: string | null;
   confirmed_by_staff_id?: string | null;
   confirmed_by_name?: string | null;
+  confirmed_by_staff_name?: string | null;
   confirmed_at?: string | null;
   rejected_by_staff_id?: string | null;
   rejected_at?: string | null;

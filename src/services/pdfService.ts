@@ -147,7 +147,7 @@ export class PDFInvoiceService {
     doc.setTextColor(107, 114, 128);
     doc.setFontSize(8);
     doc.setFont('helvetica', 'normal');
-    doc.text('Thank you for dining with us! This is a system-generated tax invoice powered by RESTO OS.', 14, 275);
+    doc.text('Thank you for dining with us! System-generated tax invoice powered by RESTO OS — a product of HackifyPro.', 14, 275);
     doc.text('For queries or reservations, contact: ' + restaurant.phone, 14, 280);
 
     // Save PDF

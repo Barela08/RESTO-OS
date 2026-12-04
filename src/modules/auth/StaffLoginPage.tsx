@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { Button } from '../../components/ui/Button';
 import {
@@ -79,6 +79,9 @@ export const StaffLoginPage: React.FC = () => {
             R
           </div>
           <h1 className="text-2xl font-black tracking-wide text-white">RESTO OS</h1>
+          <p className="text-[11px] font-bold uppercase tracking-widest text-brand-orange mt-0.5">
+            A product of HackifyPro
+          </p>
           <p className="text-xs text-slate-400 mt-1 font-medium">
             Unified Staff Terminal & Management Authentication
           </p>
@@ -181,13 +184,23 @@ export const StaffLoginPage: React.FC = () => {
           </Button>
         </form>
 
-        {/* Security Assurance Badge */}
-        <div className="mt-5 pt-4 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
-          <span className="flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-green-500" />
-            <span>Server-Verified Sessions</span>
-          </span>
-          <span className="font-mono text-[10px]">Firebase Auth Protected</span>
+        {/* Security Assurance Badge & Navigation */}
+        <div className="mt-5 pt-4 border-t border-slate-800/80 space-y-3">
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <span className="flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-green-500" />
+              <span>Server-Verified Sessions</span>
+            </span>
+            <span className="font-mono text-[10px]">HackifyPro Cloud POS</span>
+          </div>
+          <div className="flex items-center justify-between text-xs pt-1">
+            <Link to="/admin/login" className="text-brand-orange hover:underline font-semibold">
+              Admin Console Login →
+            </Link>
+            <Link to="/home" className="text-slate-400 hover:text-slate-200 transition-colors">
+              Customer Menu
+            </Link>
+          </div>
         </div>
       </div>
     </div>

@@ -58,7 +58,10 @@ export const AdminLoginPage: React.FC = () => {
             <Shield className="w-6 h-6 text-white" />
           </div>
           <h1 className="text-xl font-extrabold tracking-wide">RESTO OS</h1>
-          <p className="text-xs text-slate-400 mt-0.5">Management & Administrative Console Login</p>
+          <p className="text-[11px] font-bold uppercase tracking-widest text-brand-purple mt-0.5">
+            A product of HackifyPro
+          </p>
+          <p className="text-xs text-slate-400 mt-1">Management & Administrative Console Login</p>
         </div>
 
         {error && (
@@ -118,9 +121,12 @@ export const AdminLoginPage: React.FC = () => {
           </Button>
         </form>
 
-        <div className="mt-6 pt-5 border-t border-slate-800 text-center">
-          <Link to="/staff/login" className="text-xs text-brand-purple hover:underline">
+        <div className="mt-6 pt-5 border-t border-slate-800 text-center space-y-2.5">
+          <Link to="/staff/login" className="block text-xs text-brand-purple hover:underline font-semibold">
             Switch to General Staff Terminal Login (Waiter, Kitchen, Counter) →
+          </Link>
+          <Link to="/home" className="block text-[11px] text-slate-400 hover:text-slate-200 transition-colors">
+            ← Return to Customer Dining Menu
           </Link>
         </div>
       </div>

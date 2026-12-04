@@ -505,6 +505,7 @@ export interface FirestorePayment {
   cashTenderedAmount?: number;
   cashChangeAmount?: number;
   verifiedByUserId?: string;
+  notes?: string;
   createdAt: Timestamp | FieldValue | string;
   completedAt?: Timestamp | FieldValue | string;
   cancelledAt?: Timestamp | FieldValue | string;

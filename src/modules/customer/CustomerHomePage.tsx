@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { useSessionStore } from '../../store/sessionStore';
 import { useCartStore } from '../../store/cartStore';
 import { useCustomerAuthStore } from '../../store/customerAuthStore';
@@ -9,6 +9,7 @@ import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
+import { DishImage } from '../../components/ui/DishImage';
 import {
   Sparkles,
   Flame,
@@ -25,15 +26,22 @@ import {
 } from 'lucide-react';
 
 export const CustomerHomePage: React.FC = () => {
-  const navigate = useNavigate();
   const { table, currentSession, isVerified } = useSessionStore();
   const { addItem } = useCartStore();
   const { customer, isLoggedIn } = useCustomerAuthStore();
+  const [, setSyncTick] = useState(0);
+
+  useEffect(() => {
+    return dbAdapter.subscribe(() => setSyncTick((t) => t + 1));
+  }, []);
 
   const restaurant = dbAdapter.getRestaurant();
   const categories = dbAdapter.getCategories();
   const allMenuItems = dbAdapter.getMenuItems();
   const orders = dbAdapter.getOrders();
+  const loyaltyPrograms = dbAdapter.getLoyaltyPrograms();
+  const loyaltyProgram = loyaltyPrograms.find((p) => p.is_active) || loyaltyPrograms[0];
+  const availableDishCount = allMenuItems.filter((i) => i.is_available).length;
 
   // Find active order for this table/session if any
   const activeOrder = useMemo(
@@ -120,7 +128,7 @@ export const CustomerHomePage: React.FC = () => {
         <div className="relative z-10 p-6 sm:p-8 lg:p-12 max-w-4xl">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 backdrop-blur-md text-amber-300 text-xs font-bold mb-4 border border-white/10">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Welcome to Resto OS Smart Dining</span>
+            <span>RESTO OS by HackifyPro • Smart Dining</span>
           </div>
 
           <h1 className="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight leading-tight text-white mb-2">
@@ -138,8 +146,8 @@ export const CustomerHomePage: React.FC = () => {
             </div>
             <div className="flex items-center gap-1.5 bg-black/40 px-3 py-1.5 rounded-xl backdrop-blur-sm">
               <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
-              <span className="font-bold text-white">4.9 / 5</span>
-              <span>(1,240+ Reviews)</span>
+              <span className="font-bold text-white">{availableDishCount} Dishes Available</span>
+              <span>• {categories.length} Categories</span>
             </div>
           </div>
         </div>
@@ -212,8 +220,13 @@ export const CustomerHomePage: React.FC = () => {
                 <Award className="w-6 h-6" />
               </div>
               <div>
-                <h4 className="font-bold text-slate-900 text-sm">Bistro Epicure Club</h4>
-                <p className="text-xs text-slate-500">Collect 8 stamps to unlock free dessert!</p>
+                <h4 className="font-bold text-slate-900 text-sm">
+                  {loyaltyProgram?.program_name || `${restaurant.name} Rewards`}
+                </h4>
+                <p className="text-xs text-slate-500">
+                  Collect {loyaltyProgram?.stamps_required || 8} stamps to unlock{' '}
+                  {loyaltyProgram?.reward_description || 'a complimentary reward'}
+                </p>
               </div>
             </div>
             <Link to="/my-rewards">
@@ -309,7 +322,7 @@ export const CustomerHomePage: React.FC = () => {
                 className="group relative rounded-2xl overflow-hidden bg-white border border-slate-100 shadow-sm hover:shadow-md hover:border-orange-200 transition-all p-3 text-center"
               >
                 <div className="w-full h-24 sm:h-28 rounded-xl overflow-hidden mb-2.5 relative">
-                  <img
+                  <DishImage
                     src={cat.image_url}
                     alt={cat.name}
                     className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
@@ -358,7 +371,7 @@ export const CustomerHomePage: React.FC = () => {
               className="bg-white rounded-3xl overflow-hidden border border-slate-100 shadow-card hover:shadow-hover transition-all flex flex-col justify-between"
             >
               <div className="relative h-44 w-full overflow-hidden">
-                <img
+                <DishImage
                   src={item.image_url}
                   alt={item.name}
                   className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
@@ -429,7 +442,7 @@ export const CustomerHomePage: React.FC = () => {
               className="bg-white rounded-2xl overflow-hidden border border-slate-100 shadow-sm hover:shadow-md transition-all p-3 flex flex-col justify-between"
             >
               <div className="relative h-36 w-full rounded-xl overflow-hidden mb-2.5">
-                <img
+                <DishImage
                   src={item.image_url}
                   alt={item.name}
                   className="w-full h-full object-cover hover:scale-105 transition-transform"
@@ -480,7 +493,7 @@ export const CustomerHomePage: React.FC = () => {
           <div className="space-y-4">
             {/* Dish Photo */}
             <div className="relative h-44 rounded-2xl overflow-hidden">
-              <img
+              <DishImage
                 src={customizingItem.image_url}
                 alt={customizingItem.name}
                 className="w-full h-full object-cover"
