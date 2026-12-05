@@ -9,6 +9,7 @@ interface PublicHeroSectionProps {
   buttonRadiusClass: string;
   headingFont: string;
   onNavigateLink: (href: string) => void;
+  onOpenOnlineOrder: () => void;
 }
 
 export const PublicHeroSection: React.FC<PublicHeroSectionProps> = ({
@@ -18,9 +19,19 @@ export const PublicHeroSection: React.FC<PublicHeroSectionProps> = ({
   buttonRadiusClass,
   headingFont,
   onNavigateLink,
+  onOpenOnlineOrder,
 }) => {
   const [imageError, setImageError] = useState(false);
   const showCover = Boolean(content.heroCoverImageUrl) && !imageError;
+
+  const handlePrimaryCta = () => {
+    const link = (content.primaryCtaLink || '').trim();
+    if (!link || link === '#menu' || link === '#order-online' || link === '/order') {
+      onOpenOnlineOrder();
+      return;
+    }
+    onNavigateLink(link);
+  };
 
   return (
     <section
@@ -95,7 +106,7 @@ export const PublicHeroSection: React.FC<PublicHeroSectionProps> = ({
           <div className="mt-8 flex flex-wrap items-center gap-3.5">
             <button
               type="button"
-              onClick={() => onNavigateLink(content.primaryCtaLink || '#menu')}
+              onClick={handlePrimaryCta}
               className={`inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${buttonRadiusClass}`}
               style={{ backgroundColor: primaryColor }}
             >

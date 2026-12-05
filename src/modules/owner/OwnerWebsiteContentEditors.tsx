@@ -6,6 +6,7 @@ import {
   ImagePlus,
   Mail,
   Plus,
+  ShoppingBag,
   Star,
   Tag,
   Trash2,
@@ -16,6 +17,8 @@ import {
   GalleryCategory,
   GalleryImage,
   OfferDiscountType,
+  OnlineOrder,
+  OnlineOrderStatus,
   PublicCustomerReview,
   RestaurantOffer,
   RestaurantWebsiteContent,
@@ -23,6 +26,7 @@ import {
 } from '../../types/website';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
 import { formatTime12Hour, isOfferCurrentlyActive } from '../../services/websiteLogic';
+import { formatCurrency } from '../../utils/currency';
 
 // ====================================================================
 // 1. Gallery & Special Offers Management Panel
@@ -532,6 +536,7 @@ interface OperationsInboxPanelProps {
   restaurantId: string;
   draft: RestaurantWebsiteContent;
   onChangeDraft: (updater: (prev: RestaurantWebsiteContent) => RestaurantWebsiteContent) => void;
+  onlineOrders: OnlineOrder[];
   reservations: TableReservation[];
   contactMessages: ContactMessage[];
   reviews: PublicCustomerReview[];
@@ -544,6 +549,7 @@ export const OperationsInboxPanel: React.FC<OperationsInboxPanelProps> = ({
   restaurantId,
   draft,
   onChangeDraft,
+  onlineOrders,
   reservations,
   contactMessages,
   reviews,
@@ -552,12 +558,23 @@ export const OperationsInboxPanel: React.FC<OperationsInboxPanelProps> = ({
   onFeedback,
 }) => {
   const [resFilter, setResFilter] = useState<'ALL' | TableReservation['status']>('ALL');
+  const [orderFilter, setOrderFilter] = useState<'ALL' | OnlineOrderStatus>('ALL');
   const [staffNotes, setStaffNotes] = useState<Record<string, string>>({});
   const [newSlot, setNewSlot] = useState('19:30');
 
   const filteredReservations = reservations.filter(
     (r) => resFilter === 'ALL' || r.status === resFilter
   );
+
+  const filteredOnlineOrders = onlineOrders.filter(
+    (o) => orderFilter === 'ALL' || o.status === orderFilter
+  );
+
+  const handleOnlineOrderStatus = async (orderId: string, nextStatus: OnlineOrderStatus) => {
+    await websiteRepository.updateOnlineOrderStatus(orderId, nextStatus, `Updated by ${reviewerName}`);
+    await onRefresh();
+    onFeedback(`Online order updated to ${nextStatus.replace(/_/g, ' ')}.`);
+  };
 
   const handleDecision = async (
     reservationId: string,
@@ -600,6 +617,170 @@ export const OperationsInboxPanel: React.FC<OperationsInboxPanelProps> = ({
 
   return (
     <div className="space-y-8">
+      {/* Online Orders Verification & Dispatch Queue */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <ShoppingBag className="w-4 h-4 text-indigo-600" />
+              <span>Website Online Orders ({onlineOrders.length})</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Verify UPI/online payment references, review delivery addresses, and update live order status for customers.
+            </p>
+          </div>
+          <div className="inline-flex flex-wrap rounded-lg border border-slate-200 p-0.5 bg-slate-50">
+            {(
+              [
+                'ALL',
+                'PENDING_VERIFICATION',
+                'CONFIRMED',
+                'PREPARING',
+                'OUT_FOR_DELIVERY',
+                'COMPLETED',
+              ] as const
+            ).map((status) => (
+              <button
+                key={status}
+                type="button"
+                onClick={() => setOrderFilter(status)}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md ${
+                  orderFilter === status
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {status === 'ALL'
+                  ? 'All'
+                  : status === 'PENDING_VERIFICATION'
+                  ? 'Pending Verify'
+                  : status.replace(/_/g, ' ')}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filteredOnlineOrders.length === 0 ? (
+          <p className="text-xs text-slate-500 py-3">
+            No online orders in this filter yet. Orders placed via the website&apos;s Order Online drawer will appear here instantly.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {filteredOnlineOrders.map((order) => (
+              <div
+                key={order.orderId}
+                className="p-4 rounded-lg border border-slate-200 space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-xs font-bold text-slate-900">
+                        {order.orderCode}
+                      </span>
+                      <span className="text-sm font-bold text-slate-900">
+                        {order.customerName}
+                      </span>
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
+                        {order.fulfillmentType}
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                          order.status === 'COMPLETED'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : order.status === 'CANCELLED'
+                            ? 'bg-red-50 text-red-700'
+                            : order.status === 'PENDING_VERIFICATION'
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-blue-50 text-blue-700'
+                        }`}
+                      >
+                        {order.status.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-slate-600">
+                      Phone: <strong>{order.mobileNumber}</strong> · Paid:{' '}
+                      <strong>{formatCurrency(order.totalAmount)}</strong> ({order.paymentMethod.replace(/_/g, ' ')}) · Ref:{' '}
+                      <span className="font-mono font-semibold text-slate-900">
+                        {order.paymentReference}
+                      </span>
+                    </p>
+
+                    <p className="text-xs text-slate-700">
+                      Address: {order.deliveryAddress}
+                      {order.landmark ? `, Near ${order.landmark}` : ''} · {order.city} {order.pincode}
+                    </p>
+
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {order.items.map((it) => (
+                        <span
+                          key={it.menuItemId}
+                          className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700"
+                        >
+                          {it.quantity}× {it.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {order.status === 'PENDING_VERIFICATION' && (
+                      <button
+                        type="button"
+                        onClick={() => handleOnlineOrderStatus(order.orderId, 'CONFIRMED')}
+                        className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
+                      >
+                        Verify Paid &amp; Confirm
+                      </button>
+                    )}
+                    {order.status === 'CONFIRMED' && (
+                      <button
+                        type="button"
+                        onClick={() => handleOnlineOrderStatus(order.orderId, 'PREPARING')}
+                        className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
+                      >
+                        Start Preparing
+                      </button>
+                    )}
+                    {order.status === 'PREPARING' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOnlineOrderStatus(
+                            order.orderId,
+                            order.fulfillmentType === 'PICKUP' ? 'COMPLETED' : 'OUT_FOR_DELIVERY'
+                          )
+                        }
+                        className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+                      >
+                        {order.fulfillmentType === 'PICKUP' ? 'Mark Picked Up' : 'Out for Delivery'}
+                      </button>
+                    )}
+                    {order.status === 'OUT_FOR_DELIVERY' && (
+                      <button
+                        type="button"
+                        onClick={() => handleOnlineOrderStatus(order.orderId, 'COMPLETED')}
+                        className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
+                      >
+                        Mark Delivered
+                      </button>
+                    )}
+                    {order.status !== 'COMPLETED' && order.status !== 'CANCELLED' && (
+                      <button
+                        type="button"
+                        onClick={() => handleOnlineOrderStatus(order.orderId, 'CANCELLED')}
+                        className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-red-200 text-red-700 hover:bg-red-50"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
       {/* Reservation Rules Settings */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex items-center justify-between gap-4">

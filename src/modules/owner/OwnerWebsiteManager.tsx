@@ -23,6 +23,7 @@ import { websiteRepository } from '../../services/firebase/websiteRepository';
 import {
   ContactMessage,
   GalleryImage,
+  OnlineOrder,
   PublicCustomerReview,
   RestaurantOffer,
   RestaurantWebsiteConfig,
@@ -64,6 +65,7 @@ export const OwnerWebsiteManager: React.FC = () => {
   const [slug, setSlug] = useState('');
   const [gallery, setGallery] = useState<GalleryImage[]>([]);
   const [offers, setOffers] = useState<RestaurantOffer[]>([]);
+  const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>([]);
   const [reservations, setReservations] = useState<TableReservation[]>([]);
   const [contactMessages, setContactMessages] = useState<ContactMessage[]>([]);
   const [reviews, setReviews] = useState<PublicCustomerReview[]>([]);
@@ -91,10 +93,11 @@ export const OwnerWebsiteManager: React.FC = () => {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [cfg, imgs, offs, ress, msgs, revs] = await Promise.all([
+      const [cfg, imgs, offs, orders, ress, msgs, revs] = await Promise.all([
         websiteRepository.getWebsiteConfig(restaurantId),
         websiteRepository.getGalleryImages(restaurantId, false),
         websiteRepository.getOffers(restaurantId, false),
+        websiteRepository.getOnlineOrdersForRestaurant(restaurantId),
         websiteRepository.getReservationsForRestaurant(restaurantId),
         websiteRepository.getContactMessagesForStaff(restaurantId),
         websiteRepository.getCustomerReviews(restaurantId, false),
@@ -104,6 +107,7 @@ export const OwnerWebsiteManager: React.FC = () => {
       setSlug(cfg.slug);
       setGallery(imgs);
       setOffers(offs);
+      setOnlineOrders(orders);
       setReservations(ress);
       setContactMessages(msgs);
       setReviews(revs);
@@ -1327,12 +1331,13 @@ export const OwnerWebsiteManager: React.FC = () => {
         </div>
       )}
 
-      {/* TAB E: Reservations & Contact Inbox + Reviews */}
+      {/* TAB E: Online Orders, Reservations & Contact Inbox + Reviews */}
       {activeTab === 'RESERVATIONS_INBOX' && (
         <OperationsInboxPanel
           restaurantId={restaurantId}
           draft={draft}
           onChangeDraft={updateDraft}
+          onlineOrders={onlineOrders}
           reservations={reservations}
           contactMessages={contactMessages}
           reviews={reviews}

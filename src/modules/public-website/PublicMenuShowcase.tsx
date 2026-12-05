@@ -1,13 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { ArrowRight, Check, Minus, Plus, Search, ShoppingBag } from 'lucide-react';
-import { MenuAddon, MenuCategory, MenuItem, MenuVariant } from '../../types';
+import { ArrowRight, Clock, Search, ShoppingBag, UtensilsCrossed } from 'lucide-react';
+import { MenuCategory, MenuItem } from '../../types';
 import { RestaurantWebsiteContent } from '../../types/website';
 import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
 import { DishImage } from '../../components/ui/DishImage';
 import { Modal } from '../../components/ui/Modal';
-import { useCartStore } from '../../store/cartStore';
 
 interface PublicMenuShowcaseProps {
   content: RestaurantWebsiteContent;
@@ -21,6 +19,7 @@ interface PublicMenuShowcaseProps {
   buttonRadiusClass: string;
   headingFont: string;
   isDark: boolean;
+  onOpenOnlineOrder: () => void;
 }
 
 export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
@@ -35,19 +34,12 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
   buttonRadiusClass,
   headingFont,
   isDark,
+  onOpenOnlineOrder,
 }) => {
-  const { items: cartItems, addItem, updateQuantity } = useCartStore();
-
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [dietFilter, setDietFilter] = useState<'ALL' | 'VEG' | 'NON_VEG'>('ALL');
-
-  // Customization modal state (uses existing cart store)
-  const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
-  const [selectedVariant, setSelectedVariant] = useState<MenuVariant | undefined>(undefined);
-  const [selectedAddons, setSelectedAddons] = useState<MenuAddon[]>([]);
-  const [customInstructions, setCustomInstructions] = useState('');
-  const [customQuantity, setCustomQuantity] = useState(1);
+  const [previewItem, setPreviewItem] = useState<MenuItem | null>(null);
 
   const popularDishes = useMemo(() => {
     if (content.featuredDishIds && content.featuredDishIds.length > 0) {
@@ -76,72 +68,27 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
     });
   }, [menuItems, selectedCategoryId, dietFilter, searchQuery]);
 
-  const cartByMenuId = useMemo(() => {
-    const map = new Map<string, (typeof cartItems)[number]>();
-    cartItems.forEach((ci) => {
-      if (!map.has(ci.menu_item.id)) map.set(ci.menu_item.id, ci);
-    });
-    return map;
-  }, [cartItems]);
-
-  const handleOpenCustomize = (item: MenuItem) => {
-    if (!item.is_available) return;
-    setCustomizingItem(item);
-    setSelectedVariant(item.variants?.[0]);
-    setSelectedAddons([]);
-    setCustomInstructions('');
-    setCustomQuantity(1);
-  };
-
-  const handleQuickAdd = (item: MenuItem) => {
-    if (!item.is_available) return;
-    const hasOptions =
-      (item.variants && item.variants.length > 0) || (item.addons && item.addons.length > 0);
-    if (hasOptions) {
-      handleOpenCustomize(item);
-      return;
-    }
-    addItem(item, 1);
-  };
-
-  const handleToggleAddon = (addon: MenuAddon) => {
-    setSelectedAddons((prev) =>
-      prev.some((a) => a.id === addon.id) ? prev.filter((a) => a.id !== addon.id) : [...prev, addon]
-    );
-  };
-
-  const handleConfirmCustomAdd = () => {
-    if (!customizingItem || !customizingItem.is_available) return;
-    addItem(
-      customizingItem,
-      customQuantity,
-      selectedVariant,
-      selectedAddons,
-      customInstructions.trim()
-    );
-    setCustomizingItem(null);
-  };
-
-  const customTotal = useMemo(() => {
-    if (!customizingItem) return 0;
-    const base = customizingItem.base_price + (selectedVariant?.price_delta || 0);
-    const addonsTotal = selectedAddons.reduce((sum, a) => sum + a.price, 0);
-    return (base + addonsTotal) * customQuantity;
-  }, [customizingItem, selectedVariant, selectedAddons, customQuantity]);
-
   const showPopular = content.visibility.popularDishes && popularDishes.length > 0;
   const showFullMenu = content.visibility.menu;
 
   if (!showPopular && !showFullMenu) return null;
 
   const renderDishCard = (item: MenuItem, compact = false) => {
-    const inCart = cartByMenuId.get(item.id);
     const unavailable = !item.is_available;
 
     return (
       <article
         key={item.id}
-        className={`flex flex-col justify-between overflow-hidden rounded-lg transition-colors ${
+        onClick={() => setPreviewItem(item)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setPreviewItem(item);
+          }
+        }}
+        className={`group flex flex-col justify-between overflow-hidden rounded-lg text-left cursor-pointer transition-all hover:shadow-md ${
           unavailable ? 'opacity-70' : ''
         }`}
         style={{
@@ -156,8 +103,15 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
               alt={item.name}
               loading="lazy"
               decoding="async"
-              className={`w-full h-full object-cover ${unavailable ? 'grayscale' : ''}`}
+              className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+                unavailable ? 'grayscale' : ''
+              }`}
             />
+            {unavailable && (
+              <span className="absolute top-3 right-3 px-2.5 py-1 rounded text-[11px] font-semibold bg-stone-900/90 text-white">
+                Out of Stock
+              </span>
+            )}
           </div>
 
           <div className="p-5">
@@ -181,12 +135,6 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
                   </span>
                 </>
               )}
-              {unavailable && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-semibold text-red-600">Out of stock</span>
-                </>
-              )}
             </div>
 
             <h3
@@ -204,8 +152,9 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
           </div>
         </div>
 
+        {/* View-only footer row (Price + Prep time / Availability — NO Add button on Home Page) */}
         <div
-          className="px-5 py-4 flex items-center justify-between gap-3"
+          className="px-5 py-3.5 flex items-center justify-between gap-3"
           style={{ borderTop: `1px solid ${borderColor}` }}
         >
           <span className="text-base font-semibold tabular-nums" style={{ color: textColor }}>
@@ -213,46 +162,14 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
           </span>
 
           {unavailable ? (
-            <span className="text-xs font-medium" style={{ color: mutedTextColor }}>
-              Currently unavailable
+            <span className="text-xs font-semibold text-red-600">
+              Currently Unavailable
             </span>
-          ) : inCart ? (
-            <div
-              className={`inline-flex items-center gap-2 px-1.5 py-1 ${buttonRadiusClass}`}
-              style={{ border: `1px solid ${borderColor}` }}
-            >
-              <button
-                type="button"
-                onClick={() => updateQuantity(inCart.id, -1)}
-                className="w-7 h-7 flex items-center justify-center rounded hover:opacity-75"
-                style={{ color: textColor }}
-                aria-label={`Decrease quantity of ${item.name}`}
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <span className="text-sm font-semibold tabular-nums min-w-[18px] text-center" style={{ color: textColor }}>
-                {inCart.quantity}
-              </span>
-              <button
-                type="button"
-                onClick={() => updateQuantity(inCart.id, 1)}
-                className="w-7 h-7 flex items-center justify-center rounded text-white hover:opacity-90"
-                style={{ backgroundColor: primaryColor }}
-                aria-label={`Increase quantity of ${item.name}`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => handleQuickAdd(item)}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 ${buttonRadiusClass}`}
-              style={{ backgroundColor: primaryColor }}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add to Order</span>
-            </button>
+            <span className="inline-flex items-center gap-1.5 text-xs" style={{ color: mutedTextColor }}>
+              <Clock className="w-3.5 h-3.5" />
+              <span>{item.prep_time_minutes || 15} mins</span>
+            </span>
           )}
         </div>
       </article>
@@ -261,7 +178,7 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
 
   return (
     <>
-      {/* Popular Dishes Showcase */}
+      {/* Popular Dishes View-Only Showcase */}
       {showPopular && (
         <section
           id="popular-dishes"
@@ -288,7 +205,7 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
                   className="inline-flex items-center gap-1.5 text-sm font-semibold hover:underline"
                   style={{ color: primaryColor }}
                 >
-                  <span>View Full Menu</span>
+                  <span>Explore Full Menu</span>
                   <ArrowRight className="w-4 h-4" />
                 </a>
               )}
@@ -301,7 +218,7 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
         </section>
       )}
 
-      {/* Full Interactive Menu connected directly to existing Cart & QR Order Flow */}
+      {/* Full View-Only Menu Showcase (No Add-to-Cart on Home Page) */}
       {showFullMenu && (
         <section
           id="menu"
@@ -315,33 +232,28 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
             <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-10">
               <div>
                 <p className="text-xs font-semibold tracking-widest uppercase mb-2" style={{ color: primaryColor }}>
-                  Complete Menu
+                  Our Menu
                 </p>
                 <h2
                   className="text-3xl sm:text-4xl font-semibold tracking-tight"
                   style={{ color: textColor, fontFamily: headingFont }}
                 >
-                  Order Fresh From Our Kitchen
+                  Fresh From Our Kitchen
                 </h2>
                 <p className="mt-2 text-sm" style={{ color: mutedTextColor }}>
-                  Live availability synced with our kitchen. Add items to your dining bag to checkout or place your table order.
+                  Browse our live seasonal dishes, prices, and kitchen availability. Ready for home delivery or pickup?
                 </p>
               </div>
 
-              <Link
-                to="/bag"
-                className={`inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold self-start lg:self-auto ${buttonRadiusClass}`}
-                style={{
-                  border: `1px solid ${borderColor}`,
-                  backgroundColor: surfaceColor,
-                  color: textColor,
-                }}
+              <button
+                type="button"
+                onClick={onOpenOnlineOrder}
+                className={`inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white self-start lg:self-auto transition-opacity hover:opacity-90 ${buttonRadiusClass}`}
+                style={{ backgroundColor: primaryColor }}
               >
                 <ShoppingBag className="w-4 h-4" />
-                <span>
-                  Open Dining Bag ({cartItems.reduce((s, i) => s + i.quantity, 0)})
-                </span>
-              </Link>
+                <span>Order Online</span>
+              </button>
             </div>
 
             {/* Search & Dietary Controls */}
@@ -366,7 +278,6 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
                 />
               </div>
 
-              {/* Interactive Diet Filter Segmented Control */}
               <div
                 className="inline-flex p-1 rounded-lg self-start"
                 style={{ backgroundColor: surfaceColor, border: `1px solid ${borderColor}` }}
@@ -463,136 +374,81 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
         </section>
       )}
 
-      {/* Dish Customization Modal */}
-      {customizingItem && (
+      {/* Read-Only Dish Detail Modal (with button to open Online Order flow) */}
+      {previewItem && (
         <Modal
-          isOpen={!!customizingItem}
-          onClose={() => setCustomizingItem(null)}
-          title={customizingItem.name}
-          description="Select portion size, optional add-ons, and cooking instructions"
+          isOpen={!!previewItem}
+          onClose={() => setPreviewItem(null)}
+          title={previewItem.name}
+          description={previewItem.is_available ? 'Prepared fresh to order in our kitchen' : 'Currently out of stock'}
         >
           <div className="space-y-4">
-            <div className="h-44 rounded-lg overflow-hidden bg-slate-100">
+            <div className="h-52 rounded-lg overflow-hidden bg-slate-100">
               <DishImage
-                src={customizingItem.image_url}
-                alt={customizingItem.name}
-                className="w-full h-full object-cover"
+                src={previewItem.image_url}
+                alt={previewItem.name}
+                className={`w-full h-full object-cover ${!previewItem.is_available ? 'grayscale' : ''}`}
               />
             </div>
 
-            {customizingItem.description && (
-              <p className="text-xs text-slate-600 leading-relaxed">{customizingItem.description}</p>
+            <div className="flex items-center justify-between text-sm">
+              <div className="flex items-center gap-2 text-xs text-slate-600">
+                <VegNonVegBadge isVeg={previewItem.is_veg} />
+                <span className="font-semibold">{previewItem.is_veg ? 'Vegetarian' : 'Non-Vegetarian'}</span>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" /> {previewItem.prep_time_minutes || 15} mins
+                </span>
+              </div>
+              <span className="text-lg font-bold text-slate-900 tabular-nums">
+                {formatCurrency(previewItem.base_price)}
+              </span>
+            </div>
+
+            {previewItem.description && (
+              <p className="text-sm text-slate-600 leading-relaxed">{previewItem.description}</p>
             )}
 
-            {customizingItem.variants && customizingItem.variants.length > 0 && (
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-900 block">
-                  Portion / Size
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {customizingItem.variants.map((variant) => (
-                    <button
-                      key={variant.id}
-                      type="button"
-                      onClick={() => setSelectedVariant(variant)}
-                      className={`p-2.5 rounded-lg border text-left text-xs transition-colors ${
-                        selectedVariant?.id === variant.id
-                          ? 'border-slate-900 bg-slate-900 text-white font-semibold'
-                          : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-                      }`}
+            {previewItem.variants && previewItem.variants.length > 0 && (
+              <div className="pt-2 border-t border-slate-100">
+                <p className="text-xs font-semibold text-slate-800 mb-2">Available Portions</p>
+                <div className="flex flex-wrap gap-2">
+                  {previewItem.variants.map((v) => (
+                    <span
+                      key={v.id}
+                      className="px-2.5 py-1 rounded-md border border-slate-200 text-xs text-slate-700 bg-slate-50"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span>{variant.name}</span>
-                        <span className="tabular-nums">
-                          {variant.price_delta > 0 ? `+${formatCurrency(variant.price_delta)}` : 'Base'}
-                        </span>
-                      </div>
-                    </button>
+                      {v.name} {v.price_delta > 0 ? `(+${formatCurrency(v.price_delta)})` : ''}
+                    </span>
                   ))}
                 </div>
               </div>
             )}
 
-            {customizingItem.addons && customizingItem.addons.length > 0 && (
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-900 block">Add-ons</label>
-                <div className="space-y-1.5">
-                  {customizingItem.addons.map((addon) => {
-                    const checked = selectedAddons.some((a) => a.id === addon.id);
-                    return (
-                      <button
-                        key={addon.id}
-                        type="button"
-                        onClick={() => handleToggleAddon(addon)}
-                        className={`w-full p-2.5 rounded-lg border text-left flex items-center justify-between text-xs ${
-                          checked
-                            ? 'border-slate-900 bg-slate-50 font-semibold text-slate-900'
-                            : 'border-slate-200 text-slate-700'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2">
-                          <span
-                            className={`w-4 h-4 rounded border flex items-center justify-center ${
-                              checked ? 'bg-slate-900 border-slate-900 text-white' : 'border-slate-300'
-                            }`}
-                          >
-                            {checked && <Check className="w-3 h-3" />}
-                          </span>
-                          <span>{addon.name}</span>
-                        </span>
-                        <span className="tabular-nums">+{formatCurrency(addon.price)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div>
-              <label className="text-xs font-semibold text-slate-900 block mb-1">
-                Kitchen Note (Optional)
-              </label>
-              <textarea
-                value={customInstructions}
-                onChange={(e) => setCustomInstructions(e.target.value)}
-                rows={2}
-                placeholder="e.g., mild spice, sauce on the side..."
-                className="w-full p-2.5 text-xs rounded-lg border border-slate-200 bg-slate-50 text-slate-900 focus:outline-none focus:border-slate-400 resize-none"
-              />
-            </div>
-
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
-              <div className="inline-flex items-center gap-2 bg-slate-100 p-1 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => setCustomQuantity((q) => Math.max(1, q - 1))}
-                  className="w-8 h-8 rounded bg-white flex items-center justify-center text-slate-700"
-                  aria-label="Decrease quantity"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="w-6 text-center text-sm font-bold tabular-nums">
-                  {customQuantity}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCustomQuantity((q) => q + 1)}
-                  className="w-8 h-8 rounded bg-white flex items-center justify-center text-slate-700"
-                  aria-label="Increase quantity"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
               <button
                 type="button"
-                onClick={handleConfirmCustomAdd}
-                className={`flex-1 py-2.5 px-4 text-sm font-semibold text-white flex items-center justify-between ${buttonRadiusClass}`}
-                style={{ backgroundColor: primaryColor }}
+                onClick={() => setPreviewItem(null)}
+                className="px-4 py-2.5 text-xs font-semibold text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
               >
-                <span>Add to Order</span>
-                <span className="tabular-nums">{formatCurrency(customTotal)}</span>
+                Close
               </button>
+              {previewItem.is_available ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewItem(null);
+                    onOpenOnlineOrder();
+                  }}
+                  className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white hover:opacity-90 ${buttonRadiusClass}`}
+                  style={{ backgroundColor: primaryColor }}
+                >
+                  <UtensilsCrossed className="w-3.5 h-3.5" />
+                  <span>Open Online Order Menu</span>
+                </button>
+              ) : (
+                <span className="text-xs font-semibold text-red-600">Out of Stock</span>
+              )}
             </div>
           </div>
         </Modal>

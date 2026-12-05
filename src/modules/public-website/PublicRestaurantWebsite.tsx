@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Eye, ShoppingBag } from 'lucide-react';
+import { Eye } from 'lucide-react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { PublicWebsiteBundle, websiteRepository } from '../../services/firebase/websiteRepository';
 import {
@@ -11,8 +11,6 @@ import {
   resolveThemePresetColors,
 } from '../../services/websiteLogic';
 import { useAuthStore } from '../../store/authStore';
-import { useCartStore } from '../../store/cartStore';
-import { formatCurrency } from '../../utils/currency';
 import { PublicWebsiteSEO } from './PublicWebsiteSEO';
 import { PublicNavLink, PublicWebsiteHeader } from './PublicWebsiteHeader';
 import { PublicHeroSection } from './PublicHeroSection';
@@ -21,6 +19,7 @@ import { PublicMenuShowcase } from './PublicMenuShowcase';
 import { PublicOffersAndGallery } from './PublicOffersAndGallery';
 import { PublicReservationAndReviews } from './PublicReservationAndReviews';
 import { PublicHoursContactFooter } from './PublicHoursContactFooter';
+import { OnlineOrderDrawer } from './OnlineOrderDrawer';
 
 export const PublicRestaurantWebsite: React.FC = () => {
   const { slug } = useParams<{ slug?: string }>();
@@ -28,12 +27,6 @@ export const PublicRestaurantWebsite: React.FC = () => {
   const navigate = useNavigate();
 
   const { role, isAuthenticated } = useAuthStore();
-  const { getItemCount, getTotal } = useCartStore();
-  const cartCount = getItemCount();
-  const cartTotal = getTotal(
-    dbAdapter.getSettings().cgst_rate || 2.5,
-    dbAdapter.getSettings().sgst_rate || 2.5
-  );
 
   const canPreviewDraft =
     searchParams.get('preview') === 'draft' &&
@@ -44,10 +37,20 @@ export const PublicRestaurantWebsite: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [activeSection, setActiveSection] = useState('hero');
+  const [isOnlineOrderOpen, setIsOnlineOrderOpen] = useState(false);
 
-  // Menu catalog from existing restaurant catalog store (one-shot read, no unnecessary public listeners)
+  // Live menu catalog synced with staff edits, photo uploads, deletions, and out-of-stock toggles
   const [menuCategories, setMenuCategories] = useState(() => dbAdapter.getCategories());
   const [menuItems, setMenuItems] = useState(() => dbAdapter.getMenuItems());
+
+  useEffect(() => {
+    const syncMenu = () => {
+      setMenuCategories([...dbAdapter.getCategories()]);
+      setMenuItems([...dbAdapter.getMenuItems()]);
+    };
+    syncMenu();
+    return dbAdapter.subscribe(syncMenu);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -141,6 +144,10 @@ export const PublicRestaurantWebsite: React.FC = () => {
 
   const handleNavigateLink = (href: string) => {
     if (!href) return;
+    if (href === '#order-online') {
+      setIsOnlineOrderOpen(true);
+      return;
+    }
     if (href.startsWith('#')) {
       handleNavigateSection(href);
       return;
@@ -285,7 +292,6 @@ export const PublicRestaurantWebsite: React.FC = () => {
         content={content}
         navLinks={navLinks}
         activeSection={activeSection}
-        cartCount={cartCount}
         buttonRadiusClass={buttonRadiusClass}
         isDark={presetTokens.isDark}
         borderColor={presetTokens.borderColor}
@@ -295,6 +301,7 @@ export const PublicRestaurantWebsite: React.FC = () => {
         primaryColor={primaryColor}
         headingFont={headingFont}
         onNavigateSection={handleNavigateSection}
+        onOpenOnlineOrder={() => setIsOnlineOrderOpen(true)}
       />
 
       <main>
@@ -306,6 +313,7 @@ export const PublicRestaurantWebsite: React.FC = () => {
           buttonRadiusClass={buttonRadiusClass}
           headingFont={headingFont}
           onNavigateLink={handleNavigateLink}
+          onOpenOnlineOrder={() => setIsOnlineOrderOpen(true)}
         />
 
         {/* About & Why Choose Us */}
@@ -319,7 +327,7 @@ export const PublicRestaurantWebsite: React.FC = () => {
           headingFont={headingFont}
         />
 
-        {/* Popular Dishes & Full Interactive Menu (connected to existing cart/QR ordering) */}
+        {/* Popular Dishes & Full View-Only Menu Showcase */}
         <PublicMenuShowcase
           content={content}
           categories={menuCategories}
@@ -332,6 +340,7 @@ export const PublicRestaurantWebsite: React.FC = () => {
           buttonRadiusClass={buttonRadiusClass}
           headingFont={headingFont}
           isDark={presetTokens.isDark}
+          onOpenOnlineOrder={() => setIsOnlineOrderOpen(true)}
         />
 
         {/* Active Offers & Curated Photo Gallery */}
@@ -349,7 +358,7 @@ export const PublicRestaurantWebsite: React.FC = () => {
           onNavigateLink={handleNavigateLink}
         />
 
-        {/* Approved Customer Reviews & Table Reservations */}
+        {/* Approved Customer Reviews & Upgraded Table Reservations */}
         <PublicReservationAndReviews
           restaurantId={bundle.config.restaurantId}
           content={content}
@@ -382,26 +391,18 @@ export const PublicRestaurantWebsite: React.FC = () => {
         />
       </main>
 
-      {/* Subtle Floating Order Bag Bar when guest has items in bag */}
-      {cartCount > 0 && (
-        <div className="fixed bottom-4 right-4 left-4 sm:left-auto z-30">
-          <Link
-            to="/bag"
-            className={`flex items-center justify-between sm:justify-start gap-4 px-5 py-3 text-white shadow-xl transition-transform hover:scale-[1.01] ${buttonRadiusClass}`}
-            style={{ backgroundColor: primaryColor }}
-          >
-            <span className="inline-flex items-center gap-2 text-sm font-semibold">
-              <ShoppingBag className="w-4 h-4" />
-              <span>
-                {cartCount} {cartCount === 1 ? 'item' : 'items'} in bag
-              </span>
-            </span>
-            <span className="text-sm font-semibold tabular-nums border-l border-white/25 pl-4">
-              {formatCurrency(cartTotal)} · Checkout
-            </span>
-          </Link>
-        </div>
-      )}
+      {/* Dedicated Compact Online Order Drawer (Select Dishes -> Online Payment -> Address -> Place Order) */}
+      <OnlineOrderDrawer
+        isOpen={isOnlineOrderOpen}
+        onClose={() => setIsOnlineOrderOpen(false)}
+        restaurantId={bundle.config.restaurantId}
+        content={content}
+        categories={menuCategories}
+        menuItems={menuItems}
+        primaryColor={primaryColor}
+        headingFont={headingFont}
+        buttonRadiusClass={buttonRadiusClass}
+      />
     </div>
   );
 };

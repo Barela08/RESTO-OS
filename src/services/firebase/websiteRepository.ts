@@ -23,6 +23,11 @@ import {
   ContactMessageStatus,
   GalleryCategory,
   GalleryImage,
+  OnlineOrder,
+  OnlineOrderDeliveryAddress,
+  OnlineOrderItem,
+  OnlineOrderStatus,
+  OnlinePaymentMethod,
   PublicCustomerReview,
   ReservationStatus,
   RestaurantOffer,
@@ -30,6 +35,12 @@ import {
   RestaurantWebsiteContent,
   TableReservation,
 } from '../../types/website';
+import {
+  calculateOnlineOrderTotals,
+  generateOnlineOrderCode,
+  validateOnlineOrderAddress,
+  validateOnlinePaymentInput,
+} from '../onlineOrderLogic';
 import {
   checkContactSpamCooldown,
   ContactSubmissionInput,
@@ -47,10 +58,10 @@ import {
   validateReservationInput,
 } from '../websiteLogic';
 
-import defaultHeroImg from '../../assets/images/restaurant_hero_1796407911555.jpg';
-import defaultStoryImg from '../../assets/images/restaurant_story_1796407913117.jpg';
-import defaultFeastImg from '../../assets/images/restaurant_gallery_feast_1796407916138.jpg';
-import defaultEventsImg from '../../assets/images/restaurant_gallery_events_1796408000950.jpg';
+import defaultHeroImg from '../../assets/images/restaurant_hero_1796449275002.jpg';
+import defaultStoryImg from '../../assets/images/restaurant_story_1796449276926.jpg';
+import defaultFeastImg from '../../assets/images/restaurant_gallery_feast_1796449277026.jpg';
+import defaultEventsImg from '../../assets/images/restaurant_gallery_events_1796449277128.jpg';
 
 const STORAGE_KEYS = {
   configs: 'resto_os_website_configs_v1',
@@ -61,6 +72,7 @@ const STORAGE_KEYS = {
   reviews: 'resto_os_website_reviews_v1',
   contactCooldown: 'resto_os_contact_last_submit_v1',
   myReservationIds: 'resto_os_my_reservation_ids_v1',
+  onlineOrders: 'resto_os_website_online_orders_v1',
 };
 
 const memoryFallback = new Map<string, string>();
@@ -1185,6 +1197,226 @@ class WebsiteRepositoryService {
       reviews,
       isDraftPreview,
     };
+  }
+
+  // ------------------------------------------------------------------
+  // Online Ordering (Compact Menu -> Online Payment -> Address -> Order)
+  // ------------------------------------------------------------------
+  public async createOnlineOrder(params: {
+    restaurantId: string;
+    items: OnlineOrderItem[];
+    paymentMethod: OnlinePaymentMethod;
+    paymentReference: string;
+    paymentConfirmed: boolean;
+    address: OnlineOrderDeliveryAddress;
+    cgstRate?: number;
+    sgstRate?: number;
+  }): Promise<OnlineOrder> {
+    const totals = calculateOnlineOrderTotals(
+      params.items,
+      params.cgstRate ?? 2.5,
+      params.sgstRate ?? 2.5,
+      params.address.fulfillmentType
+    );
+
+    const payCheck = validateOnlinePaymentInput({
+      paymentMethod: params.paymentMethod,
+      paymentReference: params.paymentReference,
+      paymentConfirmed: params.paymentConfirmed,
+      totalAmount: totals.totalAmount,
+    });
+    if (!payCheck.valid) {
+      throw new Error(payCheck.errors[0]);
+    }
+
+    const addrCheck = validateOnlineOrderAddress(params.address);
+    if (!addrCheck.valid) {
+      throw new Error(addrCheck.errors[0]);
+    }
+
+    const orderCode = generateOnlineOrderCode();
+    const orderId = `${params.restaurantId}_${orderCode}`;
+    const now = new Date().toISOString();
+
+    const record: OnlineOrder = {
+      orderId,
+      orderCode,
+      restaurantId: params.restaurantId,
+      items: params.items,
+      itemCount: totals.itemCount,
+      subtotal: totals.subtotal,
+      cgstAmount: totals.cgstAmount,
+      sgstAmount: totals.sgstAmount,
+      deliveryFee: totals.deliveryFee,
+      totalAmount: totals.totalAmount,
+      paymentMethod: params.paymentMethod,
+      paymentReference: params.paymentReference.trim().toUpperCase(),
+      paymentStatus: 'SUBMITTED_ONLINE',
+      customerName: params.address.fullName.trim(),
+      mobileNumber: normalizeMobileNumber(params.address.mobileNumber),
+      fulfillmentType: params.address.fulfillmentType,
+      deliveryAddress:
+        params.address.fulfillmentType === 'PICKUP'
+          ? 'Self Pickup at Restaurant Counter'
+          : params.address.addressLine1.trim(),
+      city: params.address.city.trim() || 'Local',
+      pincode: params.address.pincode.trim() || '000000',
+      landmark: params.address.landmark?.trim() || '',
+      deliveryNotes: params.address.deliveryNotes?.trim() || '',
+      status: 'PENDING_VERIFICATION',
+      staffNote: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const existing = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []);
+    writeLocal(STORAGE_KEYS.onlineOrders, [record, ...existing]);
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await setDoc(doc(db, 'onlineOrders', orderId), record);
+      } catch (err) {
+        console.warn('[WebsiteRepository] Could not persist online order to Firestore:', err);
+      }
+    }
+
+    try {
+      await notificationEventService.emitPersistentEvent({
+        restaurantId: params.restaurantId,
+        eventType: 'NEW_ORDER',
+        recipientRole: 'owner',
+        recipientRoles: ['owner', 'admin', 'counter', 'kitchen'],
+        title: `New Online Order (${orderCode})`,
+        body: `${record.customerName} placed an online ${record.fulfillmentType.toLowerCase()} order (${record.itemCount} items · ₹${record.totalAmount.toFixed(0)} · Ref: ${record.paymentReference}).`,
+        tableNumber: record.fulfillmentType === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
+        clickAction: '/owner/website',
+      });
+    } catch {
+      // Non-blocking notification
+    }
+
+    return record;
+  }
+
+  public async getOnlineOrderByCode(
+    restaurantId: string,
+    codeOrId: string
+  ): Promise<OnlineOrder | null> {
+    const clean = (codeOrId || '').trim().toUpperCase();
+    if (!clean) return null;
+    const candidateId = clean.includes('_') ? codeOrId.trim() : `${restaurantId}_${clean}`;
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        const snap = await getDoc(doc(db, 'onlineOrders', candidateId));
+        if (snap.exists()) {
+          const data = snap.data() as OnlineOrder;
+          const local = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []);
+          writeLocal(STORAGE_KEYS.onlineOrders, [
+            data,
+            ...local.filter((o) => o.orderId !== data.orderId),
+          ]);
+          return data;
+        }
+      } catch {
+        // Fallback to local cache
+      }
+    }
+
+    const local = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []);
+    return (
+      local.find(
+        (o) =>
+          o.restaurantId === restaurantId &&
+          (o.orderCode.toUpperCase() === clean || o.orderId === candidateId)
+      ) || null
+    );
+  }
+
+  public async getOnlineOrdersForRestaurant(restaurantId: string): Promise<OnlineOrder[]> {
+    let rows: OnlineOrder[] = [];
+    if (isFirebaseConfigured() && db) {
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'onlineOrders'),
+            where('restaurantId', '==', restaurantId),
+            limit(100)
+          )
+        );
+        rows = snap.docs.map((d) => ({ ...(d.data() as OnlineOrder), orderId: d.id }));
+      } catch {
+        // Fallback to local cache
+      }
+    }
+
+    const local = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []).filter(
+      (o) => o.restaurantId === restaurantId
+    );
+    const merged = new Map<string, OnlineOrder>();
+    local.forEach((o) => merged.set(o.orderId, o));
+    rows.forEach((o) => merged.set(o.orderId, o));
+
+    return Array.from(merged.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  public async updateOnlineOrderStatus(
+    orderId: string,
+    status: OnlineOrderStatus,
+    staffNote = ''
+  ): Promise<OnlineOrder | null> {
+    const now = new Date().toISOString();
+    const local = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []);
+    let target = local.find((o) => o.orderId === orderId) || null;
+    if (!target && isFirebaseConfigured() && db) {
+      try {
+        const snap = await getDoc(doc(db, 'onlineOrders', orderId));
+        if (snap.exists()) target = snap.data() as OnlineOrder;
+      } catch {
+        // Ignore
+      }
+    }
+    if (!target) return null;
+
+    const paymentStatus: OnlineOrder['paymentStatus'] =
+      status === 'CONFIRMED' ||
+      status === 'PREPARING' ||
+      status === 'OUT_FOR_DELIVERY' ||
+      status === 'COMPLETED'
+        ? 'VERIFIED_PAID'
+        : target.paymentStatus;
+
+    const updated: OnlineOrder = {
+      ...target,
+      status,
+      paymentStatus,
+      staffNote: staffNote.trim() || target.staffNote || '',
+      updatedAt: now,
+    };
+
+    writeLocal(STORAGE_KEYS.onlineOrders, [
+      updated,
+      ...local.filter((o) => o.orderId !== orderId),
+    ]);
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await updateDoc(doc(db, 'onlineOrders', orderId), {
+          status: updated.status,
+          paymentStatus: updated.paymentStatus,
+          staffNote: updated.staffNote,
+          updatedAt: updated.updatedAt,
+        });
+      } catch (err) {
+        console.warn('[WebsiteRepository] Could not update online order status:', err);
+      }
+    }
+
+    return updated;
   }
 }
 

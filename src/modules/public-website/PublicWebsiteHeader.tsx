@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Menu, ShoppingBag, X } from 'lucide-react';
 import { RestaurantWebsiteContent } from '../../types/website';
 
@@ -12,7 +11,6 @@ interface PublicWebsiteHeaderProps {
   content: RestaurantWebsiteContent;
   navLinks: PublicNavLink[];
   activeSection: string;
-  cartCount: number;
   buttonRadiusClass: string;
   isDark: boolean;
   borderColor: string;
@@ -22,13 +20,13 @@ interface PublicWebsiteHeaderProps {
   primaryColor: string;
   headingFont: string;
   onNavigateSection: (sectionId: string) => void;
+  onOpenOnlineOrder: () => void;
 }
 
 export const PublicWebsiteHeader: React.FC<PublicWebsiteHeaderProps> = ({
   content,
   navLinks,
   activeSection,
-  cartCount,
   buttonRadiusClass,
   isDark,
   borderColor,
@@ -38,12 +36,18 @@ export const PublicWebsiteHeader: React.FC<PublicWebsiteHeaderProps> = ({
   primaryColor,
   headingFont,
   onNavigateSection,
+  onOpenOnlineOrder,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const handleLinkClick = (id: string) => {
     setMobileOpen(false);
     onNavigateSection(id);
+  };
+
+  const handleOrderOnlineClick = () => {
+    setMobileOpen(false);
+    onOpenOnlineOrder();
   };
 
   return (
@@ -119,31 +123,16 @@ export const PublicWebsiteHeader: React.FC<PublicWebsiteHeaderProps> = ({
           })}
         </nav>
 
-        {/* Right Actions: Bag + Order Online CTA + Mobile Menu Toggle */}
+        {/* Right Actions: Order Online CTA + Mobile Menu Toggle */}
         <div className="flex items-center gap-2.5 shrink-0">
-          {cartCount > 0 && (
-            <Link
-              to="/bag"
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold transition-opacity hover:opacity-85 ${buttonRadiusClass}`}
-              style={{
-                border: `1px solid ${borderColor}`,
-                backgroundColor: surfaceColor,
-                color: textColor,
-              }}
-              aria-label={`View dining bag with ${cartCount} items`}
-            >
-              <ShoppingBag className="w-4 h-4" />
-              <span className="tabular-nums">{cartCount}</span>
-            </Link>
-          )}
-
           <button
             type="button"
-            onClick={() => handleLinkClick(content.visibility.menu ? 'menu' : 'popular-dishes')}
-            className={`hidden sm:inline-flex items-center justify-center px-4 py-2 text-sm font-semibold text-white whitespace-nowrap transition-opacity hover:opacity-90 ${buttonRadiusClass}`}
+            onClick={handleOrderOnlineClick}
+            className={`hidden sm:inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white whitespace-nowrap transition-opacity hover:opacity-90 ${buttonRadiusClass}`}
             style={{ backgroundColor: primaryColor }}
           >
-            {content.primaryCtaLabel || 'Order Online'}
+            <ShoppingBag className="w-4 h-4" />
+            <span>{content.primaryCtaLabel || 'Order Online'}</span>
           </button>
 
           <button
@@ -195,20 +184,23 @@ export const PublicWebsiteHeader: React.FC<PublicWebsiteHeaderProps> = ({
           <div className="pt-3 flex items-center gap-2">
             <button
               type="button"
-              onClick={() => handleLinkClick(content.visibility.menu ? 'menu' : 'popular-dishes')}
-              className={`flex-1 py-2.5 px-4 text-sm font-semibold text-white text-center ${buttonRadiusClass}`}
+              onClick={handleOrderOnlineClick}
+              className={`flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-white text-center ${buttonRadiusClass}`}
               style={{ backgroundColor: primaryColor }}
             >
-              {content.primaryCtaLabel || 'Order Online'}
+              <ShoppingBag className="w-4 h-4" />
+              <span>{content.primaryCtaLabel || 'Order Online'}</span>
             </button>
-            <Link
-              to="/bag"
-              onClick={() => setMobileOpen(false)}
-              className={`py-2.5 px-4 text-sm font-semibold text-center ${buttonRadiusClass}`}
-              style={{ border: `1px solid ${borderColor}`, color: textColor }}
-            >
-              Bag ({cartCount})
-            </Link>
+            {content.visibility.reservations && content.reservations.enabled && (
+              <button
+                type="button"
+                onClick={() => handleLinkClick('reservations')}
+                className={`py-2.5 px-4 text-sm font-semibold text-center ${buttonRadiusClass}`}
+                style={{ border: `1px solid ${borderColor}`, color: textColor }}
+              >
+                Book Table
+              </button>
+            )}
           </div>
         </div>
       )}

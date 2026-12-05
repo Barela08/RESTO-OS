@@ -1,12 +1,25 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, CheckCircle2, Clock, Search, Star, Users } from 'lucide-react';
+import {
+  Calendar,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Minus,
+  Plus,
+  Search,
+  Sparkles,
+  Star,
+  Users,
+  Utensils,
+} from 'lucide-react';
 import {
   PublicCustomerReview,
   RestaurantWebsiteContent,
   TableReservation,
 } from '../../types/website';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
-import { formatTime12Hour } from '../../services/websiteLogic';
+import { formatTime12Hour, getDayOfWeekFromDateString, parseTimeToMinutes } from '../../services/websiteLogic';
 
 interface PublicReservationAndReviewsProps {
   restaurantId: string;
@@ -22,6 +35,21 @@ interface PublicReservationAndReviewsProps {
   isDark: boolean;
 }
 
+const SEATING_OPTIONS = [
+  'Indoor Dining',
+  'Window Table',
+  'Outdoor Courtyard',
+  'Quiet Corner',
+] as const;
+
+const OCCASION_OPTIONS = [
+  'None',
+  'Birthday',
+  'Anniversary',
+  'Family Dinner',
+  'Business Meal',
+] as const;
+
 function getTodayIsoInTimezone(timezone: string): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {
@@ -33,6 +61,21 @@ function getTodayIsoInTimezone(timezone: string): string {
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
+}
+
+function addDaysIso(baseIso: string, days: number): string {
+  const dt = new Date(`${baseIso}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function formatDateChip(dateIso: string, offset: number): { top: string; dayNum: string; month: string } {
+  const dt = new Date(`${dateIso}T00:00:00Z`);
+  const weekday = dt.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+  const month = dt.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
+  const dayNum = String(dt.getUTCDate());
+  const top = offset === 0 ? 'Today' : offset === 1 ? 'Tomorrow' : weekday;
+  return { top, dayNum, month };
 }
 
 export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsProps> = ({
@@ -49,30 +92,72 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
   isDark,
 }) => {
   const minDate = useMemo(() => getTodayIsoInTimezone(content.timezone), [content.timezone]);
-  const maxDate = useMemo(() => {
-    const dt = new Date(`${minDate}T00:00:00Z`);
-    dt.setUTCDate(dt.getUTCDate() + Math.max(1, content.reservations.advanceBookingDays || 30));
-    return dt.toISOString().slice(0, 10);
-  }, [minDate, content.reservations.advanceBookingDays]);
+  const maxDate = useMemo(
+    () => addDaysIso(minDate, Math.max(1, content.reservations.advanceBookingDays || 30)),
+    [minDate, content.reservations.advanceBookingDays]
+  );
+
+  // Quick upcoming 6 days calendar strip with automatic closed-day detection
+  const quickDates = useMemo(() => {
+    return Array.from({ length: 6 }, (_, offset) => {
+      const iso = addDaysIso(minDate, offset);
+      const dayKey = getDayOfWeekFromDateString(iso);
+      const holiday = (content.holidayHours || []).find((h) => h.date === iso);
+      const slot = (content.openingHours || []).find((s) => s.day === dayKey);
+      const isClosed = holiday ? holiday.isClosed : Boolean(slot?.isClosed);
+      return {
+        iso,
+        offset,
+        isClosed,
+        holidayLabel: holiday?.label,
+        ...formatDateChip(iso, offset),
+      };
+    });
+  }, [minDate, content.openingHours, content.holidayHours]);
+
+  const defaultOpenDate = useMemo(
+    () => quickDates.find((d) => !d.isClosed)?.iso || minDate,
+    [quickDates, minDate]
+  );
 
   const timeSlots = useMemo(
     () =>
       content.reservations.timeSlots && content.reservations.timeSlots.length > 0
         ? content.reservations.timeSlots
-        : ['12:30', '13:30', '19:00', '20:00', '21:00'],
+        : ['12:00', '12:30', '13:00', '13:30', '14:00', '19:00', '19:30', '20:00', '20:30', '21:00', '21:30'],
     [content.reservations.timeSlots]
+  );
+
+  const lunchSlots = useMemo(
+    () => timeSlots.filter((s) => (parseTimeToMinutes(s) ?? 0) < 16 * 60),
+    [timeSlots]
+  );
+  const dinnerSlots = useMemo(
+    () => timeSlots.filter((s) => (parseTimeToMinutes(s) ?? 0) >= 16 * 60),
+    [timeSlots]
+  );
+
+  const maxGuests = Math.max(1, content.reservations.maxGuests || 12);
+  const quickGuestCounts = useMemo(
+    () => [2, 3, 4, 6, 8].filter((n) => n <= maxGuests),
+    [maxGuests]
   );
 
   // Booking form state
   const [fullName, setFullName] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
-  const [reservationDate, setReservationDate] = useState(minDate);
-  const [reservationTime, setReservationTime] = useState(timeSlots[0] || '19:30');
+  const [reservationDate, setReservationDate] = useState(defaultOpenDate);
+  const [reservationTime, setReservationTime] = useState(
+    dinnerSlots[1] || dinnerSlots[0] || timeSlots[0] || '19:30'
+  );
   const [guestCount, setGuestCount] = useState(2);
+  const [seatingPref, setSeatingPref] = useState<string>('Indoor Dining');
+  const [occasion, setOccasion] = useState<string>('None');
   const [specialRequest, setSpecialRequest] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [submittedReservation, setSubmittedReservation] = useState<TableReservation | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   // Reservation status tracker (exact ID / code lookup — never exposes other guests)
   const [lookupCode, setLookupCode] = useState('');
@@ -84,6 +169,13 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
     e.preventDefault();
     setFormError(null);
     setSubmitting(true);
+
+    const requestParts: string[] = [];
+    if (seatingPref) requestParts.push(`Seating: ${seatingPref}`);
+    if (occasion && occasion !== 'None') requestParts.push(`Occasion: ${occasion}`);
+    if (specialRequest.trim()) requestParts.push(specialRequest.trim());
+    const combinedRequest = requestParts.join(' · ').slice(0, 300);
+
     try {
       const created = await websiteRepository.createReservation(
         restaurantId,
@@ -93,7 +185,7 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
           reservationDate,
           reservationTime,
           guestCount,
-          specialRequest,
+          specialRequest: combinedRequest,
         },
         content
       );
@@ -131,6 +223,14 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
     } finally {
       setLookupLoading(false);
     }
+  };
+
+  const handleCopyReservationCode = (code: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(code).catch(() => {});
+    }
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 1800);
   };
 
   const approvedReviews = useMemo(() => reviews.filter((r) => r.isApproved), [reviews]);
@@ -222,7 +322,7 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
         </section>
       )}
 
-      {/* Table Reservation Section */}
+      {/* Upgraded Premium Table Booking Section */}
       {showReservations && (
         <section
           id="reservations"
@@ -230,12 +330,12 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
           style={{ borderBottom: `1px solid ${borderColor}` }}
         >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-16 items-start">
-              {/* Left Column: Reservation Guidelines & Status Tracker */}
-              <div className="lg:col-span-5 space-y-8">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-start">
+              {/* Left Column: Dining Guidelines + Live Booking Summary + Status Tracker */}
+              <div className="lg:col-span-5 space-y-6">
                 <div>
                   <p className="text-xs font-semibold tracking-widest uppercase mb-2" style={{ color: primaryColor }}>
-                    Reservations
+                    Table Booking
                   </p>
                   <h2
                     className="text-3xl sm:text-4xl font-semibold tracking-tight"
@@ -243,40 +343,49 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
                   >
                     Reserve Your Table
                   </h2>
-                  <p className="mt-4 text-sm leading-relaxed" style={{ color: mutedTextColor }}>
+                  <p className="mt-3 text-sm leading-relaxed" style={{ color: mutedTextColor }}>
                     {content.reservations.specialInstructions ||
-                      'Submit your preferred date, time, and party size. Our team will review availability and confirm your booking.'}
+                      'Pick your preferred date, dining time, party size, and seating atmosphere. Our host desk reviews and confirms every request.'}
                   </p>
 
-                  <div className="mt-6 space-y-2 text-xs" style={{ color: mutedTextColor }}>
-                    <p className="flex items-center gap-2">
+                  <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5 text-xs" style={{ color: mutedTextColor }}>
+                    <div
+                      className="p-3 rounded-lg flex items-center gap-3"
+                      style={{ backgroundColor: surfaceColor, border: `1px solid ${borderColor}` }}
+                    >
                       <Users className="w-4 h-4 shrink-0" style={{ color: primaryColor }} />
-                      <span>Up to {content.reservations.maxGuests} guests per online reservation</span>
-                    </p>
-                    <p className="flex items-center gap-2">
+                      <span>Instant booking requests for 1 to {maxGuests} guests</span>
+                    </div>
+                    <div
+                      className="p-3 rounded-lg flex items-center gap-3"
+                      style={{ backgroundColor: surfaceColor, border: `1px solid ${borderColor}` }}
+                    >
                       <Calendar className="w-4 h-4 shrink-0" style={{ color: primaryColor }} />
                       <span>Book up to {content.reservations.advanceBookingDays} days in advance</span>
-                    </p>
-                    <p className="flex items-center gap-2">
-                      <Clock className="w-4 h-4 shrink-0" style={{ color: primaryColor }} />
-                      <span>Requests begin as Pending until confirmed by restaurant staff</span>
-                    </p>
+                    </div>
+                    <div
+                      className="p-3 rounded-lg flex items-center gap-3"
+                      style={{ backgroundColor: surfaceColor, border: `1px solid ${borderColor}` }}
+                    >
+                      <Utensils className="w-4 h-4 shrink-0" style={{ color: primaryColor }} />
+                      <span>Choose indoor, window, courtyard, or quiet seating</span>
+                    </div>
                   </div>
                 </div>
 
                 {/* Track Reservation Status by Code */}
                 <div
-                  className="p-5 rounded-lg"
+                  className="p-5 rounded-xl"
                   style={{
                     backgroundColor: surfaceColor,
                     border: `1px solid ${borderColor}`,
                   }}
                 >
-                  <h3 className="text-sm font-semibold mb-1.5" style={{ color: textColor }}>
-                    Check Existing Reservation Status
+                  <h3 className="text-sm font-semibold mb-1" style={{ color: textColor }}>
+                    Check Existing Booking Status
                   </h3>
-                  <p className="text-xs mb-4" style={{ color: mutedTextColor }}>
-                    Enter the reservation code given after submitting your booking request.
+                  <p className="text-xs mb-3.5" style={{ color: mutedTextColor }}>
+                    Enter your reservation code to see live host confirmation updates.
                   </p>
 
                   <form onSubmit={handleLookupStatus} className="flex gap-2">
@@ -342,31 +451,56 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
                 </div>
               </div>
 
-              {/* Right Column: Reservation Submission Form */}
+              {/* Right Column: Interactive Visual Table Booking Composer */}
               <div
-                className="lg:col-span-7 p-6 sm:p-8 rounded-lg"
+                className="lg:col-span-7 p-6 sm:p-8 rounded-xl shadow-xs"
                 style={{
                   backgroundColor: surfaceColor,
                   border: `1px solid ${borderColor}`,
                 }}
               >
                 {submittedReservation ? (
-                  <div className="space-y-4">
+                  <div className="space-y-5">
                     <div className="flex items-start gap-3">
-                      <CheckCircle2 className="w-6 h-6 shrink-0 mt-0.5" style={{ color: primaryColor }} />
+                      <CheckCircle2 className="w-7 h-7 shrink-0 mt-0.5" style={{ color: primaryColor }} />
                       <div>
                         <h3
-                          className="text-xl font-semibold"
+                          className="text-2xl font-semibold"
                           style={{ color: textColor, fontFamily: headingFont }}
                         >
-                          Reservation Request Received
+                          Table Request Received
                         </h3>
                         <p className="text-sm mt-1" style={{ color: mutedTextColor }}>
-                          Your request is currently{' '}
-                          <strong style={{ color: textColor }}>Pending Confirmation</strong>. A member
-                          of our team will review and confirm your booking shortly.
+                          Your reservation is currently{' '}
+                          <strong style={{ color: textColor }}>Pending Confirmation</strong>. Keep your booking code below to check status anytime.
                         </p>
                       </div>
+                    </div>
+
+                    <div
+                      className="p-4 rounded-lg flex flex-wrap items-center justify-between gap-3"
+                      style={{
+                        backgroundColor: isDark ? '#12100E' : '#FAF8F5',
+                        border: `1px dashed ${borderColor}`,
+                      }}
+                    >
+                      <div>
+                        <p className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: mutedTextColor }}>
+                          Reservation Pass Code
+                        </p>
+                        <p className="text-2xl font-mono font-bold mt-0.5" style={{ color: textColor }}>
+                          {submittedReservation.reservationCode}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyReservationCode(submittedReservation.reservationCode)}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border ${buttonRadiusClass}`}
+                        style={{ borderColor, color: textColor, backgroundColor: surfaceColor }}
+                      >
+                        {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedCode ? 'Copied' : 'Copy Code'}</span>
+                      </button>
                     </div>
 
                     <dl
@@ -376,14 +510,6 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
                         borderBottom: `1px solid ${borderColor}`,
                       }}
                     >
-                      <div>
-                        <dt className="text-xs" style={{ color: mutedTextColor }}>
-                          Reservation ID
-                        </dt>
-                        <dd className="font-mono font-semibold mt-0.5" style={{ color: textColor }}>
-                          {submittedReservation.reservationCode}
-                        </dd>
-                      </div>
                       <div>
                         <dt className="text-xs" style={{ color: mutedTextColor }}>
                           Current Status
@@ -403,13 +529,23 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
                       </div>
                       <div>
                         <dt className="text-xs" style={{ color: mutedTextColor }}>
-                          Party & Contact
+                          Guest & Mobile
                         </dt>
                         <dd className="font-medium mt-0.5" style={{ color: textColor }}>
                           {submittedReservation.guestCount} guests · {submittedReservation.mobileNumber} (
                           {submittedReservation.phoneVerificationStatus})
                         </dd>
                       </div>
+                      {submittedReservation.specialRequest && (
+                        <div>
+                          <dt className="text-xs" style={{ color: mutedTextColor }}>
+                            Preferences
+                          </dt>
+                          <dd className="font-medium mt-0.5" style={{ color: textColor }}>
+                            {submittedReservation.specialRequest}
+                          </dd>
+                        </div>
+                      )}
                     </dl>
 
                     <button
@@ -418,11 +554,11 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
                       className={`px-5 py-2.5 text-xs font-semibold text-white ${buttonRadiusClass}`}
                       style={{ backgroundColor: primaryColor }}
                     >
-                      Submit Another Request
+                      Book Another Table
                     </button>
                   </div>
                 ) : (
-                  <form onSubmit={handleSubmitReservation} className="space-y-5">
+                  <form onSubmit={handleSubmitReservation} className="space-y-6">
                     {formError && (
                       <div
                         role="alert"
@@ -432,7 +568,264 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
                       </div>
                     )}
 
+                    {/* 1. Visual Quick Date Picker + Custom Date */}
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                        <label
+                          htmlFor="res-date"
+                          className="text-xs font-semibold uppercase tracking-wider"
+                          style={{ color: textColor }}
+                        >
+                          1. Choose Date
+                        </label>
+                        <input
+                          id="res-date"
+                          type="date"
+                          required
+                          min={minDate}
+                          max={maxDate}
+                          value={reservationDate}
+                          onChange={(e) => setReservationDate(e.target.value)}
+                          className="px-2.5 py-1 text-xs rounded-md focus:outline-none"
+                          style={{
+                            backgroundColor: isDark ? '#12100E' : '#FAF8F5',
+                            border: `1px solid ${borderColor}`,
+                            color: textColor,
+                          }}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                        {quickDates.map((d) => {
+                          const active = reservationDate === d.iso;
+                          return (
+                            <button
+                              key={d.iso}
+                              type="button"
+                              disabled={d.isClosed}
+                              onClick={() => setReservationDate(d.iso)}
+                              className="p-2.5 rounded-lg text-center transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                              style={{
+                                backgroundColor: active
+                                  ? primaryColor
+                                  : isDark
+                                  ? '#12100E'
+                                  : '#FAF8F5',
+                                border: `1px solid ${active ? primaryColor : borderColor}`,
+                                color: active ? '#FFFFFF' : textColor,
+                              }}
+                            >
+                              <span className="block text-[10px] font-semibold opacity-80">
+                                {d.top}
+                              </span>
+                              <span className="block text-base font-bold leading-tight mt-0.5 tabular-nums">
+                                {d.dayNum}
+                              </span>
+                              <span className="block text-[10px] opacity-80">
+                                {d.isClosed ? 'Closed' : d.month}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 2. Party Size Quick Selector + Stepper */}
+                    <div>
+                      <span
+                        className="block text-xs font-semibold uppercase tracking-wider mb-2.5"
+                        style={{ color: textColor }}
+                      >
+                        2. Number of Guests
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {quickGuestCounts.map((n) => {
+                          const active = guestCount === n;
+                          return (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setGuestCount(n)}
+                              className={`px-3.5 py-2 text-xs font-semibold transition-colors ${buttonRadiusClass}`}
+                              style={{
+                                backgroundColor: active
+                                  ? primaryColor
+                                  : isDark
+                                  ? '#12100E'
+                                  : '#FAF8F5',
+                                border: `1px solid ${active ? primaryColor : borderColor}`,
+                                color: active ? '#FFFFFF' : textColor,
+                              }}
+                            >
+                              {n} Guests
+                            </button>
+                          );
+                        })}
+
+                        <div
+                          className={`inline-flex items-center gap-2 px-2 py-1 ml-auto ${buttonRadiusClass}`}
+                          style={{
+                            border: `1px solid ${borderColor}`,
+                            backgroundColor: isDark ? '#12100E' : '#FAF8F5',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setGuestCount((g) => Math.max(1, g - 1))}
+                            aria-label="Decrease guests"
+                            className="w-7 h-7 rounded flex items-center justify-center hover:opacity-75"
+                            style={{ color: textColor }}
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="text-xs font-bold tabular-nums min-w-[54px] text-center" style={{ color: textColor }}>
+                            {guestCount} {guestCount === 1 ? 'Guest' : 'Guests'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setGuestCount((g) => Math.min(maxGuests, g + 1))}
+                            aria-label="Increase guests"
+                            className="w-7 h-7 rounded flex items-center justify-center text-white"
+                            style={{ backgroundColor: primaryColor }}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 3. Visual Lunch & Dinner Time Slots */}
+                    <div className="space-y-3">
+                      <span
+                        className="block text-xs font-semibold uppercase tracking-wider"
+                        style={{ color: textColor }}
+                      >
+                        3. Select Time Slot
+                      </span>
+
+                      {lunchSlots.length > 0 && (
+                        <div>
+                          <p className="text-[11px] font-medium mb-1.5 flex items-center gap-1" style={{ color: mutedTextColor }}>
+                            <Clock className="w-3 h-3" /> Lunch Service
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {lunchSlots.map((slot) => {
+                              const active = reservationTime === slot;
+                              return (
+                                <button
+                                  key={slot}
+                                  type="button"
+                                  onClick={() => setReservationTime(slot)}
+                                  className={`px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors ${buttonRadiusClass}`}
+                                  style={{
+                                    backgroundColor: active
+                                      ? primaryColor
+                                      : isDark
+                                      ? '#12100E'
+                                      : '#FAF8F5',
+                                    border: `1px solid ${active ? primaryColor : borderColor}`,
+                                    color: active ? '#FFFFFF' : textColor,
+                                  }}
+                                >
+                                  {formatTime12Hour(slot)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {dinnerSlots.length > 0 && (
+                        <div>
+                          <p className="text-[11px] font-medium mb-1.5 flex items-center gap-1" style={{ color: mutedTextColor }}>
+                            <Sparkles className="w-3 h-3" /> Dinner Service
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {dinnerSlots.map((slot) => {
+                              const active = reservationTime === slot;
+                              return (
+                                <button
+                                  key={slot}
+                                  type="button"
+                                  onClick={() => setReservationTime(slot)}
+                                  className={`px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors ${buttonRadiusClass}`}
+                                  style={{
+                                    backgroundColor: active
+                                      ? primaryColor
+                                      : isDark
+                                      ? '#12100E'
+                                      : '#FAF8F5',
+                                    border: `1px solid ${active ? primaryColor : borderColor}`,
+                                    color: active ? '#FFFFFF' : textColor,
+                                  }}
+                                >
+                                  {formatTime12Hour(slot)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 4. Seating & Occasion Preferences */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <span className="block text-xs font-semibold mb-1.5" style={{ color: textColor }}>
+                          Seating Preference
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SEATING_OPTIONS.map((seat) => {
+                            const active = seatingPref === seat;
+                            return (
+                              <button
+                                key={seat}
+                                type="button"
+                                onClick={() => setSeatingPref(seat)}
+                                className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md transition-colors"
+                                style={{
+                                  backgroundColor: active
+                                    ? primaryColor
+                                    : isDark
+                                    ? '#12100E'
+                                    : '#FAF8F5',
+                                  border: `1px solid ${active ? primaryColor : borderColor}`,
+                                  color: active ? '#FFFFFF' : textColor,
+                                }}
+                              >
+                                {seat}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label htmlFor="res-occasion" className="block text-xs font-semibold mb-1.5" style={{ color: textColor }}>
+                          Occasion (Optional)
+                        </label>
+                        <select
+                          id="res-occasion"
+                          value={occasion}
+                          onChange={(e) => setOccasion(e.target.value)}
+                          className="w-full px-3 py-2 text-xs rounded-md focus:outline-none"
+                          style={{
+                            backgroundColor: isDark ? '#12100E' : '#FAF8F5',
+                            border: `1px solid ${borderColor}`,
+                            color: textColor,
+                          }}
+                        >
+                          {OCCASION_OPTIONS.map((occ) => (
+                            <option key={occ} value={occ}>
+                              {occ === 'None' ? 'Standard Dining' : occ}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* 5. Guest Contact Details */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2" style={{ borderTop: `1px solid ${borderColor}` }}>
                       <div>
                         <label
                           htmlFor="res-name"
@@ -482,107 +875,22 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <div>
-                        <label
-                          htmlFor="res-date"
-                          className="block text-xs font-semibold mb-1.5"
-                          style={{ color: textColor }}
-                        >
-                          Date *
-                        </label>
-                        <input
-                          id="res-date"
-                          type="date"
-                          required
-                          min={minDate}
-                          max={maxDate}
-                          value={reservationDate}
-                          onChange={(e) => setReservationDate(e.target.value)}
-                          className="w-full px-3.5 py-2.5 text-sm rounded-md focus:outline-none"
-                          style={{
-                            backgroundColor: isDark ? '#12100E' : '#FAF8F5',
-                            border: `1px solid ${borderColor}`,
-                            color: textColor,
-                          }}
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="res-time"
-                          className="block text-xs font-semibold mb-1.5"
-                          style={{ color: textColor }}
-                        >
-                          Time Slot *
-                        </label>
-                        <select
-                          id="res-time"
-                          required
-                          value={reservationTime}
-                          onChange={(e) => setReservationTime(e.target.value)}
-                          className="w-full px-3.5 py-2.5 text-sm rounded-md focus:outline-none"
-                          style={{
-                            backgroundColor: isDark ? '#12100E' : '#FAF8F5',
-                            border: `1px solid ${borderColor}`,
-                            color: textColor,
-                          }}
-                        >
-                          {timeSlots.map((slot) => (
-                            <option key={slot} value={slot}>
-                              {formatTime12Hour(slot)}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="res-guests"
-                          className="block text-xs font-semibold mb-1.5"
-                          style={{ color: textColor }}
-                        >
-                          Guests *
-                        </label>
-                        <select
-                          id="res-guests"
-                          value={guestCount}
-                          onChange={(e) => setGuestCount(Number(e.target.value))}
-                          className="w-full px-3.5 py-2.5 text-sm rounded-md focus:outline-none"
-                          style={{
-                            backgroundColor: isDark ? '#12100E' : '#FAF8F5',
-                            border: `1px solid ${borderColor}`,
-                            color: textColor,
-                          }}
-                        >
-                          {Array.from(
-                            { length: Math.max(1, content.reservations.maxGuests || 12) },
-                            (_, idx) => idx + 1
-                          ).map((n) => (
-                            <option key={n} value={n}>
-                              {n} {n === 1 ? 'Guest' : 'Guests'}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-
                     <div>
                       <label
                         htmlFor="res-request"
                         className="block text-xs font-semibold mb-1.5"
                         style={{ color: textColor }}
                       >
-                        Special Request (Optional)
+                        Special Note (Optional)
                       </label>
-                      <textarea
+                      <input
                         id="res-request"
-                        rows={3}
-                        maxLength={300}
+                        type="text"
+                        maxLength={200}
                         value={specialRequest}
                         onChange={(e) => setSpecialRequest(e.target.value)}
-                        placeholder="Allergies, celebration table, high chair, or seating preference..."
-                        className="w-full px-3.5 py-2.5 text-sm rounded-md focus:outline-none resize-none"
+                        placeholder="Allergies, baby high chair, cake arrangement..."
+                        className="w-full px-3.5 py-2.5 text-sm rounded-md focus:outline-none"
                         style={{
                           backgroundColor: isDark ? '#12100E' : '#FAF8F5',
                           border: `1px solid ${borderColor}`,
@@ -591,10 +899,24 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
                       />
                     </div>
 
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-                      <p className="text-xs" style={{ color: mutedTextColor }}>
-                        No email or OTP required. Requests await confirmation from restaurant staff.
-                      </p>
+                    {/* Live Booking Summary + Submit CTA */}
+                    <div
+                      className="p-4 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      style={{
+                        backgroundColor: isDark ? '#12100E' : '#FAF8F5',
+                        border: `1px solid ${borderColor}`,
+                      }}
+                    >
+                      <div className="text-xs space-y-0.5">
+                        <p className="font-semibold" style={{ color: textColor }}>
+                          {reservationDate} · {formatTime12Hour(reservationTime)} · {guestCount}{' '}
+                          {guestCount === 1 ? 'Guest' : 'Guests'}
+                        </p>
+                        <p style={{ color: mutedTextColor }}>
+                          {seatingPref}
+                          {occasion !== 'None' ? ` · ${occasion}` : ''} · Pending host confirmation
+                        </p>
+                      </div>
                       <button
                         type="submit"
                         disabled={submitting}

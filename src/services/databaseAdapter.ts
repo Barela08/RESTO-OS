@@ -4724,18 +4724,34 @@ class DatabaseAdapter {
     };
   }
 
-  public getOrderPaymentBreakdown(tableSessionId: string) {
-    const sessionOrders = this.orders.filter(
-      (o) =>
-        o.table_session_id === tableSessionId &&
-        o.status !== 'CANCELLED' &&
-        o.status !== 'REJECTED' &&
-        o.status !== 'EXPIRED' &&
-        o.status !== 'PENDING_CONFIRMATION'
-    );
+  public getOrderPaymentBreakdown(tableSessionId: string, fallbackOrderId?: string) {
+    let sessionOrders = tableSessionId
+      ? this.orders.filter(
+          (o) =>
+            o.table_session_id === tableSessionId &&
+            o.status !== 'CANCELLED' &&
+            o.status !== 'REJECTED' &&
+            o.status !== 'EXPIRED' &&
+            o.status !== 'PENDING_CONFIRMATION'
+        )
+      : [];
+    if (sessionOrders.length === 0 && fallbackOrderId) {
+      const direct = this.orders.find(
+        (o) =>
+          o.id === fallbackOrderId &&
+          o.status !== 'CANCELLED' &&
+          o.status !== 'REJECTED' &&
+          o.status !== 'EXPIRED' &&
+          o.status !== 'PENDING_CONFIRMATION'
+      );
+      if (direct) sessionOrders = [direct];
+    }
     const totalBilled = Math.round(sessionOrders.reduce((sum, o) => sum + Number(o.total_amount || 0), 0) * 100) / 100;
     const paidPayments = this.payments.filter(
-      (p) => p.table_session_id === tableSessionId && p.payment_status === 'PAID'
+      (p) =>
+        p.payment_status === 'PAID' &&
+        ((tableSessionId && p.table_session_id === tableSessionId) ||
+          (fallbackOrderId && p.order_id === fallbackOrderId))
     );
     const paidAmount = Math.round(paidPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0) * 100) / 100;
     const balanceDue = Math.max(0, Math.round((totalBilled - paidAmount) * 100) / 100);
@@ -4759,6 +4775,7 @@ class DatabaseAdapter {
   }
 
   public recordOrderOrSessionPayment(params: {
+    restaurantId?: string;
     tableSessionId: string;
     orderId?: string;
     amount: number;
@@ -4770,13 +4787,14 @@ class DatabaseAdapter {
     idempotencyKey?: string;
     closeSessionOnFullSettlement?: boolean;
     notes?: string;
+    skipFirestoreSync?: boolean;
   }): { payment: Payment; invoice: Invoice; paymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID'; balanceDue: number } {
     if (params.idempotencyKey) {
       const existingPay = this.payments.find(
         (p) => p.idempotency_key === params.idempotencyKey && p.payment_status === 'PAID'
       );
       if (existingPay) {
-        const breakdown = this.getOrderPaymentBreakdown(params.tableSessionId);
+        const breakdown = this.getOrderPaymentBreakdown(params.tableSessionId, params.orderId);
         const existingInv = this.invoices.find((i) => i.table_session_id === params.tableSessionId);
         if (existingInv) {
           return {
@@ -4790,7 +4808,7 @@ class DatabaseAdapter {
     }
 
     const session = this.sessions.find((s) => s.id === params.tableSessionId);
-    const breakdownBefore = this.getOrderPaymentBreakdown(params.tableSessionId);
+    const breakdownBefore = this.getOrderPaymentBreakdown(params.tableSessionId, params.orderId);
     const targetTotal = breakdownBefore.totalBilled;
     if (targetTotal <= 0) {
       throw new Error('No confirmed orders found for this session to bill.');
@@ -4843,7 +4861,7 @@ class DatabaseAdapter {
 
     this.payments.unshift(payment);
 
-    const breakdownAfter = this.getOrderPaymentBreakdown(params.tableSessionId);
+    const breakdownAfter = this.getOrderPaymentBreakdown(params.tableSessionId, params.orderId);
     const overallStatus = breakdownAfter.paymentStatus;
 
     // Update payment status strictly independent of kitchen/waiter order status
@@ -4907,11 +4925,18 @@ class DatabaseAdapter {
       invoice.transaction_ref = payment.transaction_ref;
     }
 
-    if (this.isFirebaseMode()) {
-      BillingRepository.generateInvoiceForSession(this.restaurant.id, params.tableSessionId)
+    if (this.isFirebaseMode() && !params.skipFirestoreSync) {
+      const targetRestaurantId =
+        params.restaurantId || breakdownBefore.orders[0]?.restaurant_id || this.restaurant.id;
+      BillingRepository.generateInvoiceForSession(targetRestaurantId, params.tableSessionId, {
+        tableId,
+        tableNumber: table?.table_number,
+        customerName: breakdownBefore.orders[0]?.customer_name || session?.customer_name || null,
+        customerPhone: breakdownBefore.orders[0]?.customer_phone || session?.customer_phone || null,
+      })
         .then((fi) =>
           BillingRepository.settlePayment({
-            restaurantId: this.restaurant.id,
+            restaurantId: targetRestaurantId,
             invoiceId: fi.invoiceId,
             tableSessionId: params.tableSessionId,
             tableId,
@@ -4939,6 +4964,7 @@ class DatabaseAdapter {
   }
 
   public async recordOrderOrSessionPaymentAsync(params: {
+    restaurantId?: string;
     tableSessionId: string;
     orderId?: string;
     amount: number;
@@ -4952,30 +4978,73 @@ class DatabaseAdapter {
     notes?: string;
   }) {
     if (this.isFirebaseMode() && db) {
-      const localResult = this.recordOrderOrSessionPayment({
-        ...params,
-      });
+      const breakdownBefore = this.getOrderPaymentBreakdown(params.tableSessionId, params.orderId);
+      if (breakdownBefore.totalBilled <= 0) {
+        throw new Error('No confirmed orders found for this session to bill.');
+      }
+      if (breakdownBefore.balanceDue <= 0.01) {
+        throw new Error('Bill is already fully paid. Duplicate payment blocked.');
+      }
+      const payAmount = Math.round(Number(params.amount) * 100) / 100;
+      if (!Number.isFinite(payAmount) || payAmount <= 0) {
+        throw new Error('Payment amount must be greater than zero.');
+      }
+      if (payAmount > breakdownBefore.balanceDue + 0.01) {
+        throw new Error(
+          `Payment exceeds balance due (${this.restaurant.currency_symbol}${breakdownBefore.balanceDue.toFixed(2)}).`
+        );
+      }
+
+      const session = this.sessions.find((s) => s.id === params.tableSessionId);
+      const firstOrder = breakdownBefore.orders[0];
+      const effectiveSessionId =
+        params.tableSessionId || firstOrder?.table_session_id || `ses-pos-${firstOrder?.id || Date.now()}`;
+      const tableId = session?.table_id || firstOrder?.table_id || '';
+      const table = this.tables.find((t) => t.id === tableId);
+      const targetRestaurantId =
+        params.restaurantId || firstOrder?.restaurant_id || this.restaurant.id;
+      const txRef =
+        params.transactionRef ||
+        (params.paymentMethod === 'CASH'
+          ? `CASH-REC-${params.staffId.slice(-4)}-${Date.now().toString().slice(-4)}`
+          : `UPI-CTR-${Date.now().toString().slice(-6)}`);
+
       const fi = await BillingRepository.generateInvoiceForSession(
-        this.restaurant.id,
-        params.tableSessionId
+        targetRestaurantId,
+        effectiveSessionId,
+        {
+          tableId,
+          tableNumber: table?.table_number || firstOrder?.table?.table_number,
+          orderId: params.orderId || firstOrder?.id,
+          fallbackTotalAmount: breakdownBefore.totalBilled,
+          customerName: firstOrder?.customer_name || session?.customer_name || null,
+          customerPhone: firstOrder?.customer_phone || session?.customer_phone || null,
+        }
       );
-      const table = this.tables.find((t) => t.id === localResult.payment.table_id);
+
       await BillingRepository.settlePayment({
-        restaurantId: this.restaurant.id,
+        restaurantId: targetRestaurantId,
         invoiceId: fi.invoiceId,
-        tableSessionId: params.tableSessionId,
-        tableId: localResult.payment.table_id,
-        tableNumber: table?.table_number,
-        orderId: localResult.payment.order_id,
-        amount: localResult.payment.amount,
+        tableSessionId: fi.tableSessionId || effectiveSessionId,
+        tableId: fi.tableId || tableId,
+        tableNumber: fi.tableNumber || table?.table_number,
+        orderId: params.orderId || firstOrder?.id,
+        amount: payAmount,
         paymentMethod: params.paymentMethod,
-        transactionReference: localResult.payment.transaction_ref,
+        transactionReference: txRef,
         cashTenderedAmount: params.cashReceivedAmount,
         verifiedByUserId: params.staffId,
         idempotencyKey: params.idempotencyKey,
         closeSessionOnFullSettlement: params.closeSessionOnFullSettlement,
       });
-      return localResult;
+
+      return this.recordOrderOrSessionPayment({
+        ...params,
+        tableSessionId: fi.tableSessionId || effectiveSessionId,
+        restaurantId: targetRestaurantId,
+        transactionRef: txRef,
+        skipFirestoreSync: true,
+      });
     }
     return this.recordOrderOrSessionPayment(params);
   }
@@ -5177,6 +5246,7 @@ class DatabaseAdapter {
   }
 
   public async confirmPaymentAsync(params: {
+    restaurantId?: string;
     paymentId: string;
     staffId: string;
     cashReceivedAmount?: number;
@@ -5192,33 +5262,63 @@ class DatabaseAdapter {
     }
 
     const session = this.sessions.find(s => s.id === payment.table_session_id);
-    const resolvedTableId = payment.table_id || session?.table_id || '';
+    const sessionOrder = this.orders.find(o => o.table_session_id === payment.table_session_id);
+    const resolvedTableId = payment.table_id || session?.table_id || sessionOrder?.table_id || '';
     const table = this.tables.find(t => t.id === resolvedTableId);
+    const targetRestaurantId =
+      params.restaurantId || payment.restaurant_id || sessionOrder?.restaurant_id || this.restaurant.id;
     const txRef =
       params.transactionRef ||
       (payment.payment_method === 'CASH' ? `CASH-REC-${params.staffId.slice(-4)}` : `UPI-TXN-${Date.now()}`);
 
-    const fi = await BillingRepository.generateInvoiceForSession(this.restaurant.id, payment.table_session_id);
+    const fi = await BillingRepository.generateInvoiceForSession(
+      targetRestaurantId,
+      payment.table_session_id,
+      {
+        tableId: resolvedTableId,
+        tableNumber: table?.table_number || sessionOrder?.table?.table_number,
+        orderId: payment.order_id || sessionOrder?.id,
+        fallbackTotalAmount: payment.amount,
+        customerName: sessionOrder?.customer_name || session?.customer_name || null,
+        customerPhone: sessionOrder?.customer_phone || session?.customer_phone || null,
+      }
+    );
     await BillingRepository.settlePayment({
-      restaurantId: this.restaurant.id,
+      restaurantId: targetRestaurantId,
       invoiceId: fi.invoiceId,
-      tableSessionId: payment.table_session_id,
-      tableId: resolvedTableId,
-      tableNumber: table?.table_number,
+      tableSessionId: fi.tableSessionId || payment.table_session_id,
+      tableId: fi.tableId || resolvedTableId,
+      tableNumber: fi.tableNumber || table?.table_number,
+      orderId: payment.order_id || sessionOrder?.id,
       amount: payment.amount,
       paymentMethod: payment.payment_method,
       transactionReference: txRef,
       cashTenderedAmount: params.cashReceivedAmount,
       verifiedByUserId: params.staffId,
+      closeSessionOnFullSettlement: !params.retainOccupied,
     });
 
+    const settledAt = new Date().toISOString();
     payment.payment_status = 'PAID';
     payment.confirmed_by_staff_id = params.staffId;
-    payment.confirmed_at = new Date().toISOString();
+    payment.confirmed_at = settledAt;
     if (payment.payment_method === 'CASH' && params.cashReceivedAmount) {
       payment.cash_received_amount = params.cashReceivedAmount;
       payment.cash_change_amount = Math.max(0, params.cashReceivedAmount - payment.amount);
     }
+
+    this.orders
+      .filter(
+        (o) =>
+          (payment.table_session_id && o.table_session_id === payment.table_session_id) ||
+          (payment.order_id && o.id === payment.order_id)
+      )
+      .forEach((o) => {
+        o.payment_status = 'PAID';
+        o.paid_amount = o.total_amount;
+        o.balance_due = 0;
+        o.updated_at = settledAt;
+      });
 
     const invoice: Invoice = {
       id: fi.invoiceId,
@@ -7454,6 +7554,19 @@ class DatabaseAdapter {
       }
       this.notify();
     }
+  }
+
+  public deleteMenuItem(id: string) {
+    const idx = this.menuItems.findIndex((i) => i.id === id);
+    if (idx === -1) return false;
+    this.menuItems.splice(idx, 1);
+    if (this.isFirebaseMode()) {
+      MenuRepository.deleteMenuItem(id).catch((err) =>
+        notificationEventService.reportSyncError('deleteMenuItem', err)
+      );
+    }
+    this.notify();
+    return true;
   }
 
   public updateRestaurant(updates: Partial<Restaurant>) {

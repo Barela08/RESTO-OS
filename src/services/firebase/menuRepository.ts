@@ -6,6 +6,7 @@
 import { db } from '../../lib/firebase';
 import {
   collection,
+  deleteDoc,
   doc,
   getDocs,
   setDoc,
@@ -163,6 +164,14 @@ export class MenuRepository {
       },
       { merge: true }
     );
+  }
+
+  /**
+   * Permanently delete a menu item from Firestore
+   */
+  public static async deleteMenuItem(itemId: string): Promise<void> {
+    if (!db) return;
+    await deleteDoc(doc(db, 'menuItems', itemId));
   }
 
   /**

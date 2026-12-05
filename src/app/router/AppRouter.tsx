@@ -173,6 +173,14 @@ export const AppRouter: React.FC = () => {
                 </RoleBasedGuard>
               }
             />
+            <Route
+              path="/staff/menu"
+              element={
+                <RoleBasedGuard allowedRoles={['kitchen', 'waiter', 'counter', 'admin', 'owner', 'master_admin']}>
+                  <AdminMenu />
+                </RoleBasedGuard>
+              }
+            />
 
             {/* ============================================================== */}
             {/* ADMIN MANAGEMENT ROUTES (MASTER ADMIN, ADMIN & OWNER ACCESS)   */}

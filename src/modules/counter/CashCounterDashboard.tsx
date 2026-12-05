@@ -69,6 +69,8 @@ export const CashCounterDashboard: React.FC = () => {
   const [confirmingPayment, setConfirmingPayment] = useState<Payment | null>(null);
   const [cashReceived, setCashReceived] = useState<number>(0);
   const [cashNotes, setCashNotes] = useState<string>('');
+  const [cashConfirmSubmitting, setCashConfirmSubmitting] = useState<boolean>(false);
+  const [cashModalError, setCashModalError] = useState<string | null>(null);
   const [confirmedResult, setConfirmedResult] = useState<{ invoice: Invoice; stampAwarded: boolean } | null>(null);
 
   // UPI Rejection Modal State
@@ -109,6 +111,7 @@ export const CashCounterDashboard: React.FC = () => {
   const [settlementCloseSession, setSettlementCloseSession] = useState<boolean>(true);
   const [settlementIdempotencyKey, setSettlementIdempotencyKey] = useState<string>('');
   const [settlementSubmitting, setSettlementSubmitting] = useState<boolean>(false);
+  const [settlementError, setSettlementError] = useState<string | null>(null);
   const [settlementReceipt, setSettlementReceipt] = useState<{
     invoice: Invoice;
     paymentStatus: string;
@@ -398,7 +401,7 @@ export const CashCounterDashboard: React.FC = () => {
       });
       return;
     }
-    const breakdown = dbAdapter.getOrderPaymentBreakdown(order.table_session_id);
+    const breakdown = dbAdapter.getOrderPaymentBreakdown(order.table_session_id, order.id);
     if (breakdown.balanceDue <= 0.01) {
       setCounterFeedback({
         type: 'error',
@@ -407,6 +410,7 @@ export const CashCounterDashboard: React.FC = () => {
       return;
     }
     setSelectedOrderForDetail(null);
+    setSettlementError(null);
     setSettlementOrder(order);
     setSettlementMethod(
       order.preferred_payment_mode === 'UPI_AT_COUNTER' || order.preferred_payment_mode === 'ONLINE_PREPAID'
@@ -419,32 +423,37 @@ export const CashCounterDashboard: React.FC = () => {
     setSettlementCloseSession(
       !['PLACED', 'NEW', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER'].includes(order.status)
     );
-    setSettlementIdempotencyKey(`ctr-${order.table_session_id}-${Date.now()}`);
+    setSettlementIdempotencyKey(`ctr-${order.table_session_id || order.id}-${Date.now()}`);
     setSettlementReceipt(null);
   };
 
   const handleSubmitFlexibleSettlement = async () => {
     if (!settlementOrder || settlementSubmitting) return;
-    const breakdown = dbAdapter.getOrderPaymentBreakdown(settlementOrder.table_session_id);
+    setSettlementError(null);
+    const breakdown = dbAdapter.getOrderPaymentBreakdown(settlementOrder.table_session_id, settlementOrder.id);
     if (breakdown.balanceDue <= 0.01) {
-      setCounterFeedback({ type: 'error', message: 'Bill is already settled.' });
+      const msg = 'Bill is already settled.';
+      setSettlementError(msg);
+      setCounterFeedback({ type: 'error', message: msg });
       return;
     }
     if (settlementAmount <= 0 || settlementAmount > breakdown.balanceDue + 0.01) {
-      setCounterFeedback({
-        type: 'error',
-        message: `Enter a payment between ₹1 and ${formatCurrency(breakdown.balanceDue)}.`,
-      });
+      const msg = `Enter a payment between ₹1 and ${formatCurrency(breakdown.balanceDue)}.`;
+      setSettlementError(msg);
+      setCounterFeedback({ type: 'error', message: msg });
       return;
     }
     if (settlementMethod === 'CASH' && settlementCashTendered < settlementAmount) {
-      setCounterFeedback({ type: 'error', message: 'Cash tendered is less than the payment amount.' });
+      const msg = 'Cash tendered is less than the payment amount.';
+      setSettlementError(msg);
+      setCounterFeedback({ type: 'error', message: msg });
       return;
     }
 
     setSettlementSubmitting(true);
     try {
       const res = await dbAdapter.recordOrderOrSessionPaymentAsync({
+        restaurantId,
         tableSessionId: settlementOrder.table_session_id,
         orderId: settlementOrder.id,
         amount: settlementAmount,
@@ -470,9 +479,11 @@ export const CashCounterDashboard: React.FC = () => {
             : `Partial payment of ${formatCurrency(settlementAmount)} recorded. Balance remaining: ${formatCurrency(res.balanceDue)}.`,
       });
     } catch (err: unknown) {
+      const msg = (err as Error).message || 'Unable to record counter payment.';
+      setSettlementError(msg);
       setCounterFeedback({
         type: 'error',
-        message: (err as Error).message || 'Unable to record counter payment.',
+        message: msg,
       });
     } finally {
       setSettlementSubmitting(false);
@@ -486,18 +497,24 @@ export const CashCounterDashboard: React.FC = () => {
     setConfirmingPayment(pay);
     setCashReceived(Math.ceil(pay.amount));
     setCashNotes('');
+    setCashModalError(null);
     setConfirmedResult(null);
   };
 
   const handleConfirmCashCollection = async () => {
-    if (!confirmingPayment) return;
+    if (!confirmingPayment || cashConfirmSubmitting) return;
+    setCashModalError(null);
     if (cashReceived < confirmingPayment.amount) {
-      setCounterFeedback({ type: 'error', message: 'Received cash amount is less than the bill total.' });
+      const msg = 'Received cash amount is less than the bill total.';
+      setCashModalError(msg);
+      setCounterFeedback({ type: 'error', message: msg });
       return;
     }
 
+    setCashConfirmSubmitting(true);
     try {
       const result = await dbAdapter.confirmPaymentAsync({
+        restaurantId,
         paymentId: confirmingPayment.id,
         staffId: activeCounterId,
         cashReceivedAmount: cashReceived,
@@ -509,10 +526,14 @@ export const CashCounterDashboard: React.FC = () => {
       audioService.playCounterChime();
       setConfirmedResult(result);
     } catch (err: unknown) {
+      const msg = (err as Error).message || 'Failed to confirm cash payment.';
+      setCashModalError(msg);
       setCounterFeedback({
         type: 'error',
-        message: (err as Error).message || 'Failed to confirm cash payment.',
+        message: msg,
       });
+    } finally {
+      setCashConfirmSubmitting(false);
     }
   };
 
@@ -1702,14 +1723,21 @@ export const CashCounterDashboard: React.FC = () => {
                 </strong>
               </div>
 
+              {cashModalError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                  <span>{cashModalError}</span>
+                </div>
+              )}
+
               <Button
                 className="w-full mt-2"
                 variant="orange"
                 size="lg"
-                disabled={cashReceived < confirmingPayment.amount}
+                disabled={cashConfirmSubmitting || cashReceived < confirmingPayment.amount}
                 onClick={handleConfirmCashCollection}
               >
-                Confirm Cash Collection & Emit Invoice
+                {cashConfirmSubmitting ? 'Confirming...' : 'Confirm Cash Collection & Emit Invoice'}
               </Button>
             </div>
           )
@@ -2007,9 +2035,19 @@ export const CashCounterDashboard: React.FC = () => {
               </div>
             </div>
           ) : (() => {
-            const breakdown = dbAdapter.getOrderPaymentBreakdown(settlementOrder.table_session_id);
+            const breakdown = dbAdapter.getOrderPaymentBreakdown(
+              settlementOrder.table_session_id,
+              settlementOrder.id
+            );
             return (
               <div className="space-y-4 text-xs">
+                {settlementError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <span>{settlementError}</span>
+                  </div>
+                )}
+
                 <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 grid grid-cols-3 gap-2 text-center">
                   <div>
                     <span className="text-[10px] text-slate-500 uppercase font-bold block">Session Total</span>
@@ -2033,7 +2071,15 @@ export const CashCounterDashboard: React.FC = () => {
                       <button
                         key={m}
                         type="button"
-                        onClick={() => setSettlementMethod(m)}
+                        onClick={() => {
+                          setSettlementMethod(m);
+                          setSettlementError(null);
+                          if (m === 'CASH') {
+                            setSettlementCashTendered((prev) =>
+                              prev < settlementAmount ? Math.ceil(settlementAmount) : prev
+                            );
+                          }
+                        }}
                         className={`py-2 px-3 rounded-xl font-bold border text-xs transition-all ${
                           settlementMethod === m
                             ? 'bg-slate-900 text-white border-slate-900'

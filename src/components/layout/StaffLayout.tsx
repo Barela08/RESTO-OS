@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { Volume2, VolumeX, LogOut, ArrowLeft, RefreshCw, Mic, Bell, BellOff, Wifi } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Volume2, VolumeX, LogOut, ArrowLeft, RefreshCw, Mic, Bell, BellOff, Wifi, UtensilsCrossed } from 'lucide-react';
 import { audioService } from '../../services/audioService';
 import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { dbAdapter } from '../../services/databaseAdapter';
@@ -24,6 +24,7 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
   activeRole,
 }) => {
   const navigate = useNavigate();
+  const location = useLocation();
   const { currentProfile, logout } = useAuthStore();
   const [isMuted, setIsMuted] = useState(audioService.getIsMuted());
   const [isAudioUnlocked, setIsAudioUnlocked] = useState(voiceAnnouncementService.getIsAudioUnlocked());
@@ -163,6 +164,17 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
 
         <div className="flex items-center gap-2.5">
           {actions}
+
+          <Link
+            to={location.pathname === '/staff/menu' ? `/${activeRole}` : '/staff/menu'}
+            className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs flex items-center gap-1.5 transition-colors border border-slate-700 font-semibold"
+            title={location.pathname === '/staff/menu' ? `Back to ${activeRole} terminal` : 'Manage Menu & Stock'}
+          >
+            <UtensilsCrossed className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden sm:inline text-[11px]">
+              {location.pathname === '/staff/menu' ? 'Back to Station' : 'Manage Menu'}
+            </span>
+          </Link>
 
           {diag.notificationPermission !== 'unsupported' && (
             <button

@@ -23,6 +23,14 @@ import {
   validateReservationInput,
 } from '../src/services/websiteLogic';
 import { websiteRepository } from '../src/services/firebase/websiteRepository';
+import { dbAdapter } from '../src/services/databaseAdapter';
+import {
+  buildOnlineUpiUri,
+  calculateOnlineOrderTotals,
+  generateOnlineOrderCode,
+  validateOnlineOrderAddress,
+  validateOnlinePaymentInput,
+} from '../src/services/onlineOrderLogic';
 import { RestaurantOffer, RestaurantWebsiteContent, TableReservation } from '../src/types/website';
 
 const ROOT = process.cwd();
@@ -432,5 +440,162 @@ describe('Public Website Firestore Security Rules Regression Guards', () => {
 
     // Customer reviews are only publicly readable when explicitly approved by Owner/Admin
     expect(rules).toContain('resource.data.isApproved == true');
+
+    // Online orders follow payment-first creation, code-based lookup, and staff-only listing
+    expect(rules).toContain('match /onlineOrders/{orderId}');
+    expect(rules).toContain("request.resource.data.status == 'PENDING_VERIFICATION'");
+    expect(rules).toContain("request.resource.data.paymentStatus == 'SUBMITTED_ONLINE'");
+
+    // Staff can manage menu items (add, edit, out-of-stock, delete, upload compressed dish photos)
+    expect(rules).toContain("isValidOptionalString('imageUrl', 0, 450000)");
+    expect(rules).toContain('match /menuItems/{itemId}');
+    expect(rules).toContain('allow delete: if isStaffOf(resource.data.restaurantId);');
+  });
+});
+
+describe('Online Ordering Checkout Logic & Staff Menu Management', () => {
+  it('computes totals with GST & free-delivery threshold, builds UPI URI, and validates payment + address steps', () => {
+    expect(generateOnlineOrderCode()).toMatch(/^ONL-[A-Z0-9]{6}$/);
+
+    const items = [
+      { menuItemId: 'm1', name: 'Paneer Tikka', isVeg: true, quantity: 1, unitPrice: 300, totalPrice: 300 },
+    ];
+    const deliveryLow = calculateOnlineOrderTotals(items, 2.5, 2.5, 'DELIVERY', 40, 500);
+    expect(deliveryLow.subtotal).toBe(300);
+    expect(deliveryLow.cgstAmount).toBe(7.5);
+    expect(deliveryLow.sgstAmount).toBe(7.5);
+    expect(deliveryLow.deliveryFee).toBe(40);
+    expect(deliveryLow.totalAmount).toBe(355);
+
+    const deliveryFree = calculateOnlineOrderTotals(
+      [{ menuItemId: 'm2', name: 'Biryani Platter', isVeg: false, quantity: 2, unitPrice: 300, totalPrice: 600 }],
+      2.5,
+      2.5,
+      'DELIVERY',
+      40,
+      500
+    );
+    expect(deliveryFree.deliveryFee).toBe(0);
+    expect(deliveryFree.totalAmount).toBe(630);
+
+    const pickupTotals = calculateOnlineOrderTotals(items, 2.5, 2.5, 'PICKUP', 40, 500);
+    expect(pickupTotals.deliveryFee).toBe(0);
+
+    const upi = buildOnlineUpiUri({
+      upiId: 'restoos@upi',
+      merchantName: 'Spice Garden Kitchen',
+      amount: 355,
+      orderNote: 'Online Order',
+    });
+    expect(upi).toContain('upi://pay?');
+    expect(upi).toContain('pa=restoos%40upi');
+    expect(upi).toContain('am=355.00');
+
+    expect(
+      validateOnlinePaymentInput({
+        paymentMethod: 'UPI_QR',
+        paymentReference: '123',
+        paymentConfirmed: false,
+        totalAmount: 355,
+      }).valid
+    ).toBe(false);
+    expect(
+      validateOnlinePaymentInput({
+        paymentMethod: 'UPI_QR',
+        paymentReference: 'UTR429088112233',
+        paymentConfirmed: true,
+        totalAmount: 355,
+      }).valid
+    ).toBe(true);
+
+    expect(
+      validateOnlineOrderAddress({
+        fullName: 'Rohan Mehta',
+        mobileNumber: '9876543210',
+        fulfillmentType: 'DELIVERY',
+        addressLine1: 'Flat 4B, Sunrise Residency, MG Road',
+        city: 'Bengaluru',
+        pincode: '560038',
+      }).valid
+    ).toBe(true);
+
+    expect(
+      validateOnlineOrderAddress({
+        fullName: 'Rohan Mehta',
+        mobileNumber: '9876543210',
+        fulfillmentType: 'DELIVERY',
+        addressLine1: 'Short',
+        city: 'B',
+        pincode: '12',
+      }).valid
+    ).toBe(false);
+
+    expect(
+      validateOnlineOrderAddress({
+        fullName: 'Rohan Mehta',
+        mobileNumber: '9876543210',
+        fulfillmentType: 'PICKUP',
+        addressLine1: '',
+        city: '',
+        pincode: '',
+      }).valid
+    ).toBe(true);
+  });
+
+  it('persists online orders, tracks by code, updates staff status, and supports staff menu add/edit/out-of-stock/delete', async () => {
+    const restId = 'rest-online-order-test';
+    const created = await websiteRepository.createOnlineOrder({
+      restaurantId: restId,
+      items: [
+        { menuItemId: 'dish-1', name: 'Butter Garlic Naan', isVeg: true, quantity: 2, unitPrice: 90, totalPrice: 180 },
+      ],
+      paymentMethod: 'UPI_QR',
+      paymentReference: 'UPI9988776655',
+      paymentConfirmed: true,
+      address: {
+        fullName: 'Ananya Verma',
+        mobileNumber: '9876543210',
+        fulfillmentType: 'DELIVERY',
+        addressLine1: '18 Indiranagar 100ft Road',
+        landmark: 'Near Metro Pillar 42',
+        city: 'Bengaluru',
+        pincode: '560038',
+      },
+      cgstRate: 2.5,
+      sgstRate: 2.5,
+    });
+
+    expect(created.orderCode).toMatch(/^ONL-[A-Z0-9]{6}$/);
+    expect(created.status).toBe('PENDING_VERIFICATION');
+    expect(created.paymentStatus).toBe('SUBMITTED_ONLINE');
+
+    const lookedUp = await websiteRepository.getOnlineOrderByCode(restId, created.orderCode);
+    expect(lookedUp?.orderId).toBe(created.orderId);
+
+    const confirmed = await websiteRepository.updateOnlineOrderStatus(created.orderId, 'CONFIRMED', 'Verified UTR');
+    expect(confirmed?.status).toBe('CONFIRMED');
+    expect(confirmed?.paymentStatus).toBe('VERIFIED_PAID');
+
+    // Staff menu lifecycle: add -> mark out of stock -> delete
+    dbAdapter.addMenuItem({
+      category_id: dbAdapter.getCategories()[0]?.id || 'cat-1',
+      name: 'Test Staff Special Dish',
+      base_price: 299,
+      is_veg: true,
+      spicy_level: 1,
+      prep_time_minutes: 12,
+      image_url: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+      description: 'Added by staff in test',
+      is_available: true,
+    });
+    const added = dbAdapter.getMenuItems().find((m) => m.name === 'Test Staff Special Dish');
+    expect(added).toBeDefined();
+    expect(added!.is_available).toBe(true);
+
+    dbAdapter.updateMenuItem(added!.id, { is_available: false });
+    expect(dbAdapter.getMenuItems().find((m) => m.id === added!.id)?.is_available).toBe(false);
+
+    dbAdapter.deleteMenuItem(added!.id);
+    expect(dbAdapter.getMenuItems().some((m) => m.id === added!.id)).toBe(false);
   });
 });

@@ -113,10 +113,13 @@ export class OrderRepository {
     if (input.idempotencyKey) {
       const existingQuery = query(
         collection(firestore, 'orders'),
-        where('idempotencyKey', '==', input.idempotencyKey)
+        where('restaurantId', '==', input.restaurantId),
+        where('tableSessionId', '==', input.tableSessionId),
+        where('idempotencyKey', '==', input.idempotencyKey),
+        limit(1)
       );
-      const existingSnap = await getDocs(existingQuery);
-      if (!existingSnap.empty) {
+      const existingSnap = await getDocs(existingQuery).catch(() => null);
+      if (existingSnap && !existingSnap.empty) {
         const d = existingSnap.docs[0];
         return { ...d.data(), orderId: d.id } as FirestoreOrder;
       }
@@ -1211,7 +1214,7 @@ export class OrderRepository {
     );
 
     const unsubItems = onSnapshot(
-      query(collection(db, 'orderItems'), where('orderId', '==', orderId)),
+      query(collection(db, 'orderItems'), where('orderId', '==', orderId), limit(200)),
       (snap) => {
         latestItems = snap.docs.map(
           (d) => ({ ...d.data(), orderItemId: d.id } as FirestoreOrderItem)
@@ -1301,7 +1304,12 @@ export class OrderRepository {
     // Check sibling tickets to update parent order status & emit persistent event
     if (orderId) {
       try {
-        const sibQuery = query(collection(db, 'kitchenTickets'), where('orderId', '==', orderId));
+        const sibQuery = query(
+          collection(db, 'kitchenTickets'),
+          where('restaurantId', '==', restaurantId),
+          where('orderId', '==', orderId),
+          limit(20)
+        );
         const sibSnap = await getDocs(sibQuery);
         if (!sibSnap.empty) {
           const statuses = sibSnap.docs.map((d) => (d.id === ticketId ? newStatus : d.data().status));

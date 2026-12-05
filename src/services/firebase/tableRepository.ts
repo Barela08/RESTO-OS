@@ -128,19 +128,38 @@ export class TableRepository {
 
     // Close active table session(s) for this table
     const sessionIdsToClose = new Set<string>();
-    if (params.tableSessionId) {
-      sessionIdsToClose.add(params.tableSessionId);
-    }
-    const activeSessionsSnap = await getDocs(
-      query(
-        collection(firestore, 'tableSessions'),
-        where('tableId', '==', params.tableId),
-        where('status', 'in', ['ACTIVE', 'PAYMENT_PENDING'])
-      )
-    ).catch(() => null);
+    const [activeSessionsSnap, explicitSessionSnap, callsSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(firestore, 'tableSessions'),
+          where('restaurantId', '==', params.restaurantId),
+          where('tableId', '==', params.tableId),
+          limit(20)
+        )
+      ).catch(() => null),
+      params.tableSessionId
+        ? getDoc(doc(firestore, 'tableSessions', params.tableSessionId)).catch(() => null)
+        : Promise.resolve(null),
+      getDocs(
+        query(
+          collection(firestore, 'waiterCalls'),
+          where('restaurantId', '==', params.restaurantId),
+          where('tableId', '==', params.tableId),
+          limit(50)
+        )
+      ).catch(() => null),
+    ]);
 
+    if (explicitSessionSnap && explicitSessionSnap.exists()) {
+      sessionIdsToClose.add(explicitSessionSnap.id);
+    }
     if (activeSessionsSnap) {
-      activeSessionsSnap.docs.forEach((d) => sessionIdsToClose.add(d.id));
+      activeSessionsSnap.docs.forEach((d) => {
+        const st = d.data()?.status;
+        if (st === 'ACTIVE' || st === 'PAYMENT_PENDING') {
+          sessionIdsToClose.add(d.id);
+        }
+      });
     }
 
     sessionIdsToClose.forEach((sesId) => {
@@ -150,15 +169,6 @@ export class TableRepository {
         updatedAt: serverTimestamp(),
       });
     });
-
-    // Mark open waiter calls for this table as COMPLETED
-    const callsSnap = await getDocs(
-      query(
-        collection(firestore, 'waiterCalls'),
-        where('restaurantId', '==', params.restaurantId),
-        where('tableId', '==', params.tableId)
-      )
-    ).catch(() => null);
 
     if (callsSnap) {
       callsSnap.docs.forEach((cDoc) => {
@@ -176,24 +186,28 @@ export class TableRepository {
     await batch.commit();
 
     const eventType = params.nextTableStatus === 'AVAILABLE' ? 'TABLE_AVAILABLE' : 'TABLE_CLEANING';
-    await notificationEventService.emitPersistentEvent({
-      eventId: `evt_${eventType}_${params.tableId}_${Date.now()}`,
-      restaurantId: params.restaurantId,
-      eventType,
-      recipientRoles: ['waiter', 'counter', 'admin', 'owner'],
-      tableId: params.tableId,
-      tableNumber: params.tableNumber || params.tableId,
-      tableSessionId: params.tableSessionId || null,
-      title:
-        params.nextTableStatus === 'AVAILABLE'
-          ? `Table ${params.tableNumber || params.tableId} Ready for Guests`
-          : `Table ${params.tableNumber || params.tableId} Needs Cleaning`,
-      body:
-        params.nextTableStatus === 'AVAILABLE'
-          ? 'Table cleared and ready for seating.'
-          : 'Dining session closed; table awaiting clearing.',
-      clickAction: '/waiter',
-    });
+    await notificationEventService
+      .emitPersistentEvent({
+        eventId: `evt_${eventType}_${params.tableId}_${Date.now()}`,
+        restaurantId: params.restaurantId,
+        eventType,
+        recipientRoles: ['waiter', 'counter', 'admin', 'owner'],
+        tableId: params.tableId,
+        tableNumber: params.tableNumber || params.tableId,
+        tableSessionId: params.tableSessionId || null,
+        title:
+          params.nextTableStatus === 'AVAILABLE'
+            ? `Table ${params.tableNumber || params.tableId} Ready for Guests`
+            : `Table ${params.tableNumber || params.tableId} Needs Cleaning`,
+        body:
+          params.nextTableStatus === 'AVAILABLE'
+            ? 'Table cleared and ready for seating.'
+            : 'Dining session closed; table awaiting clearing.',
+        clickAction: '/waiter',
+      })
+      .catch((err) => {
+        console.warn('[TableRepository] Non-fatal table status notification warning:', err);
+      });
   }
 
   /**

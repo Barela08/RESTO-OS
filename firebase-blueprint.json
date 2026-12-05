@@ -488,6 +488,35 @@
         "required": ["reviewId", "restaurantId", "displayName", "rating", "reviewText", "isApproved"]
       },
       "description": "Genuine customer reviews moderated by the restaurant Owner before public display"
+    },
+    "onlineOrders": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "orderId": { "type": "string" },
+          "orderCode": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "items": { "type": "array" },
+          "itemCount": { "type": "number" },
+          "subtotal": { "type": "number" },
+          "cgstAmount": { "type": "number" },
+          "sgstAmount": { "type": "number" },
+          "deliveryFee": { "type": "number" },
+          "totalAmount": { "type": "number" },
+          "paymentMethod": { "type": "string", "enum": ["UPI_QR", "UPI_APP", "CARD_ONLINE"] },
+          "paymentReference": { "type": "string" },
+          "paymentStatus": { "type": "string", "enum": ["SUBMITTED_ONLINE", "VERIFIED_PAID", "REFUNDED"] },
+          "customerName": { "type": "string" },
+          "mobileNumber": { "type": "string" },
+          "fulfillmentType": { "type": "string", "enum": ["DELIVERY", "PICKUP"] },
+          "deliveryAddress": { "type": "string" },
+          "city": { "type": "string" },
+          "pincode": { "type": "string" },
+          "status": { "type": "string", "enum": ["PENDING_VERIFICATION", "CONFIRMED", "PREPARING", "OUT_FOR_DELIVERY", "COMPLETED", "CANCELLED"] }
+        },
+        "required": ["orderId", "orderCode", "restaurantId", "items", "itemCount", "subtotal", "cgstAmount", "sgstAmount", "deliveryFee", "totalAmount", "paymentMethod", "paymentReference", "paymentStatus", "customerName", "mobileNumber", "fulfillmentType", "deliveryAddress", "city", "pincode", "status"]
+      },
+      "description": "Online delivery and pickup orders placed from the public website compact ordering drawer"
     }
   },
   "firestore": {
@@ -519,6 +548,7 @@
     "/galleryImages/{imageId}": { "schema": "galleryImages", "description": "Curated restaurant photo gallery" },
     "/tableReservations/{reservationId}": { "schema": "tableReservations", "description": "Table booking requests and approval workflow" },
     "/contactMessages/{messageId}": { "schema": "contactMessages", "description": "Private customer contact inquiries" },
-    "/customerReviews/{reviewId}": { "schema": "customerReviews", "description": "Owner-moderated genuine customer reviews" }
+    "/customerReviews/{reviewId}": { "schema": "customerReviews", "description": "Owner-moderated genuine customer reviews" },
+    "/onlineOrders/{orderId}": { "schema": "onlineOrders", "description": "Payment-first online delivery and pickup orders" }
   }
 }

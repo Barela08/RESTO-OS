@@ -3,7 +3,7 @@
 // Handles invoice compilation, payment verification & daily collections
 // ====================================================================
 
-import { db } from '../../lib/firebase';
+import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   collection,
   doc,
@@ -55,49 +55,97 @@ const toMillis = (val: any): number => {
   return 0;
 };
 
+const stripUndefined = <T extends Record<string, any>>(obj: T): T => {
+  const cleaned: Record<string, any> = {};
+  Object.keys(obj).forEach((k) => {
+    if (obj[k] !== undefined) {
+      cleaned[k] = obj[k];
+    }
+  });
+  return cleaned as T;
+};
+
+const normalizeOptionalStr = (val?: string | null): string | null => {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+/**
+ * Query a collection scoped by restaurantId + tableSessionId, automatically
+ * falling back to a single-field restaurantId query + JS filter if a composite
+ * index is not provisioned on Firestore Enterprise Edition.
+ */
+async function querySessionDocs(
+  collectionName: 'invoices' | 'payments' | 'orders',
+  restaurantId: string,
+  tableSessionId: string,
+  maxDocs: number
+) {
+  if (!db) throw new Error('Database not initialized');
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, collectionName),
+        where('restaurantId', '==', restaurantId),
+        where('tableSessionId', '==', tableSessionId),
+        limit(maxDocs)
+      )
+    );
+    return snap.docs;
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '').toLowerCase();
+    const isIndexErr =
+      code === 'failed-precondition' || msg.includes('index') || msg.includes('precondition');
+    if (!isIndexErr) {
+      handleFirestoreError(err, OperationType.LIST, `${collectionName} (restaurantId=${restaurantId})`);
+      throw err;
+    }
+    const fallbackSnap = await getDocs(
+      query(collection(db, collectionName), where('restaurantId', '==', restaurantId), limit(200))
+    );
+    return fallbackSnap.docs.filter((d) => d.data()?.tableSessionId === tableSessionId);
+  }
+}
+
 export class BillingRepository {
   /**
    * Aggregate active orders for a table session into a formal GST tax invoice
    */
   public static async generateInvoiceForSession(
     restaurantId: string,
-    tableSessionId: string
+    tableSessionId: string,
+    fallbackMeta?: {
+      tableId?: string;
+      tableNumber?: string;
+      orderId?: string;
+      fallbackTotalAmount?: number;
+      customerId?: string | null;
+      customerName?: string | null;
+      customerPhone?: string | null;
+    }
   ): Promise<FirestoreInvoice> {
     if (!db) {
       throw new Error('Database not initialized');
     }
 
-    const existingQ = query(
-      collection(db, 'invoices'),
-      where('tableSessionId', '==', tableSessionId)
-    );
-    const existingSnap = await getDocs(existingQ);
-    if (!existingSnap.empty) {
-      const d = existingSnap.docs[0];
+    const effectiveSessionId = normalizeOptionalStr(tableSessionId) || `ses-pos-${fallbackMeta?.orderId || Date.now()}`;
+
+    const existingDocs = await querySessionDocs('invoices', restaurantId, effectiveSessionId, 25);
+    if (existingDocs.length > 0) {
+      const d = existingDocs[0];
       return { ...d.data(), invoiceId: d.id } as FirestoreInvoice;
     }
 
-    const [sessionSnap, restaurantSnap] = await Promise.all([
-      getDoc(doc(db, 'tableSessions', tableSessionId)),
+    const [sessionSnap, restaurantSnap, orderDocs] = await Promise.all([
+      getDoc(doc(db, 'tableSessions', effectiveSessionId)).catch(() => null),
       getDoc(doc(db, 'restaurants', restaurantId)).catch(() => null),
+      querySessionDocs('orders', restaurantId, effectiveSessionId, 100),
     ]);
-    if (!sessionSnap.exists()) {
-      throw new Error('Table session not found');
-    }
-    const sessionData = sessionSnap.data();
-    const rawSettings = restaurantSnap?.exists() ? restaurantSnap.data()?.settings : undefined;
-    const rawCgst = Number(rawSettings?.cgstRate ?? 0.025);
-    const rawSgst = Number(rawSettings?.sgstRate ?? 0.025);
-    const cgstDecimal = rawCgst > 1 ? rawCgst / 100 : rawCgst;
-    const sgstDecimal = rawSgst > 1 ? rawSgst / 100 : rawSgst;
 
-    const ordersQ = query(
-      collection(db, 'orders'),
-      where('tableSessionId', '==', tableSessionId)
-    );
-    const ordersSnap = await getDocs(ordersQ);
-    const orders = ordersSnap.docs
-      .map((d) => d.data() as FirestoreOrder)
+    const orders = orderDocs
+      .map((d) => ({ ...d.data(), orderId: d.id } as FirestoreOrder))
       .filter(
         (o) =>
           o.status !== 'CANCELLED' &&
@@ -106,46 +154,120 @@ export class BillingRepository {
           o.status !== 'PENDING_CONFIRMATION'
       );
 
+    // If order wasn't matched by sessionId, try direct fetch by fallbackMeta.orderId
+    if (orders.length === 0 && fallbackMeta?.orderId) {
+      const directOrdSnap = await getDoc(doc(db, 'orders', fallbackMeta.orderId)).catch(() => null);
+      if (directOrdSnap && directOrdSnap.exists()) {
+        const directOrd = { ...directOrdSnap.data(), orderId: directOrdSnap.id } as FirestoreOrder;
+        if (directOrd.restaurantId === restaurantId) {
+          orders.push(directOrd);
+        }
+      }
+    }
+
+    const sessionData = sessionSnap && sessionSnap.exists() ? sessionSnap.data() : null;
+    if (!sessionData && orders.length === 0 && !fallbackMeta?.tableId && !fallbackMeta?.fallbackTotalAmount) {
+      throw new Error('Table session not found');
+    }
+
+    const firstOrder = orders[0];
+    const resolvedTableId =
+      normalizeOptionalStr(sessionData?.tableId) ||
+      normalizeOptionalStr(firstOrder?.tableId) ||
+      normalizeOptionalStr(fallbackMeta?.tableId) ||
+      'tbl-pos';
+    const resolvedTableNumber =
+      normalizeOptionalStr(sessionData?.tableNumber) ||
+      normalizeOptionalStr(firstOrder?.tableNumber) ||
+      normalizeOptionalStr(fallbackMeta?.tableNumber) ||
+      resolvedTableId;
+
+    const rawSettings = restaurantSnap?.exists() ? restaurantSnap.data()?.settings : undefined;
+    const rawCgst = Number(rawSettings?.cgstRate ?? 0.025);
+    const rawSgst = Number(rawSettings?.sgstRate ?? 0.025);
+    const cgstDecimal = rawCgst > 1 ? rawCgst / 100 : rawCgst;
+    const sgstDecimal = rawSgst > 1 ? rawSgst / 100 : rawSgst;
+
     const orderIds = orders.map((o) => o.orderId);
-    const subtotal = orders.reduce((sum, o) => sum + (o.subtotalAmount || 0), 0);
-    const cgstAmount = Math.round(subtotal * cgstDecimal * 100) / 100;
-    const sgstAmount = Math.round(subtotal * sgstDecimal * 100) / 100;
-    const discountAmount = orders.reduce((sum, o) => sum + (o.discountAmount || 0), 0);
-    const netAmount = Math.max(0, Math.round((subtotal + cgstAmount + sgstAmount - discountAmount) * 100) / 100);
+    const subtotal = orders.reduce((sum, o) => sum + Number(o.subtotalAmount || 0), 0);
+    const orderTotalSum = orders.reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+    const cgstAmount =
+      subtotal > 0
+        ? Math.round(subtotal * cgstDecimal * 100) / 100
+        : orders.reduce((sum, o) => sum + Number(o.cgstAmount || 0), 0);
+    const sgstAmount =
+      subtotal > 0
+        ? Math.round(subtotal * sgstDecimal * 100) / 100
+        : orders.reduce((sum, o) => sum + Number(o.sgstAmount || 0), 0);
+    const discountAmount = orders.reduce((sum, o) => sum + Number(o.discountAmount || 0), 0);
+    const computedNet =
+      subtotal > 0
+        ? Math.max(0, Math.round((subtotal + cgstAmount + sgstAmount - discountAmount) * 100) / 100)
+        : Math.max(0, Math.round(orderTotalSum * 100) / 100);
+    const fallbackTotal =
+      Number.isFinite(fallbackMeta?.fallbackTotalAmount) && (fallbackMeta?.fallbackTotalAmount || 0) > 0
+        ? Math.round(Number(fallbackMeta!.fallbackTotalAmount) * 100) / 100
+        : 0;
+    const netAmount =
+      computedNet > 0
+        ? computedNet
+        : orderTotalSum > 0
+        ? Math.max(0, Math.round(orderTotalSum * 100) / 100)
+        : fallbackTotal;
 
     const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const invoiceId = `inv-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const invoiceNumber = `INV-${dateStr}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-    const invoicePayload: FirestoreInvoice = {
+    const invoicePayload: FirestoreInvoice = stripUndefined({
       invoiceId,
       invoiceNumber,
       restaurantId,
-      tableSessionId,
-      tableId: sessionData.tableId,
-      tableNumber: sessionData.tableNumber,
-      customerId: sessionData.customerId || null,
-      customerName: sessionData.customerName || null,
-      customerPhone: sessionData.customerPhone || null,
+      tableSessionId: effectiveSessionId,
+      tableId: resolvedTableId,
+      tableNumber: resolvedTableNumber,
+      customerId:
+        normalizeOptionalStr(sessionData?.customerId) ||
+        normalizeOptionalStr(fallbackMeta?.customerId) ||
+        undefined,
+      customerName:
+        normalizeOptionalStr(sessionData?.customerName) ||
+        normalizeOptionalStr(firstOrder?.customerName) ||
+        normalizeOptionalStr(fallbackMeta?.customerName) ||
+        undefined,
+      customerPhone:
+        normalizeOptionalStr(sessionData?.customerPhone) ||
+        normalizeOptionalStr(firstOrder?.customerPhone) ||
+        normalizeOptionalStr(fallbackMeta?.customerPhone) ||
+        undefined,
       orderIds,
-      subtotalAmount: subtotal,
-      cgstAmount,
-      sgstAmount,
-      discountAmount,
+      subtotalAmount: subtotal > 0 ? subtotal : netAmount,
+      cgstAmount: Number.isFinite(cgstAmount) ? cgstAmount : 0,
+      sgstAmount: Number.isFinite(sgstAmount) ? sgstAmount : 0,
+      discountAmount: Number.isFinite(discountAmount) ? discountAmount : 0,
       netAmount,
       paidAmount: 0,
       balanceDue: netAmount,
       status: 'ISSUED',
       createdAt: serverTimestamp(),
-    };
-
-    await setDoc(doc(db, 'invoices', invoiceId), invoicePayload);
-
-    await updateDoc(doc(db, 'tableSessions', tableSessionId), {
-      status: 'PAYMENT_PENDING',
-      totalAmount: netAmount,
-      updatedAt: serverTimestamp(),
     });
+
+    try {
+      await setDoc(doc(db, 'invoices', invoiceId), invoicePayload);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `invoices/${invoiceId}`);
+      throw err;
+    }
+
+    if (sessionSnap && sessionSnap.exists()) {
+      await updateDoc(doc(db, 'tableSessions', effectiveSessionId), {
+        status: 'PAYMENT_PENDING',
+        totalAmount: netAmount,
+        updatedAt: serverTimestamp(),
+      }).catch((err) => {
+        console.warn('[BillingRepository] Non-fatal tableSession PAYMENT_PENDING update warning:', err);
+      });
+    }
 
     return invoicePayload;
   }
@@ -162,45 +284,52 @@ export class BillingRepository {
       throw new Error('Payment amount must be greater than zero.');
     }
 
-    // 1. Idempotency check (prevents double-click or retry duplicate payments)
-    if (input.idempotencyKey) {
-      const idempQ = query(
-        collection(db, 'payments'),
-        where('idempotencyKey', '==', input.idempotencyKey),
-        limit(1)
+    const effectiveSessionId =
+      normalizeOptionalStr(input.tableSessionId) || `ses-pos-${input.orderId || Date.now()}`;
+    const normalizedIdempKey = normalizeOptionalStr(input.idempotencyKey);
+
+    const invRef = doc(db, 'invoices', input.invoiceId);
+    const [invSnap, sessionPaymentDocs, orderDocs, sessionSnap, directOrderSnap] = await Promise.all([
+      getDoc(invRef).catch(() => null),
+      querySessionDocs('payments', input.restaurantId, effectiveSessionId, 50),
+      querySessionDocs('orders', input.restaurantId, effectiveSessionId, 100),
+      getDoc(doc(db, 'tableSessions', effectiveSessionId)).catch(() => null),
+      input.orderId
+        ? getDoc(doc(db, 'orders', input.orderId)).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    // 1. Idempotency check (in-memory over scoped session payments; requires zero composite index)
+    if (normalizedIdempKey) {
+      const duplicateDoc = sessionPaymentDocs.find(
+        (d) => d.data()?.idempotencyKey === normalizedIdempKey && d.data()?.status === 'PAID'
       );
-      const idempSnap = await getDocs(idempQ);
-      if (!idempSnap.empty) {
-        const d = idempSnap.docs[0];
-        return { ...d.data(), paymentId: d.id } as FirestorePayment;
+      if (duplicateDoc) {
+        return { ...duplicateDoc.data(), paymentId: duplicateDoc.id } as FirestorePayment;
       }
     }
 
-    const invRef = doc(db, 'invoices', input.invoiceId);
-    const [invSnap, priorPaymentsSnap, ordersSnap, sessionSnap] = await Promise.all([
-      getDoc(invRef).catch(() => null),
-      getDocs(
-        query(
-          collection(db, 'payments'),
-          where('tableSessionId', '==', input.tableSessionId),
-          where('status', '==', 'PAID')
-        )
-      ),
-      getDocs(query(collection(db, 'orders'), where('tableSessionId', '==', input.tableSessionId))),
-      getDoc(doc(db, 'tableSessions', input.tableSessionId)).catch(() => null),
-    ]);
+    // Merge session orders with direct orderId fallback if needed
+    const orderDocMap = new Map<string, (typeof orderDocs)[number]>();
+    orderDocs.forEach((d) => orderDocMap.set(d.id, d));
+    if (directOrderSnap && directOrderSnap.exists() && !orderDocMap.has(directOrderSnap.id)) {
+      const dData = directOrderSnap.data();
+      if (dData?.restaurantId === input.restaurantId) {
+        orderDocMap.set(directOrderSnap.id, directOrderSnap as any);
+      }
+    }
+    const mergedOrderDocs = Array.from(orderDocMap.values());
 
     const invoiceNet = invSnap && invSnap.exists()
       ? Number(invSnap.data()?.netAmount || 0)
-      : ordersSnap.docs
+      : mergedOrderDocs
           .map((d) => d.data() as FirestoreOrder)
           .filter((o) => !['CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.status))
           .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
 
-    const alreadyPaid = priorPaymentsSnap.docs.reduce(
-      (sum, d) => sum + Number(d.data()?.amount || 0),
-      0
-    );
+    const alreadyPaid = sessionPaymentDocs
+      .filter((d) => d.data()?.status === 'PAID')
+      .reduce((sum, d) => sum + Number(d.data()?.amount || 0), 0);
     const remainingDue = Math.max(0, Math.round((invoiceNet - alreadyPaid) * 100) / 100);
 
     if (invoiceNet > 0 && remainingDue <= 0.01) {
@@ -208,35 +337,40 @@ export class BillingRepository {
     }
 
     const appliedAmount =
-      invoiceNet > 0 ? Math.min(Math.round(input.amount * 100) / 100, remainingDue) : input.amount;
+      invoiceNet > 0
+        ? Math.min(Math.round(input.amount * 100) / 100, remainingDue)
+        : Math.round(input.amount * 100) / 100;
     const newTotalPaid = Math.round((alreadyPaid + appliedAmount) * 100) / 100;
     const newBalanceDue = Math.max(0, Math.round((invoiceNet - newTotalPaid) * 100) / 100);
     const isFullyPaid = invoiceNet <= 0 || newBalanceDue <= 0.01;
 
     const paymentId = `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const cashChangeAmount =
-      input.paymentMethod === 'CASH' && input.cashTenderedAmount
-        ? Math.max(0, input.cashTenderedAmount - appliedAmount)
+      input.paymentMethod === 'CASH' && Number.isFinite(input.cashTenderedAmount)
+        ? Math.max(0, Math.round((Number(input.cashTenderedAmount) - appliedAmount) * 100) / 100)
         : 0;
 
-    const paymentPayload: FirestorePayment = {
+    const paymentPayload: FirestorePayment = stripUndefined({
       paymentId,
       restaurantId: input.restaurantId,
       invoiceId: input.invoiceId,
-      orderId: input.orderId,
-      idempotencyKey: input.idempotencyKey,
+      orderId: normalizeOptionalStr(input.orderId) ?? undefined,
+      idempotencyKey: normalizedIdempKey ?? undefined,
       isPartial: !isFullyPaid,
-      tableSessionId: input.tableSessionId,
+      tableSessionId: effectiveSessionId,
       amount: appliedAmount,
       paymentMethod: input.paymentMethod,
       status: 'PAID',
-      transactionReference: input.transactionReference,
-      cashTenderedAmount: input.cashTenderedAmount,
+      transactionReference: normalizeOptionalStr(input.transactionReference) ?? undefined,
+      cashTenderedAmount:
+        input.paymentMethod === 'CASH' && Number.isFinite(input.cashTenderedAmount)
+          ? Number(input.cashTenderedAmount)
+          : undefined,
       cashChangeAmount,
-      verifiedByUserId: input.verifiedByUserId,
+      verifiedByUserId: normalizeOptionalStr(input.verifiedByUserId) ?? undefined,
       createdAt: serverTimestamp(),
       completedAt: serverTimestamp(),
-    };
+    });
 
     const batch = writeBatch(db);
     batch.set(doc(db, 'payments', paymentId), paymentPayload);
@@ -251,16 +385,16 @@ export class BillingRepository {
     }
 
     if (sessionSnap && sessionSnap.exists()) {
-      batch.update(doc(db, 'tableSessions', input.tableSessionId), {
+      batch.update(doc(db, 'tableSessions', effectiveSessionId), {
         status: isFullyPaid && input.closeSessionOnFullSettlement !== false ? 'COMPLETED' : 'PAYMENT_PENDING',
         ...(isFullyPaid && input.closeSessionOnFullSettlement !== false ? { closedAt: serverTimestamp() } : {}),
         updatedAt: serverTimestamp(),
       });
     }
 
-    ordersSnap.docs.forEach((oDoc) => {
+    mergedOrderDocs.forEach((oDoc) => {
       const oData = oDoc.data() as FirestoreOrder;
-      if (['CANCELLED', 'REJECTED', 'EXPIRED'].includes(oData.status)) return;
+      if (!oData || ['CANCELLED', 'REJECTED', 'EXPIRED'].includes(oData.status)) return;
       const oTotal = Number(oData.totalAmount || 0);
       batch.update(oDoc.ref, {
         paymentStatus: isFullyPaid ? 'PAID' : 'PARTIALLY_PAID',
@@ -270,34 +404,45 @@ export class BillingRepository {
       });
     });
 
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `payments/${paymentId} (batch settle)`);
+      throw err;
+    }
 
-    if (isFullyPaid && input.closeSessionOnFullSettlement !== false) {
+    if (isFullyPaid && input.closeSessionOnFullSettlement !== false && input.tableId) {
       await TableRepository.closeTableSessionAndUpdateTable({
         restaurantId: input.restaurantId,
         tableId: input.tableId,
         tableNumber: input.tableNumber,
         nextTableStatus: 'CLEANING',
-        tableSessionId: input.tableSessionId,
+        tableSessionId: effectiveSessionId,
+      }).catch((err) => {
+        console.warn('[BillingRepository] Post-settlement table cleanup warning:', err);
       });
     }
 
-    await notificationEventService.emitPersistentEvent(
-      {
-        eventId: `evt_PAYMENT_RECEIVED_${paymentId}`,
-        restaurantId: input.restaurantId,
-        eventType: 'PAYMENT_RECEIVED',
-        recipientRoles: ['counter', 'waiter', 'admin', 'owner', 'customer'],
-        tableSessionId: input.tableSessionId,
-        tableId: input.tableId,
-        tableNumber: input.tableNumber || input.tableId,
-        title: `${isFullyPaid ? 'Payment Received' : 'Partial Payment Received'} — Table ${input.tableNumber || input.tableId}`,
-        body: `₹${appliedAmount} paid via ${input.paymentMethod}${isFullyPaid ? '' : ` (Balance ₹${newBalanceDue})`}`,
-        spokenText: `Payment received for Table ${input.tableNumber || input.tableId}.`,
-        clickAction: '/counter',
-      },
-      { dispatchBackgroundPush: true }
-    );
+    await notificationEventService
+      .emitPersistentEvent(
+        {
+          eventId: `evt_PAYMENT_RECEIVED_${paymentId}`,
+          restaurantId: input.restaurantId,
+          eventType: 'PAYMENT_RECEIVED',
+          recipientRoles: ['counter', 'waiter', 'admin', 'owner', 'customer'],
+          tableSessionId: effectiveSessionId,
+          tableId: input.tableId,
+          tableNumber: input.tableNumber || input.tableId,
+          title: `${isFullyPaid ? 'Payment Received' : 'Partial Payment Received'} — Table ${input.tableNumber || input.tableId}`,
+          body: `₹${appliedAmount} paid via ${input.paymentMethod}${isFullyPaid ? '' : ` (Balance ₹${newBalanceDue})`}`,
+          spokenText: `Payment received for Table ${input.tableNumber || input.tableId}.`,
+          clickAction: '/counter',
+        },
+        { dispatchBackgroundPush: true }
+      )
+      .catch((err) => {
+        console.warn('[BillingRepository] Post-settlement notification warning:', err);
+      });
 
     return paymentPayload;
   }
@@ -321,7 +466,7 @@ export class BillingRepository {
     const q = query(
       collection(db, 'payments'),
       where('restaurantId', '==', restaurantId),
-      where('status', '==', 'PAID')
+      limit(500)
     );
     const snap = await getDocs(q);
 
@@ -329,9 +474,12 @@ export class BillingRepository {
     let cashRevenue = 0;
     let upiRevenue = 0;
     let cardRevenue = 0;
+    let paidCount = 0;
 
     snap.docs.forEach((d) => {
       const p = d.data() as FirestorePayment;
+      if (p.status !== 'PAID') return;
+      paidCount++;
       totalRevenue += p.amount || 0;
       if (p.paymentMethod === 'CASH') cashRevenue += p.amount || 0;
       else if (p.paymentMethod === 'UPI') upiRevenue += p.amount || 0;
@@ -343,7 +491,7 @@ export class BillingRepository {
       cashRevenue,
       upiRevenue,
       cardRevenue,
-      paidInvoicesCount: snap.size,
+      paidInvoicesCount: paidCount,
     };
   }
 
@@ -358,7 +506,8 @@ export class BillingRepository {
     if (!db) return () => {};
     const q = query(
       collection(db, 'invoices'),
-      where('restaurantId', '==', restaurantId)
+      where('restaurantId', '==', restaurantId),
+      limit(200)
     );
     return onSnapshot(
       q,
@@ -387,7 +536,8 @@ export class BillingRepository {
     if (!db) return () => {};
     const q = query(
       collection(db, 'payments'),
-      where('restaurantId', '==', restaurantId)
+      where('restaurantId', '==', restaurantId),
+      limit(200)
     );
     return onSnapshot(
       q,
@@ -424,7 +574,7 @@ export class BillingRepository {
     }
     const paymentId = input.paymentId || `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const status = input.method === 'CASH' ? 'PENDING' : 'PROCESSING';
-    const paymentDoc: FirestorePayment = {
+    const paymentDoc: FirestorePayment = stripUndefined({
       paymentId,
       restaurantId: input.restaurantId,
       invoiceId: input.invoiceId || '',
@@ -432,9 +582,9 @@ export class BillingRepository {
       amount: input.amount,
       paymentMethod: input.method,
       status,
-      transactionReference: input.transactionReference || undefined,
+      transactionReference: normalizeOptionalStr(input.transactionReference) ?? undefined,
       createdAt: serverTimestamp(),
-    };
+    });
 
     const batch = writeBatch(db);
     batch.set(doc(db, 'payments', paymentId), paymentDoc, { merge: true });
@@ -498,26 +648,26 @@ export class BillingRepository {
       );
     }
 
-    const payload: FirestorePaymentVerificationRequest = {
+    const payload: FirestorePaymentVerificationRequest = stripUndefined({
       ...input,
       status: 'PENDING',
       submittedAt: serverTimestamp(),
-    };
+    });
 
     const batch = writeBatch(db);
     batch.set(doc(db, 'paymentVerificationRequests', input.requestId), payload, { merge: true });
     batch.set(
       doc(db, 'payments', input.paymentId),
-      {
+      stripUndefined({
         paymentId: input.paymentId,
         restaurantId: input.restaurantId,
         tableSessionId: input.tableSessionId,
         amount: input.submittedAmount,
         paymentMethod: 'UPI',
         status: 'PENDING',
-        transactionReference: input.transactionReference,
+        transactionReference: normalizeOptionalStr(input.transactionReference) ?? undefined,
         createdAt: serverTimestamp(),
-      },
+      }),
       { merge: true }
     );
     if (input.tableId) {
@@ -573,9 +723,16 @@ export class BillingRepository {
       throw new Error('This request has already been approved.');
     }
 
-    const invoice = await this.generateInvoiceForSession(params.restaurantId, reqData.tableSessionId);
+    const effectiveRestaurantId = reqData.restaurantId || params.restaurantId;
+    const invoice = await this.generateInvoiceForSession(effectiveRestaurantId, reqData.tableSessionId, {
+      tableId: reqData.tableId,
+      tableNumber: reqData.tableNumber,
+      customerId: reqData.customerId || null,
+      customerName: reqData.customerName || null,
+      customerPhone: reqData.customerPhone || null,
+    });
     const payment = await this.settlePayment({
-      restaurantId: params.restaurantId,
+      restaurantId: effectiveRestaurantId,
       invoiceId: invoice.invoiceId,
       tableSessionId: reqData.tableSessionId,
       tableId: reqData.tableId,

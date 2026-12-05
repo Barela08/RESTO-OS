@@ -243,3 +243,61 @@ export interface PublicCustomerReview {
   isApproved: boolean;
   createdAt: string;
 }
+
+export type OnlineOrderFulfillmentType = 'DELIVERY' | 'PICKUP';
+export type OnlinePaymentMethod = 'UPI_QR' | 'UPI_APP' | 'CARD_ONLINE';
+export type OnlineOrderStatus =
+  | 'PENDING_VERIFICATION'
+  | 'CONFIRMED'
+  | 'PREPARING'
+  | 'OUT_FOR_DELIVERY'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+export interface OnlineOrderItem {
+  menuItemId: string;
+  name: string;
+  isVeg: boolean;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+}
+
+export interface OnlineOrderDeliveryAddress {
+  fullName: string;
+  mobileNumber: string;
+  fulfillmentType: OnlineOrderFulfillmentType;
+  addressLine1: string;
+  landmark?: string;
+  city: string;
+  pincode: string;
+  deliveryNotes?: string;
+}
+
+export interface OnlineOrder {
+  orderId: string;
+  orderCode: string;
+  restaurantId: string;
+  items: OnlineOrderItem[];
+  itemCount: number;
+  subtotal: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  deliveryFee: number;
+  totalAmount: number;
+  paymentMethod: OnlinePaymentMethod;
+  paymentReference: string;
+  paymentStatus: 'SUBMITTED_ONLINE' | 'VERIFIED_PAID' | 'REFUNDED';
+  customerName: string;
+  mobileNumber: string;
+  fulfillmentType: OnlineOrderFulfillmentType;
+  deliveryAddress: string;
+  city: string;
+  pincode: string;
+  landmark?: string;
+  deliveryNotes?: string;
+  status: OnlineOrderStatus;
+  staffNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
