@@ -58,6 +58,7 @@ import {
   CustomerAbuseRecord,
   AbuseAuditEntry,
   OrderReassignmentRecord,
+  CustomStaffRole,
 } from '../types';
 import { QRService, createSafeQRTokenId, validateFirestoreQRTokenPayload } from './qrService';
 import { audioService } from './audioService';
@@ -66,7 +67,20 @@ import { getTodayDateString } from '../utils/date';
 import { supabase, isLiveSupabaseConfigured } from './supabase';
 import { EdgeFunctionsClient } from './edgeFunctionsClient';
 import { auth, db, handleFirestoreError, isFirebaseConfigured, OperationType } from '../lib/firebase';
-import { collection, query, where, orderBy, limit, onSnapshot, Unsubscribe } from 'firebase/firestore';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Unsubscribe,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import {
   WaiterCallRepository,
   OrderRepository,
@@ -77,6 +91,8 @@ import {
   mapFirestoreCallToWaiterCall,
 } from './firebase';
 import { abuseProtectionService, ActorIdentity } from './abuseProtectionService';
+import { qrScanAnalyticsService } from './qrScanAnalyticsService';
+import { getCanonicalDefaultPermissions } from './permissionsCatalog';
 import {
   waiterRoutingService,
   DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS,
@@ -401,6 +417,35 @@ class DatabaseAdapter {
   private suppliers: Supplier[] = [
     { id: 'sup-1', restaurant_id: 'rest-001-main', name: 'Metro Fresh Farms & Dairy', contact_person: 'Sunil Gowda', phone: '+91 98877 66554', email: 'orders@metrofresh.com', address: 'APMC Market Yard', is_active: true },
     { id: 'sup-2', restaurant_id: 'rest-001-main', name: 'Gourmet World Spices & Imports', contact_person: 'Harish Nair', phone: '+91 97766 55443', email: 'supply@gourmetworld.in', address: 'Phase 1 Hub', is_active: true },
+  ];
+
+  private customRoles: CustomStaffRole[] = [
+    {
+      id: 'crole-floor-sup',
+      restaurant_id: 'rest-001-main',
+      name: 'Floor Supervisor',
+      description: 'Confirms incoming QR orders, oversees floor tables, and assists customers.',
+      base_role: 'waiter',
+      permissions: ['confirm_orders', 'waiter_floor', 'manage_customers_loyalty', 'manage_menu'],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    {
+      id: 'crole-cashier-lead',
+      restaurant_id: 'rest-001-main',
+      name: 'Cashier & Online Orders Lead',
+      description: 'Handles counter billing, loyalty stamps, and website bookings/online orders.',
+      base_role: 'counter',
+      permissions: [
+        'confirm_orders',
+        'settle_bills',
+        'delete_transactions',
+        'manage_customers_loyalty',
+        'manage_website_orders',
+      ],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
   ];
 
   private syncChannel: BroadcastChannel | null = null;
@@ -1445,6 +1490,11 @@ class DatabaseAdapter {
                   full_name: ud.fullName || ud.displayName || ud.name || 'User',
                   phone: ud.phone || '',
                   role_id: (ud.role || 'waiter') as StaffRoleType,
+                  custom_role_id: ud.customRoleId || null,
+                  custom_role_name: ud.customRoleName || null,
+                  permissions: Array.isArray(ud.permissions)
+                    ? ud.permissions
+                    : getCanonicalDefaultPermissions(ud.role || 'waiter'),
                   employee_id: ud.employeeId || undefined,
                   is_active: !isDeactivated,
                   last_login_at: ud.lastLoginAt ? this.parseFirestoreTimestamp(ud.lastLoginAt) : undefined,
@@ -1463,6 +1513,66 @@ class DatabaseAdapter {
               notificationEventService.reportSyncError('subscribeToUsers', err);
             }
           )
+        );
+
+        pushUnsub(
+          'inventoryItems',
+          onSnapshot(
+            query(collection(db, 'inventoryItems'), where('restaurantId', '==', restId), limit(300)),
+            (snap) => {
+              if (snap.empty) return;
+              this.inventoryItems = snap.docs.map((d) => {
+                const inv = d.data() as any;
+                return {
+                  id: inv.itemId || d.id,
+                  restaurant_id: inv.restaurantId || restId,
+                  name: inv.name || 'Item',
+                  sku: inv.sku || '',
+                  unit: inv.unit || 'kg',
+                  current_stock: Number(inv.currentStock ?? 0),
+                  min_stock_alert: Number(inv.minStockAlert ?? 0),
+                  cost_per_unit: Number(inv.costPerUnit ?? 0),
+                  supplier_id: inv.supplierId || undefined,
+                  is_active: inv.isActive !== false,
+                };
+              });
+              this.notify(false);
+            },
+            () => {}
+          )
+        );
+
+        pushUnsub(
+          'staffRoles',
+          onSnapshot(
+            query(collection(db, 'staffRoles'), where('restaurantId', '==', restId), limit(100)),
+            (snap) => {
+              if (snap.empty) return;
+              this.customRoles = snap.docs.map((d) => {
+                const rd = d.data() as any;
+                return {
+                  id: rd.roleId || d.id,
+                  restaurant_id: rd.restaurantId || restId,
+                  name: rd.name || 'Custom Role',
+                  description: rd.description || '',
+                  base_role: (rd.baseRole || 'waiter') as CustomStaffRole['base_role'],
+                  permissions: Array.isArray(rd.permissions) ? rd.permissions : [],
+                  created_by: rd.createdBy || undefined,
+                  created_at: this.parseFirestoreTimestamp(rd.createdAt),
+                  updated_at: this.parseFirestoreTimestamp(rd.updatedAt),
+                };
+              });
+              this.notify(false);
+            },
+            () => {}
+          )
+        );
+
+        pushUnsub(
+          'qrScanLogs',
+          qrScanAnalyticsService.subscribeToRestaurantScanLogs(restId, () => {
+            this.notify(false);
+          })
         );
 
         if (ctx.role === 'owner' || ctx.role === 'admin' || ctx.role === 'master_admin' || ctx.role === 'waiter' || ctx.role === 'counter') {
@@ -1641,6 +1751,8 @@ class DatabaseAdapter {
         if (parsed.shifts) this.shifts = parsed.shifts;
         if (parsed.attendance) this.attendance = parsed.attendance;
         if (parsed.tableBookings) this.tableBookings = parsed.tableBookings;
+        if (parsed.inventoryItems) this.inventoryItems = parsed.inventoryItems;
+        if (parsed.customRoles) this.customRoles = parsed.customRoles;
       }
     } catch {
       // Use defaults
@@ -1688,6 +1800,8 @@ class DatabaseAdapter {
         shifts: this.shifts,
         attendance: this.attendance,
         tableBookings: this.tableBookings,
+        inventoryItems: this.inventoryItems,
+        customRoles: this.customRoles,
       };
       localStorage.setItem('resto_os_db_v2', JSON.stringify(payload));
     } catch {
@@ -2614,12 +2728,13 @@ class DatabaseAdapter {
     const discountAmount = Math.max(0, Number(params.discountAmount || 0));
     const total = Math.max(0, Math.round((subtotal + cgst + sgst - discountAmount) * 100) / 100);
 
+    // Customer QR orders ALWAYS require Waiter or Counter confirmation before reaching Kitchen
     const requiresWaiterConfirmation =
       !params.preAuthorizedStaff &&
       params.orderSource !== 'STAFF_POS' &&
       !params.skipWaiterConfirmation &&
-      this.settings.require_waiter_confirmation === true &&
-      !this.settings.auto_accept_orders;
+      (params.orderSource === 'CUSTOMER_QR' ||
+        (this.settings.require_waiter_confirmation === true && !this.settings.auto_accept_orders));
 
     const nowIso = new Date().toISOString();
     const timeoutSec = Math.max(
@@ -2944,12 +3059,13 @@ class DatabaseAdapter {
         this.waiterAvailabilityList = remoteWaiters;
       }
 
+      // Customer QR orders ALWAYS require Waiter or Counter confirmation before reaching Kitchen
       const requiresWaiterConfirmation =
         !params.preAuthorizedStaff &&
         params.orderSource !== 'STAFF_POS' &&
         !params.skipWaiterConfirmation &&
-        this.settings.require_waiter_confirmation === true &&
-        !this.settings.auto_accept_orders;
+        (params.orderSource === 'CUSTOMER_QR' ||
+          (this.settings.require_waiter_confirmation === true && !this.settings.auto_accept_orders));
 
       const timeoutSec = Math.max(
         5,
@@ -3663,19 +3779,23 @@ class DatabaseAdapter {
       ticket.rejection_reason = rejectionReason || 'Item unavailable';
     }
 
-    // Check sibling tickets to update parent order status
+    // Check sibling tickets to update parent order status (supports both forward & undo/step-back)
     const allOrderTickets = this.kitchenTickets.filter(t => t.order_id === ticket.order_id);
     const order = this.orders.find(o => o.id === ticket.order_id);
 
     if (order) {
-      if (allOrderTickets.every(t => t.status === 'HANDED_OVER' || (t.status as string) === 'PICKED_UP')) {
+      if (allOrderTickets.every(t => t.status === 'SERVED')) {
+        order.status = 'SERVED';
+      } else if (allOrderTickets.every(t => t.status === 'HANDED_OVER' || (t.status as string) === 'PICKED_UP' || t.status === 'SERVED')) {
         order.status = 'PICKED_UP';
-      } else if (allOrderTickets.every(t => t.status === 'READY' || (t.status as string) === 'READY_FOR_HANDOVER' || t.status === 'HANDED_OVER')) {
+      } else if (allOrderTickets.every(t => t.status === 'READY' || (t.status as string) === 'READY_FOR_HANDOVER' || t.status === 'HANDED_OVER' || (t.status as string) === 'PICKED_UP' || t.status === 'SERVED')) {
         order.status = 'READY_FOR_HANDOVER';
-      } else if (allOrderTickets.some(t => t.status === 'PREPARING' || t.status === 'READY')) {
+      } else if (allOrderTickets.some(t => t.status === 'PREPARING' || t.status === 'READY' || (t.status as string) === 'READY_FOR_HANDOVER')) {
         order.status = 'PREPARING';
       } else if (allOrderTickets.some(t => t.status === 'ACCEPTED')) {
         order.status = 'ACCEPTED';
+      } else if (allOrderTickets.every(t => t.status === 'NEW')) {
+        order.status = 'PLACED';
       } else if (allOrderTickets.every(t => t.status === 'REJECTED' || (t.status as string) === 'CANCELLED')) {
         order.status = 'REJECTED';
         this.checkAndRevertTableIfNoActiveOrders(order.table_id);
@@ -3687,7 +3807,7 @@ class DatabaseAdapter {
 
     if (db) {
       OrderRepository.updateKitchenTicketStatus(
-        this.restaurant.id,
+        ticket.restaurant_id || this.restaurant.id,
         ticketId,
         newStatus,
         rejectionReason
@@ -3701,7 +3821,7 @@ class DatabaseAdapter {
         accepted_at: ticket.accepted_at || null,
         prep_started_at: ticket.prep_started_at || null,
         ready_at: ticket.ready_at || null,
-        handed_over_at: newStatus === 'HANDED_OVER' ? new Date().toISOString() : null,
+        handed_over_at: newStatus === 'HANDED_OVER' || newStatus === 'PICKED_UP' ? new Date().toISOString() : null,
         updated_at: ticket.updated_at,
       }).eq('id', ticket.id).then(() => {}, (err: any) => console.error('[RESTO Supabase] Kitchen ticket sync warning:', err));
 
@@ -3714,17 +3834,95 @@ class DatabaseAdapter {
     }
   }
 
+  public async updateKitchenTicketStatusAsync(
+    ticketId: string,
+    newStatus: KitchenTicketStatus,
+    rejectionReason?: string
+  ): Promise<void> {
+    const ticket = this.kitchenTickets.find((t) => t.id === ticketId);
+    if (!ticket) throw new Error('Kitchen ticket not found.');
+
+    if (this.isFirebaseMode() && db) {
+      await OrderRepository.updateKitchenTicketStatus(
+        ticket.restaurant_id || this.restaurant.id,
+        ticketId,
+        newStatus,
+        rejectionReason
+      );
+    }
+
+    // Apply local update (skip duplicate Firestore call if already persisted)
+    const nowIso = new Date().toISOString();
+    ticket.status = newStatus;
+    ticket.updated_at = nowIso;
+    if (newStatus === 'ACCEPTED') ticket.accepted_at = nowIso;
+    else if (newStatus === 'PREPARING') ticket.prep_started_at = nowIso;
+    else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') ticket.ready_at = nowIso;
+    else if (newStatus === 'HANDED_OVER' || newStatus === 'PICKED_UP' || newStatus === 'SERVED') {
+      (ticket as any).handed_over_at = nowIso;
+    } else if (newStatus === 'REJECTED' || newStatus === 'CANCELLED') {
+      ticket.rejection_reason = rejectionReason || 'Item unavailable';
+    } else if (newStatus === 'NEW') {
+      ticket.rejection_reason = undefined;
+    }
+
+    const allOrderTickets = this.kitchenTickets.filter((t) => t.order_id === ticket.order_id);
+    const order = this.orders.find((o) => o.id === ticket.order_id);
+    if (order) {
+      if (allOrderTickets.every((t) => t.status === 'SERVED')) {
+        order.status = 'SERVED';
+      } else if (allOrderTickets.every((t) => t.status === 'HANDED_OVER' || (t.status as string) === 'PICKED_UP' || t.status === 'SERVED')) {
+        order.status = 'PICKED_UP';
+      } else if (allOrderTickets.every((t) => t.status === 'READY' || (t.status as string) === 'READY_FOR_HANDOVER' || t.status === 'HANDED_OVER' || (t.status as string) === 'PICKED_UP' || t.status === 'SERVED')) {
+        order.status = 'READY_FOR_HANDOVER';
+      } else if (allOrderTickets.some((t) => t.status === 'PREPARING' || t.status === 'READY' || (t.status as string) === 'READY_FOR_HANDOVER')) {
+        order.status = 'PREPARING';
+      } else if (allOrderTickets.some((t) => t.status === 'ACCEPTED')) {
+        order.status = 'ACCEPTED';
+      } else if (allOrderTickets.every((t) => t.status === 'NEW')) {
+        order.status = 'PLACED';
+      } else if (allOrderTickets.every((t) => t.status === 'REJECTED' || (t.status as string) === 'CANCELLED')) {
+        order.status = 'REJECTED';
+      }
+      order.updated_at = nowIso;
+    }
+    this.notify();
+  }
+
+  private syncLocalTicketsForOrderStatus(orderId: string, newStatus: OrderStatus, nowIso: string) {
+    let targetTicketStatus: KitchenTicketStatus | null = null;
+    if (newStatus === 'NEW' || newStatus === 'PLACED') targetTicketStatus = 'NEW';
+    else if (newStatus === 'ACCEPTED') targetTicketStatus = 'ACCEPTED';
+    else if (newStatus === 'PREPARING') targetTicketStatus = 'PREPARING';
+    else if (newStatus === 'READY') targetTicketStatus = 'READY';
+    else if (newStatus === 'READY_FOR_HANDOVER') targetTicketStatus = 'READY_FOR_HANDOVER';
+    else if (newStatus === 'PICKED_UP') targetTicketStatus = 'PICKED_UP';
+    else if (newStatus === 'SERVED' || newStatus === 'COMPLETED') targetTicketStatus = 'SERVED';
+    else if (newStatus === 'REJECTED' || newStatus === 'CANCELLED' || newStatus === 'EXPIRED') targetTicketStatus = 'REJECTED';
+
+    if (targetTicketStatus) {
+      this.kitchenTickets
+        .filter((t) => t.order_id === orderId)
+        .forEach((t) => {
+          t.status = targetTicketStatus!;
+          t.updated_at = nowIso;
+        });
+    }
+  }
+
   public updateOrderStatus(orderId: string, newStatus: OrderStatus, reason?: string) {
     const order = this.orders.find(o => o.id === orderId);
     if (!order) return;
 
+    const nowIso = new Date().toISOString();
     order.status = newStatus;
-    order.updated_at = new Date().toISOString();
+    order.updated_at = nowIso;
+    this.syncLocalTicketsForOrderStatus(orderId, newStatus, nowIso);
     this.notify();
 
     if (db) {
       OrderRepository.updateOrderStatus(
-        this.restaurant.id,
+        order.restaurant_id || this.restaurant.id,
         orderId,
         newStatus,
         undefined,
@@ -3738,23 +3936,48 @@ class DatabaseAdapter {
     }
   }
 
+  public async updateOrderStatusAsync(
+    orderId: string,
+    newStatus: OrderStatus,
+    reason?: string,
+    changedByRole: string = 'staff'
+  ): Promise<void> {
+    const order = this.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+
+    if (this.isFirebaseMode() && db) {
+      await OrderRepository.updateOrderStatus(
+        order.restaurant_id || this.restaurant.id,
+        orderId,
+        newStatus,
+        undefined,
+        changedByRole,
+        reason
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    order.status = newStatus;
+    order.updated_at = nowIso;
+    this.syncLocalTicketsForOrderStatus(orderId, newStatus, nowIso);
+    if (newStatus === 'CANCELLED' || newStatus === 'REJECTED') {
+      this.checkAndRevertTableIfNoActiveOrders(order.table_id);
+    }
+    this.notify();
+  }
+
   public markOrderServed(orderId: string) {
     const order = this.orders.find(o => o.id === orderId);
     if (!order) return;
 
+    const nowIso = new Date().toISOString();
     order.status = 'SERVED';
-    order.updated_at = new Date().toISOString();
-
-    // Mark all kitchen tickets for this order as SERVED
-    const orderTickets = this.kitchenTickets.filter(t => t.order_id === orderId);
-    orderTickets.forEach(t => {
-      t.status = 'SERVED';
-      t.updated_at = new Date().toISOString();
-    });
+    order.updated_at = nowIso;
+    this.syncLocalTicketsForOrderStatus(orderId, 'SERVED', nowIso);
 
     if (db) {
       OrderRepository.updateOrderStatus(
-        this.restaurant.id,
+        order.restaurant_id || this.restaurant.id,
         orderId,
         'SERVED',
         undefined,
@@ -3787,11 +4010,242 @@ class DatabaseAdapter {
     this.notify();
   }
 
+  public async markOrderServedAsync(orderId: string): Promise<void> {
+    const order = this.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+
+    if (this.isFirebaseMode() && db) {
+      await OrderRepository.updateOrderStatus(
+        order.restaurant_id || this.restaurant.id,
+        orderId,
+        'SERVED',
+        undefined,
+        'waiter',
+        'Order served to table'
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    order.status = 'SERVED';
+    order.updated_at = nowIso;
+    this.syncLocalTicketsForOrderStatus(orderId, 'SERVED', nowIso);
+    this.notify();
+  }
+
   public acknowledgeTicketPickup(ticketId: string, staffId: string = 'st-wtr-1'): KitchenTicket | null {
     const ticket = this.kitchenTickets.find(t => t.id === ticketId);
     if (!ticket) return null;
     this.updateKitchenTicketStatus(ticketId, 'PICKED_UP');
     return ticket;
+  }
+
+  /**
+   * Edit / correct an order transaction (status, payment status, customer info, or notes)
+   */
+  public async editOrderTransactionAsync(
+    orderId: string,
+    updates: {
+      status?: OrderStatus;
+      payment_status?: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'REFUNDED' | 'FAILED';
+      paid_amount?: number;
+      balance_due?: number;
+      customer_name?: string;
+      customer_phone?: string;
+      special_notes?: string;
+    }
+  ): Promise<Order> {
+    const order = this.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found.');
+
+    const nextPaid =
+      updates.paid_amount !== undefined
+        ? Math.max(0, Math.round(updates.paid_amount * 100) / 100)
+        : updates.payment_status === 'PAID'
+        ? order.total_amount
+        : updates.payment_status === 'UNPAID' || updates.payment_status === 'REFUNDED'
+        ? 0
+        : order.paid_amount;
+
+    const nextBalance =
+      updates.balance_due !== undefined
+        ? Math.max(0, Math.round(updates.balance_due * 100) / 100)
+        : nextPaid !== undefined
+        ? Math.max(0, Math.round((order.total_amount - nextPaid) * 100) / 100)
+        : order.balance_due;
+
+    if (this.isFirebaseMode() && db) {
+      await OrderRepository.editOrderTransaction(order.restaurant_id || this.restaurant.id, orderId, {
+        status: updates.status,
+        paymentStatus: updates.payment_status,
+        paidAmount: nextPaid,
+        balanceDue: nextBalance,
+        customerName: updates.customer_name,
+        customerPhone: updates.customer_phone,
+        specialNotes: updates.special_notes,
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    if (updates.status !== undefined) {
+      order.status = updates.status;
+      this.syncLocalTicketsForOrderStatus(orderId, updates.status, nowIso);
+    }
+    if (updates.payment_status !== undefined) order.payment_status = updates.payment_status;
+    if (nextPaid !== undefined) order.paid_amount = nextPaid;
+    if (nextBalance !== undefined) order.balance_due = nextBalance;
+    if (updates.customer_name !== undefined) order.customer_name = updates.customer_name.trim() || undefined;
+    if (updates.customer_phone !== undefined) order.customer_phone = updates.customer_phone.trim() || undefined;
+    if (updates.special_notes !== undefined) order.special_notes = updates.special_notes.trim() || undefined;
+    order.updated_at = nowIso;
+
+    this.notify();
+    return order;
+  }
+
+  /**
+   * Permanently delete an order transaction (along with linked kitchen tickets)
+   */
+  public async deleteOrderTransactionAsync(orderId: string): Promise<void> {
+    const order = this.orders.find((o) => o.id === orderId);
+    const restId = order?.restaurant_id || this.restaurant.id;
+
+    if (this.isFirebaseMode() && db) {
+      await OrderRepository.deleteOrderTransaction(restId, orderId);
+    }
+
+    this.orders = this.orders.filter((o) => o.id !== orderId);
+    this.kitchenTickets = this.kitchenTickets.filter((t) => t.order_id !== orderId);
+    if (order?.table_id) {
+      this.checkAndRevertTableIfNoActiveOrders(order.table_id);
+    }
+    this.notify();
+  }
+
+  /**
+   * Edit / correct a payment transaction (amount, method, status, UTR/ref, notes) and recalculate balances
+   */
+  public async updatePaymentTransactionAsync(
+    paymentId: string,
+    updates: {
+      amount?: number;
+      payment_method?: 'CASH' | 'UPI' | 'CARD' | 'RAZORPAY';
+      payment_status?: 'PENDING' | 'PROCESSING' | 'PARTIALLY_PAID' | 'PAID' | 'FAILED' | 'REFUNDED' | 'CANCELLED';
+      transaction_ref?: string;
+      notes?: string;
+    }
+  ): Promise<Payment> {
+    const payment = this.payments.find((p) => p.id === paymentId);
+    if (!payment) throw new Error('Payment transaction not found.');
+
+    if (this.isFirebaseMode() && db) {
+      await BillingRepository.updatePaymentTransaction(payment.restaurant_id || this.restaurant.id, paymentId, {
+        amount: updates.amount,
+        paymentMethod: updates.payment_method,
+        status: updates.payment_status,
+        transactionReference: updates.transaction_ref,
+        notes: updates.notes,
+      });
+    }
+
+    if (updates.amount !== undefined && Number.isFinite(updates.amount) && updates.amount > 0) {
+      payment.amount = Math.round(updates.amount * 100) / 100;
+    }
+    if (updates.payment_method !== undefined) payment.payment_method = updates.payment_method;
+    if (updates.payment_status !== undefined) payment.payment_status = updates.payment_status;
+    if (updates.transaction_ref !== undefined) payment.transaction_ref = updates.transaction_ref.trim() || undefined;
+    if (updates.notes !== undefined) payment.notes = updates.notes.trim() || undefined;
+
+    this.recalculateLocalOrderBalancesForSession(payment.table_session_id, payment.order_id);
+    this.notify();
+    return payment;
+  }
+
+  /**
+   * Permanently delete a payment transaction and recalculate linked order/invoice balances
+   */
+  public async deletePaymentTransactionAsync(paymentId: string): Promise<void> {
+    const payment = this.payments.find((p) => p.id === paymentId);
+    const restId = payment?.restaurant_id || this.restaurant.id;
+
+    if (this.isFirebaseMode() && db) {
+      await BillingRepository.deletePaymentTransaction(restId, paymentId);
+    }
+
+    this.payments = this.payments.filter((p) => p.id !== paymentId);
+    if (payment) {
+      this.recalculateLocalOrderBalancesForSession(payment.table_session_id, payment.order_id);
+    }
+    this.notify();
+  }
+
+  /**
+   * Permanently delete an invoice transaction
+   */
+  public async deleteInvoiceTransactionAsync(invoiceId: string): Promise<void> {
+    if (this.isFirebaseMode() && db) {
+      await BillingRepository.deleteInvoiceTransaction(invoiceId);
+    }
+    this.invoices = this.invoices.filter((inv) => inv.id !== invoiceId);
+    this.notify();
+  }
+
+  /**
+   * Revert or update a UPI verification request status
+   */
+  public async updateUpiVerificationStatusAsync(params: {
+    requestId: string;
+    status: 'PENDING' | 'APPROVED' | 'REJECTED';
+    staffId: string;
+    staffName: string;
+    reason?: string;
+  }): Promise<void> {
+    if (this.isFirebaseMode() && db) {
+      await BillingRepository.updateUpiVerificationStatus(params);
+    }
+    const req = this.paymentVerificationRequests.find((r) => r.id === params.requestId);
+    if (req) {
+      req.status = params.status;
+      req.verified_by = params.status === 'PENDING' ? undefined : params.staffId;
+      req.verifier_name = params.status === 'PENDING' ? undefined : params.staffName;
+      req.rejection_reason = params.status === 'REJECTED' ? params.reason || 'Rejected' : undefined;
+    }
+    this.notify();
+  }
+
+  /**
+   * Permanently delete a UPI verification request
+   */
+  public async deleteUpiVerificationAsync(requestId: string): Promise<void> {
+    if (this.isFirebaseMode() && db) {
+      await BillingRepository.deleteUpiVerificationRequest(requestId);
+    }
+    this.paymentVerificationRequests = this.paymentVerificationRequests.filter((r) => r.id !== requestId);
+    this.notify();
+  }
+
+  private recalculateLocalOrderBalancesForSession(tableSessionId?: string, orderId?: string) {
+    const breakdown = this.getOrderPaymentBreakdown(tableSessionId || '', orderId);
+    const nowIso = new Date().toISOString();
+    breakdown.orders.forEach((o) => {
+      o.payment_status = breakdown.paymentStatus;
+      o.paid_amount = Math.min(o.total_amount, breakdown.paidAmount);
+      o.balance_due = Math.max(0, Math.round((o.total_amount - breakdown.paidAmount) * 100) / 100);
+      o.updated_at = nowIso;
+    });
+    if (tableSessionId) {
+      this.invoices
+        .filter((inv) => inv.table_session_id === tableSessionId)
+        .forEach((inv) => {
+          inv.paid_amount = breakdown.paidAmount;
+          inv.balance_due = Math.max(0, Math.round((inv.total_amount - breakdown.paidAmount) * 100) / 100);
+          inv.status =
+            breakdown.paymentStatus === 'PAID'
+              ? 'PAID'
+              : breakdown.paymentStatus === 'PARTIALLY_PAID'
+              ? 'PARTIALLY_PAID'
+              : 'ISSUED';
+        });
+    }
   }
 
   // ------------------------------------------------------------------
@@ -5587,7 +6041,251 @@ class DatabaseAdapter {
   public getLoyaltyAccounts() { return this.loyaltyAccounts; }
   public getLoyaltyRewards() { return this.loyaltyRewards; }
   public getInventoryItems() { return this.inventoryItems; }
+  public getCustomRoles() { return this.customRoles; }
   public getSuppliers() { return this.suppliers; }
+
+  // ------------------------------------------------------------------
+  // 7B. INVENTORY CRUD (ADD, EDIT, STOCK IN/OUT, DELETE)
+  // ------------------------------------------------------------------
+  public async addInventoryItemAsync(input: {
+    name: string;
+    sku?: string;
+    unit: string;
+    current_stock: number;
+    min_stock_alert: number;
+    cost_per_unit: number;
+    supplier_id?: string;
+  }): Promise<InventoryItem> {
+    const cleanName = input.name.trim();
+    if (!cleanName) throw new Error('Inventory item name is required.');
+    const id = `inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const item: InventoryItem = {
+      id,
+      restaurant_id: this.restaurant.id,
+      name: cleanName,
+      sku: (input.sku || `SKU-${cleanName.slice(0, 3).toUpperCase()}-${Math.floor(10 + Math.random() * 90)}`).trim(),
+      unit: (input.unit || 'kg').trim(),
+      current_stock: Math.max(0, Number(input.current_stock || 0)),
+      min_stock_alert: Math.max(0, Number(input.min_stock_alert || 0)),
+      cost_per_unit: Math.max(0, Number(input.cost_per_unit || 0)),
+      supplier_id: input.supplier_id || undefined,
+      is_active: true,
+    };
+    this.inventoryItems = [item, ...this.inventoryItems];
+    this.notify();
+
+    if (this.isFirebaseMode() && db) {
+      await setDoc(doc(db, 'inventoryItems', id), {
+        itemId: item.id,
+        restaurantId: item.restaurant_id,
+        name: item.name,
+        sku: item.sku || '',
+        unit: item.unit,
+        currentStock: item.current_stock,
+        minStockAlert: item.min_stock_alert,
+        costPerUnit: item.cost_per_unit,
+        supplierId: item.supplier_id || '',
+        isActive: item.is_active,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return item;
+  }
+
+  public async updateInventoryItemAsync(
+    itemId: string,
+    updates: Partial<Omit<InventoryItem, 'id' | 'restaurant_id'>>
+  ): Promise<InventoryItem> {
+    const idx = this.inventoryItems.findIndex((i) => i.id === itemId);
+    if (idx === -1) throw new Error('Inventory item not found.');
+    const prev = this.inventoryItems[idx];
+    const next: InventoryItem = {
+      ...prev,
+      ...updates,
+      name: updates.name !== undefined ? updates.name.trim() : prev.name,
+      unit: updates.unit !== undefined ? updates.unit.trim() : prev.unit,
+      current_stock:
+        updates.current_stock !== undefined
+          ? Math.max(0, Number(updates.current_stock))
+          : prev.current_stock,
+      min_stock_alert:
+        updates.min_stock_alert !== undefined
+          ? Math.max(0, Number(updates.min_stock_alert))
+          : prev.min_stock_alert,
+      cost_per_unit:
+        updates.cost_per_unit !== undefined
+          ? Math.max(0, Number(updates.cost_per_unit))
+          : prev.cost_per_unit,
+    };
+    if (!next.name) throw new Error('Inventory item name cannot be empty.');
+    this.inventoryItems = this.inventoryItems.map((i) => (i.id === itemId ? next : i));
+    this.notify();
+
+    if (this.isFirebaseMode() && db) {
+      await setDoc(
+        doc(db, 'inventoryItems', itemId),
+        {
+          itemId: next.id,
+          restaurantId: next.restaurant_id,
+          name: next.name,
+          sku: next.sku || '',
+          unit: next.unit,
+          currentStock: next.current_stock,
+          minStockAlert: next.min_stock_alert,
+          costPerUnit: next.cost_per_unit,
+          supplierId: next.supplier_id || '',
+          isActive: next.is_active,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+    return next;
+  }
+
+  public async adjustInventoryStockAsync(itemId: string, delta: number): Promise<InventoryItem> {
+    const target = this.inventoryItems.find((i) => i.id === itemId);
+    if (!target) throw new Error('Inventory item not found.');
+    const nextStock = Math.max(0, Math.round((target.current_stock + delta) * 1000) / 1000);
+    return this.updateInventoryItemAsync(itemId, { current_stock: nextStock });
+  }
+
+  public async deleteInventoryItemAsync(itemId: string): Promise<void> {
+    this.inventoryItems = this.inventoryItems.filter((i) => i.id !== itemId);
+    this.notify();
+    if (this.isFirebaseMode() && db) {
+      await deleteDoc(doc(db, 'inventoryItems', itemId));
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 7C. CUSTOM ROLES & PERMISSIONS + MANUAL LOYALTY STAMP ISSUANCE
+  // ------------------------------------------------------------------
+  public async saveCustomRoleAsync(input: {
+    id?: string;
+    name: string;
+    description?: string;
+    base_role: CustomStaffRole['base_role'];
+    permissions: string[];
+    actorName?: string;
+  }): Promise<CustomStaffRole> {
+    const cleanName = input.name.trim();
+    if (!cleanName) throw new Error('Role name is required.');
+    if (!Array.isArray(input.permissions) || input.permissions.length === 0) {
+      throw new Error('Select at least one permission for this role.');
+    }
+
+    const now = new Date().toISOString();
+    const id = input.id || `crole-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const existing = this.customRoles.find((r) => r.id === id);
+    const roleDoc: CustomStaffRole = {
+      id,
+      restaurant_id: this.restaurant.id,
+      name: cleanName,
+      description: (input.description || '').trim(),
+      base_role: input.base_role,
+      permissions: Array.from(new Set(input.permissions)).slice(0, 50),
+      created_by: existing?.created_by || input.actorName || 'Management',
+      created_at: existing?.created_at || now,
+      updated_at: now,
+    };
+
+    this.customRoles = [roleDoc, ...this.customRoles.filter((r) => r.id !== id)];
+    this.recordSecurityEvent({
+      event_type: 'CUSTOM_ROLE_SAVED',
+      result: 'SUCCESS',
+      metadata: { roleId: id, roleName: cleanName, permissionsCount: roleDoc.permissions.length },
+    });
+    this.notify();
+
+    if (this.isFirebaseMode() && db) {
+      await setDoc(
+        doc(db, 'staffRoles', id),
+        {
+          roleId: roleDoc.id,
+          restaurantId: roleDoc.restaurant_id,
+          name: roleDoc.name,
+          description: roleDoc.description || '',
+          baseRole: roleDoc.base_role,
+          permissions: roleDoc.permissions,
+          createdBy: roleDoc.created_by || 'Management',
+          createdAt: existing ? existing.created_at : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    return roleDoc;
+  }
+
+  public async deleteCustomRoleAsync(roleId: string): Promise<void> {
+    this.customRoles = this.customRoles.filter((r) => r.id !== roleId);
+    this.recordSecurityEvent({
+      event_type: 'CUSTOM_ROLE_DELETED',
+      result: 'SUCCESS',
+      metadata: { roleId },
+    });
+    this.notify();
+    if (this.isFirebaseMode() && db) {
+      await deleteDoc(doc(db, 'staffRoles', roleId));
+    }
+  }
+
+  public awardLoyaltyStampForCustomer(
+    customerId: string,
+    staffName: string = 'Cash Counter'
+  ): { account: LoyaltyAccount; rewardUnlocked?: LoyaltyReward } {
+    const customer = this.customers.find((c) => c.id === customerId);
+    if (!customer) throw new Error('Customer not found.');
+
+    let loyalty = this.loyaltyAccounts.find((l) => l.customer_id === customerId);
+    if (!loyalty) {
+      loyalty = {
+        id: `loy-${Date.now()}`,
+        restaurant_id: this.restaurant.id,
+        customer_id: customerId,
+        total_stamps_earned: 0,
+        current_active_stamps: 0,
+        total_rewards_unlocked: 0,
+        total_rewards_redeemed: 0,
+        created_at: new Date().toISOString(),
+      };
+      this.loyaltyAccounts.push(loyalty);
+    }
+
+    const required = Math.max(1, Number(this.settings.loyalty_stamps_for_reward || 8));
+    loyalty.total_stamps_earned += 1;
+    loyalty.current_active_stamps += 1;
+
+    let unlockedReward: LoyaltyReward | undefined;
+    if (loyalty.current_active_stamps >= required) {
+      loyalty.current_active_stamps -= required;
+      loyalty.total_rewards_unlocked += 1;
+      const code = `RWD-${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
+      const validityDays = this.settings.loyalty_reward_validity_days || 30;
+      unlockedReward = {
+        id: `rew-${Date.now()}`,
+        restaurant_id: this.restaurant.id,
+        loyalty_account_id: loyalty.id,
+        voucher_code: code,
+        redemption_code: code,
+        title: this.settings.loyalty_reward_name || 'Complimentary Reward',
+        reward_title: this.settings.loyalty_reward_name || 'Complimentary Reward',
+        reward_name: this.settings.loyalty_reward_name || 'Complimentary Reward',
+        description: `Unlocked via ${required} loyalty stamps (awarded by ${staffName})`,
+        is_redeemed: false,
+        expires_at: new Date(Date.now() + validityDays * 86400000).toISOString(),
+        created_at: new Date().toISOString(),
+      };
+      this.loyaltyRewards.unshift(unlockedReward);
+    }
+
+    this.notify();
+    return { account: loyalty, rewardUnlocked: unlockedReward };
+  }
+
   public getNotifications() { return this.notifications; }
   public getProfiles() { return this.profiles; }
   public getStaff() { return this.staff; }
@@ -7117,6 +7815,12 @@ class DatabaseAdapter {
     return { success: true, message: `Password reset successfully for ${target.full_name}.` };
   }
 
+  public hasExistingAdmin(excludeProfileId?: string): boolean {
+    return this.profiles.some(
+      (p) => p.role_id === 'admin' && p.id !== excludeProfileId
+    );
+  }
+
   public createStaffAccount(
     creatorRole: StaffRoleType,
     params: StaffAccountCreateParams,
@@ -7138,6 +7842,11 @@ class DatabaseAdapter {
     if (creatorRole === 'owner' && params.role === 'master_admin') {
       throw new Error('Forbidden: Only Master Admin can create Master Admin accounts.');
     }
+    if (params.role === 'admin' && this.hasExistingAdmin()) {
+      throw new Error(
+        'Single Admin Policy: Only one Admin login account is permitted. Edit the existing Admin or assign a Custom Role instead.'
+      );
+    }
 
     const cleanUsername = params.loginId.trim().toLowerCase();
     const cleanEmail = params.email.trim().toLowerCase();
@@ -7147,6 +7856,11 @@ class DatabaseAdapter {
     if (existing) {
       throw new Error(`Username or email '${cleanUsername}' is already registered.`);
     }
+
+    const resolvedPermissions =
+      Array.isArray(params.permissions) && params.permissions.length > 0
+        ? Array.from(new Set(params.permissions))
+        : getCanonicalDefaultPermissions(params.role);
 
     const profileId = `p-${params.role.slice(0, 3)}-${Date.now()}`;
     const newProfile: Profile = {
@@ -7158,6 +7872,9 @@ class DatabaseAdapter {
       full_name: params.fullName.trim(),
       phone: params.phone,
       role_id: params.role,
+      custom_role_id: params.customRoleId || null,
+      custom_role_name: params.customRoleName || null,
+      permissions: resolvedPermissions,
       employee_id: params.employeeCode || `EMP-${params.role.toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`,
       is_active: true,
       created_at: new Date().toISOString(),
@@ -7171,7 +7888,7 @@ class DatabaseAdapter {
       restaurant_id: this.restaurant.id,
       profile_id: profileId,
       employee_code: newProfile.employee_id!,
-      designation: params.designation || params.role.toUpperCase(),
+      designation: params.customRoleName || params.designation || params.role.toUpperCase(),
       shift_preference: params.shiftPreference || 'morning',
       is_on_duty: true,
       profile: newProfile,
@@ -7185,7 +7902,11 @@ class DatabaseAdapter {
       username: cleanUsername,
       role: params.role,
       ip_address: clientIp,
-      metadata: { created_by: creatorRole },
+      metadata: {
+        created_by: creatorRole,
+        custom_role: params.customRoleName || null,
+        permissions_count: resolvedPermissions.length,
+      },
     });
 
     this.notify();
@@ -7231,7 +7952,12 @@ class DatabaseAdapter {
     updaterRole: StaffRoleType,
     targetProfileId: string,
     newRole: StaffRoleType,
-    clientIp: string = '127.0.0.1'
+    clientIp: string = '127.0.0.1',
+    options?: {
+      customRoleId?: string | null;
+      customRoleName?: string | null;
+      permissions?: string[];
+    }
   ): Profile {
     if (updaterRole !== 'owner' && updaterRole !== 'admin' && updaterRole !== 'master_admin') {
       throw new Error('Unauthorized: Only Owner or Admin can change staff roles.');
@@ -7242,11 +7968,30 @@ class DatabaseAdapter {
     if (updaterRole === 'owner' && newRole === 'master_admin') {
       throw new Error('Forbidden: Only Master Admin can promote users to Master Admin.');
     }
+    if (newRole === 'admin' && this.hasExistingAdmin(targetProfileId)) {
+      throw new Error(
+        'Single Admin Policy: Only one Admin login account is permitted. Edit the existing Admin or use a Custom Role.'
+      );
+    }
     const profile = this.profiles.find(p => p.id === targetProfileId);
     if (!profile) throw new Error('Staff profile not found.');
 
     const oldRole = profile.role_id;
     profile.role_id = newRole;
+    profile.custom_role_id = options?.customRoleId ?? null;
+    profile.custom_role_name = options?.customRoleName ?? null;
+    profile.permissions =
+      Array.isArray(options?.permissions) && options.permissions.length > 0
+        ? Array.from(new Set(options.permissions))
+        : getCanonicalDefaultPermissions(newRole);
+
+    const linkedStaff = this.staff.find((s) => s.profile_id === targetProfileId);
+    if (linkedStaff) {
+      linkedStaff.role = newRole;
+      if (options?.customRoleName) {
+        linkedStaff.designation = options.customRoleName;
+      }
+    }
 
     this.recordSecurityEvent({
       event_type: 'ROLE_CHANGED',
@@ -7255,7 +8000,13 @@ class DatabaseAdapter {
       username: profile.username || profile.email,
       role: newRole,
       ip_address: clientIp,
-      metadata: { updated_by: updaterRole, previous_role: oldRole, new_role: newRole },
+      metadata: {
+        updated_by: updaterRole,
+        previous_role: oldRole,
+        new_role: newRole,
+        custom_role: options?.customRoleName || null,
+        permissions_count: profile.permissions.length,
+      },
     });
 
     this.notify();

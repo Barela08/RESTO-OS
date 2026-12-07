@@ -3,12 +3,14 @@
 // Atomic transaction order placement, price recalculation & lifecycle tracking
 // ====================================================================
 
-import { db } from '../../lib/firebase';
+import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   collection,
   doc,
   getDoc,
   getDocs,
+  setDoc,
+  deleteDoc,
   query,
   where,
   limit,
@@ -92,6 +94,70 @@ const toMillis = (val: any): number => {
   if (val.seconds) return val.seconds * 1000;
   return 0;
 };
+
+/**
+ * Query kitchenTickets or orderItems by (restaurantId, orderId) with automatic
+ * fallback to single-field restaurantId query + JS filter when no composite index exists.
+ */
+async function queryDocsByOrderId(
+  collectionName: 'kitchenTickets' | 'orderItems',
+  restaurantId: string,
+  orderId: string,
+  maxDocs = 50
+) {
+  if (!db) return [];
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, collectionName),
+        where('restaurantId', '==', restaurantId),
+        where('orderId', '==', orderId),
+        limit(maxDocs)
+      )
+    );
+    return snap.docs;
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '').toLowerCase();
+    const isIndexErr =
+      code === 'failed-precondition' || msg.includes('index') || msg.includes('precondition');
+    if (!isIndexErr) {
+      return [];
+    }
+    const fallbackSnap = await getDocs(
+      query(collection(db, collectionName), where('restaurantId', '==', restaurantId), limit(250))
+    ).catch(() => null);
+    if (!fallbackSnap) return [];
+    return fallbackSnap.docs.filter((d) => d.data()?.orderId === orderId);
+  }
+}
+
+function mapOrderStatusToTicketStatus(orderStatus: OrderStatus): KitchenTicketStatus | null {
+  switch (orderStatus) {
+    case 'NEW':
+    case 'PLACED':
+      return 'NEW';
+    case 'ACCEPTED':
+      return 'ACCEPTED';
+    case 'PREPARING':
+      return 'PREPARING';
+    case 'READY':
+      return 'READY';
+    case 'READY_FOR_HANDOVER':
+      return 'READY_FOR_HANDOVER';
+    case 'PICKED_UP':
+      return 'PICKED_UP';
+    case 'SERVED':
+    case 'COMPLETED':
+      return 'SERVED';
+    case 'REJECTED':
+    case 'CANCELLED':
+    case 'EXPIRED':
+      return 'REJECTED';
+    default:
+      return null;
+  }
+}
 
 export class OrderRepository {
   /**
@@ -963,7 +1029,7 @@ export class OrderRepository {
   }
 
   /**
-   * Update order status with validation and persistent event emission
+   * Update order status with validation, linked kitchen ticket synchronization, and persistent event emission
    */
   public static async updateOrderStatus(
     restaurantId: string,
@@ -971,7 +1037,8 @@ export class OrderRepository {
     newStatus: OrderStatus,
     changedByUserId?: string,
     changedByRole?: string,
-    reason?: string
+    reason?: string,
+    options?: { syncTickets?: boolean }
   ): Promise<void> {
     if (!db) return;
 
@@ -982,86 +1049,211 @@ export class OrderRepository {
     }
 
     const orderData = orderSnap.data();
+    const effectiveRestId = orderData.restaurantId || restaurantId;
     const previousStatus = orderData.status as OrderStatus;
     const tableNumber = orderData.tableNumber;
     const tableId = orderData.tableId;
     const tableSessionId = orderData.tableSessionId;
 
     const batch = writeBatch(db);
-
     batch.update(orderRef, {
       status: newStatus,
       updatedAt: serverTimestamp(),
     });
 
-    const historyId = `osh-${orderId}-${Date.now()}`;
-    const historyDoc = doc(db, 'orderStatusHistory', historyId);
-    batch.set(historyDoc, {
+    // Sync linked kitchen tickets so Waiter Serve & Staff Undo/Fix never snap back from stale ticket docs
+    if (options?.syncTickets !== false) {
+      const targetTicketStatus = mapOrderStatusToTicketStatus(newStatus);
+      if (targetTicketStatus) {
+        const linkedTickets = await queryDocsByOrderId('kitchenTickets', effectiveRestId, orderId, 30);
+        linkedTickets.forEach((tDoc) => {
+          batch.update(tDoc.ref, {
+            status: targetTicketStatus,
+            updatedAt: serverTimestamp(),
+          });
+        });
+      }
+    }
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
+      throw err;
+    }
+
+    // Best-effort status history entry (never aborts primary status update)
+    const shortOrderKey = orderId.slice(-24);
+    const historyId = `osh-${shortOrderKey}-${Date.now()}`;
+    setDoc(doc(db, 'orderStatusHistory', historyId), {
       historyId,
       orderId,
-      restaurantId,
-      previousStatus,
-      newStatus,
-      changedByUserId: changedByUserId || null,
-      changedByRole: changedByRole || 'staff',
-      reason: reason || `Status changed to ${newStatus}`,
+      restaurantId: effectiveRestId,
+      previousStatus: String(previousStatus || 'UNKNOWN').slice(0, 40),
+      newStatus: String(newStatus).slice(0, 40),
+      changedByUserId: changedByUserId && changedByUserId.trim() ? changedByUserId.trim() : null,
+      changedByRole: (changedByRole && changedByRole.trim()) || 'staff',
+      reason: (reason || `Status changed to ${newStatus}`).slice(0, 300),
       timestamp: serverTimestamp(),
-    });
-
-    await batch.commit();
+    }).catch(() => {});
 
     if (newStatus === 'PREPARING') {
-      await notificationEventService.emitPersistentEvent({
-        eventId: `evt_ORDER_PREPARING_${orderId}`,
-        restaurantId,
-        eventType: 'ORDER_PREPARING',
-        recipientRoles: ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'],
-        tableSessionId,
-        orderId,
-        tableId,
-        tableNumber,
-        title: `Preparing Order — Table ${tableNumber}`,
-        body: `Kitchen started preparing order ${orderData.orderNumber || orderId}.`,
-        clickAction: `/order/track/${orderId}`,
-      });
-    } else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
-      await notificationEventService.emitPersistentEvent(
-        {
-          eventId: `evt_ORDER_READY_${orderId}`,
-          restaurantId,
-          eventType: 'ORDER_READY',
+      await notificationEventService
+        .emitPersistentEvent({
+          eventId: `evt_ORDER_PREPARING_${orderId}`,
+          restaurantId: effectiveRestId,
+          eventType: 'ORDER_PREPARING',
           recipientRoles: ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'],
           tableSessionId,
           orderId,
           tableId,
           tableNumber,
-          title: `Order Ready — Table ${tableNumber}`,
-          body: `Order ${orderData.orderNumber || orderId} is ready for pickup and serving.`,
-          spokenText: `Table ${tableNumber} order is ready for handover.`,
-          clickAction: '/waiter',
-        },
-        { dispatchBackgroundPush: true }
-      );
+          title: `Preparing Order — Table ${tableNumber}`,
+          body: `Kitchen started preparing order ${orderData.orderNumber || orderId}.`,
+          clickAction: `/order/track/${orderId}`,
+        })
+        .catch(() => {});
+    } else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
+      await notificationEventService
+        .emitPersistentEvent(
+          {
+            eventId: `evt_ORDER_READY_${orderId}`,
+            restaurantId: effectiveRestId,
+            eventType: 'ORDER_READY',
+            recipientRoles: ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'],
+            tableSessionId,
+            orderId,
+            tableId,
+            tableNumber,
+            title: `Order Ready — Table ${tableNumber}`,
+            body: `Order ${orderData.orderNumber || orderId} is ready for pickup and serving.`,
+            spokenText: `Table ${tableNumber} order is ready for handover.`,
+            clickAction: '/waiter',
+          },
+          { dispatchBackgroundPush: true }
+        )
+        .catch(() => {});
 
-      rtdbPresenceService.emitLiveSignal(restaurantId, {
+      rtdbPresenceService.emitLiveSignal(effectiveRestId, {
         eventType: 'ORDER_READY',
         tableNumber,
         payload: { orderId, newStatus },
       });
     } else if (newStatus === 'SERVED') {
-      await notificationEventService.emitPersistentEvent({
-        eventId: `evt_ORDER_SERVED_${orderId}`,
-        restaurantId,
-        eventType: 'ORDER_SERVED',
-        recipientRoles: ['counter', 'admin', 'owner'],
-        tableSessionId,
-        orderId,
-        tableId,
-        tableNumber,
-        title: `Food Served — Table ${tableNumber}`,
-        body: `Order ${orderData.orderNumber || orderId} has been served to Table ${tableNumber}.`,
-        clickAction: '/counter',
-      });
+      await notificationEventService
+        .emitPersistentEvent({
+          eventId: `evt_ORDER_SERVED_${orderId}`,
+          restaurantId: effectiveRestId,
+          eventType: 'ORDER_SERVED',
+          recipientRoles: ['counter', 'admin', 'owner'],
+          tableSessionId,
+          orderId,
+          tableId,
+          tableNumber,
+          title: `Food Served — Table ${tableNumber}`,
+          body: `Order ${orderData.orderNumber || orderId} has been served to Table ${tableNumber}.`,
+          clickAction: '/counter',
+        })
+        .catch(() => {});
+    }
+  }
+
+  /**
+   * Edit / correct an order transaction (status, payment status, customer details, or notes)
+   */
+  public static async editOrderTransaction(
+    restaurantId: string,
+    orderId: string,
+    updates: {
+      status?: OrderStatus;
+      paymentStatus?: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'REFUNDED' | 'FAILED';
+      paidAmount?: number;
+      balanceDue?: number;
+      customerName?: string;
+      customerPhone?: string;
+      specialNotes?: string;
+    }
+  ): Promise<void> {
+    if (!db) return;
+
+    const orderRef = doc(db, 'orders', orderId);
+    const orderSnap = await getDoc(orderRef);
+    if (!orderSnap.exists()) {
+      throw new Error('Order not found in Firestore.');
+    }
+    const orderData = orderSnap.data();
+    const effectiveRestId = orderData.restaurantId || restaurantId;
+
+    const patch: Record<string, any> = { updatedAt: serverTimestamp() };
+    if (updates.status !== undefined) patch.status = updates.status;
+    if (updates.paymentStatus !== undefined) patch.paymentStatus = updates.paymentStatus;
+    if (updates.paidAmount !== undefined && Number.isFinite(updates.paidAmount)) {
+      patch.paidAmount = Math.max(0, Math.round(updates.paidAmount * 100) / 100);
+    }
+    if (updates.balanceDue !== undefined && Number.isFinite(updates.balanceDue)) {
+      patch.balanceDue = Math.max(0, Math.round(updates.balanceDue * 100) / 100);
+    }
+    if (updates.customerName !== undefined) patch.customerName = updates.customerName.trim() || null;
+    if (updates.customerPhone !== undefined) patch.customerPhone = updates.customerPhone.trim() || null;
+    if (updates.specialNotes !== undefined) patch.specialNotes = updates.specialNotes.trim() || null;
+
+    const batch = writeBatch(db);
+    batch.update(orderRef, patch);
+
+    if (updates.status !== undefined) {
+      const targetTicketStatus = mapOrderStatusToTicketStatus(updates.status);
+      if (targetTicketStatus) {
+        const linkedTickets = await queryDocsByOrderId('kitchenTickets', effectiveRestId, orderId, 30);
+        linkedTickets.forEach((tDoc) => {
+          batch.update(tDoc.ref, {
+            status: targetTicketStatus,
+            updatedAt: serverTimestamp(),
+          });
+        });
+      }
+    }
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
+      throw err;
+    }
+  }
+
+  /**
+   * Permanently delete an order transaction along with its linked kitchen tickets and order items
+   */
+  public static async deleteOrderTransaction(
+    restaurantId: string,
+    orderId: string
+  ): Promise<void> {
+    if (!db) return;
+
+    const orderRef = doc(db, 'orders', orderId);
+    const orderSnap = await getDoc(orderRef).catch(() => null);
+    const effectiveRestId = orderSnap?.exists() ? orderSnap.data()?.restaurantId || restaurantId : restaurantId;
+
+    const [linkedTickets, linkedItems] = await Promise.all([
+      queryDocsByOrderId('kitchenTickets', effectiveRestId, orderId, 30),
+      queryDocsByOrderId('orderItems', effectiveRestId, orderId, 100),
+    ]);
+
+    const batch = writeBatch(db);
+    batch.delete(orderRef);
+    linkedTickets.forEach((tDoc) => batch.delete(tDoc.ref));
+    linkedItems.forEach((iDoc) => batch.delete(iDoc.ref));
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      // Fallback: at least delete the order doc if a sub-item delete fails
+      try {
+        await deleteDoc(orderRef);
+      } catch (innerErr) {
+        handleFirestoreError(innerErr, OperationType.DELETE, `orders/${orderId}`);
+        throw innerErr;
+      }
     }
   }
 
@@ -1264,7 +1456,7 @@ export class OrderRepository {
   }
 
   /**
-   * Update a kitchen ticket status and automatically update parent order lifecycle
+   * Update a kitchen ticket status (forward or undo/step-back) and automatically sync parent order lifecycle
    */
   public static async updateKitchenTicketStatus(
     restaurantId: string,
@@ -1276,9 +1468,12 @@ export class OrderRepository {
 
     const ticketRef = doc(db, 'kitchenTickets', ticketId);
     const ticketSnap = await getDoc(ticketRef);
-    if (!ticketSnap.exists()) return;
+    if (!ticketSnap.exists()) {
+      throw new Error('Kitchen ticket not found in Firestore.');
+    }
 
     const ticketData = ticketSnap.data();
+    const effectiveRestId = ticketData.restaurantId || restaurantId;
     const orderId = ticketData.orderId;
     const tableNumber = ticketData.tableNumber;
 
@@ -1293,65 +1488,77 @@ export class OrderRepository {
       updatePayload.prepStartedAt = serverTimestamp();
     } else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
       updatePayload.readyAt = serverTimestamp();
-    } else if (newStatus === 'HANDED_OVER' || newStatus === 'PICKED_UP') {
+    } else if (newStatus === 'HANDED_OVER' || newStatus === 'PICKED_UP' || newStatus === 'SERVED') {
       updatePayload.handedOverAt = serverTimestamp();
     } else if (newStatus === 'REJECTED' || newStatus === 'CANCELLED') {
       updatePayload.rejectionReason = rejectionReason || 'Cancelled';
+    } else if (newStatus === 'NEW') {
+      updatePayload.rejectionReason = null;
     }
 
-    await updateDoc(ticketRef, updatePayload);
+    try {
+      await updateDoc(ticketRef, updatePayload);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `kitchenTickets/${ticketId}`);
+      throw err;
+    }
 
-    // Check sibling tickets to update parent order status & emit persistent event
+    // Check sibling tickets (with index fallback) to update parent order status & emit persistent event
     if (orderId) {
       try {
-        const sibQuery = query(
-          collection(db, 'kitchenTickets'),
-          where('restaurantId', '==', restaurantId),
-          where('orderId', '==', orderId),
-          limit(20)
-        );
-        const sibSnap = await getDocs(sibQuery);
-        if (!sibSnap.empty) {
-          const statuses = sibSnap.docs.map((d) => (d.id === ticketId ? newStatus : d.data().status));
-          let parentOrderStatus: OrderStatus | undefined;
-          if (statuses.every((s) => s === 'HANDED_OVER' || s === 'PICKED_UP' || s === 'SERVED')) {
-            parentOrderStatus = 'PICKED_UP';
-          } else if (statuses.every((s) => s === 'READY' || s === 'READY_FOR_HANDOVER' || s === 'HANDED_OVER' || s === 'PICKED_UP')) {
-            parentOrderStatus = 'READY_FOR_HANDOVER';
-          } else if (statuses.some((s) => s === 'PREPARING' || s === 'READY' || s === 'READY_FOR_HANDOVER')) {
-            parentOrderStatus = 'PREPARING';
-          } else if (statuses.some((s) => s === 'ACCEPTED')) {
-            parentOrderStatus = 'ACCEPTED';
-          }
+        const siblingDocs = await queryDocsByOrderId('kitchenTickets', effectiveRestId, orderId, 30);
+        const statuses =
+          siblingDocs.length > 0
+            ? siblingDocs.map((d) => (d.id === ticketId ? newStatus : d.data().status))
+            : [newStatus];
 
-          if (parentOrderStatus) {
-            await this.updateOrderStatus(
-              restaurantId,
-              orderId,
-              parentOrderStatus,
-              undefined,
-              'kitchen',
-              `Kitchen ticket transitioned to ${newStatus}`
-            );
-          }
+        let parentOrderStatus: OrderStatus | undefined;
+        if (statuses.every((s) => s === 'SERVED')) {
+          parentOrderStatus = 'SERVED';
+        } else if (statuses.every((s) => s === 'HANDED_OVER' || s === 'PICKED_UP' || s === 'SERVED')) {
+          parentOrderStatus = 'PICKED_UP';
+        } else if (statuses.every((s) => s === 'READY' || s === 'READY_FOR_HANDOVER' || s === 'HANDED_OVER' || s === 'PICKED_UP' || s === 'SERVED')) {
+          parentOrderStatus = 'READY_FOR_HANDOVER';
+        } else if (statuses.some((s) => s === 'PREPARING' || s === 'READY' || s === 'READY_FOR_HANDOVER')) {
+          parentOrderStatus = 'PREPARING';
+        } else if (statuses.some((s) => s === 'ACCEPTED')) {
+          parentOrderStatus = 'ACCEPTED';
+        } else if (statuses.every((s) => s === 'NEW')) {
+          parentOrderStatus = 'PLACED';
+        } else if (statuses.every((s) => s === 'REJECTED' || s === 'CANCELLED')) {
+          parentOrderStatus = 'REJECTED';
+        }
+
+        if (parentOrderStatus) {
+          await this.updateOrderStatus(
+            effectiveRestId,
+            orderId,
+            parentOrderStatus,
+            undefined,
+            'kitchen',
+            `Kitchen ticket transitioned to ${newStatus}`,
+            { syncTickets: false }
+          );
         }
       } catch (err) {
         console.warn('[OrderRepository] Failed to sync parent order status:', err);
       }
     } else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
-      await notificationEventService.emitPersistentEvent(
-        {
-          eventId: `evt_ORDER_READY_${ticketId}`,
-          restaurantId,
-          eventType: 'ORDER_READY',
-          recipientRoles: ['waiter', 'kitchen', 'counter', 'admin', 'owner'],
-          tableNumber,
-          title: `Order Ready — Table ${tableNumber}`,
-          body: `Kitchen ticket ${ticketId} is ready.`,
-          clickAction: '/waiter',
-        },
-        { dispatchBackgroundPush: true }
-      );
+      await notificationEventService
+        .emitPersistentEvent(
+          {
+            eventId: `evt_ORDER_READY_${ticketId}`,
+            restaurantId: effectiveRestId,
+            eventType: 'ORDER_READY',
+            recipientRoles: ['waiter', 'kitchen', 'counter', 'admin', 'owner'],
+            tableNumber,
+            title: `Order Ready — Table ${tableNumber}`,
+            body: `Kitchen ticket ${ticketId} is ready.`,
+            clickAction: '/waiter',
+          },
+          { dispatchBackgroundPush: true }
+        )
+        .catch(() => {});
     }
   }
 }

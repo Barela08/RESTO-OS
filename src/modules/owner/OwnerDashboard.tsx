@@ -6,6 +6,8 @@ import { useAuthStore } from '../../store/authStore';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
+import { WebsiteBookingsAndOrdersPanel } from '../../components/common/WebsiteBookingsAndOrdersPanel';
+import { QRAnalyticsAndSecurityPanel } from '../../components/common/QRAnalyticsAndSecurityPanel';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime } from '../../utils/date';
 import { CustomerAbuseRecord, Order } from '../../types';
@@ -21,6 +23,13 @@ import {
   X,
   Globe,
   ExternalLink,
+  ShoppingBag,
+  QrCode,
+  Package,
+  Award,
+  CreditCard,
+  ChefHat,
+  BarChart3,
 } from 'lucide-react';
 
 const OwnerRevenueChart = React.lazy(() => import('./OwnerRevenueChart'));
@@ -55,6 +64,7 @@ export const OwnerDashboard: React.FC = () => {
   const [abuseRecords, setAbuseRecords] = useState(dbAdapter.getCustomerAbuseRecords());
   const [abuseLogs, setAbuseLogs] = useState(dbAdapter.getAbuseAuditLogs());
 
+  const [ownerTab, setOwnerTab] = useState<'OVERVIEW' | 'WEBSITE_ORDERS' | 'QR_SECURITY'>('OVERVIEW');
   const [ownerFeedback, setOwnerFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [assignWaiterMap, setAssignWaiterMap] = useState<Record<string, string>>({});
   const [rejectingOrder, setRejectingOrder] = useState<Order | null>(null);
@@ -295,6 +305,97 @@ export const OwnerDashboard: React.FC = () => {
           </div>
         )}
 
+        {/* Owner Executive Workspace Tabs */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2.5">
+          <button
+            type="button"
+            onClick={() => setOwnerTab('OVERVIEW')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              ownerTab === 'OVERVIEW'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>Executive Overview & Control Hub</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setOwnerTab('WEBSITE_ORDERS')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              ownerTab === 'WEBSITE_ORDERS'
+                ? 'bg-brand-purple text-white shadow-sm'
+                : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ShoppingBag className="w-3.5 h-3.5" />
+            <span>Website Bookings & Online Orders</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setOwnerTab('QR_SECURITY')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              ownerTab === 'QR_SECURITY'
+                ? 'bg-brand-orange text-white shadow-sm'
+                : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>QR Scan Analytics & Device Block</span>
+          </button>
+        </div>
+
+        {/* Owner Full-Control Quick Navigation Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <Link
+            to="/admin/staff"
+            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
+          >
+            <Users className="w-4 h-4 text-brand-purple shrink-0" />
+            <span>Staff & Roles</span>
+          </Link>
+          <Link
+            to="/admin/inventory"
+            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
+          >
+            <Package className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Inventory CRUD</span>
+          </Link>
+          <Link
+            to="/admin/loyalty"
+            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
+          >
+            <Award className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>Customers & Stamps</span>
+          </Link>
+          <Link
+            to="/counter"
+            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
+          >
+            <CreditCard className="w-4 h-4 text-blue-600 shrink-0" />
+            <span>Cash Counter</span>
+          </Link>
+          <Link
+            to="/waiter"
+            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
+          >
+            <UserCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span>Waiter Desk</span>
+          </Link>
+          <Link
+            to="/kitchen"
+            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
+          >
+            <ChefHat className="w-4 h-4 text-brand-orange shrink-0" />
+            <span>Kitchen (KDS)</span>
+          </Link>
+        </div>
+
+        {ownerTab === 'WEBSITE_ORDERS' && <WebsiteBookingsAndOrdersPanel theme="light" />}
+        {ownerTab === 'QR_SECURITY' && <QRAnalyticsAndSecurityPanel />}
+
+        {ownerTab === 'OVERVIEW' && (
+        <>
         {/* Financial KPI Matrix */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
@@ -738,6 +839,8 @@ export const OwnerDashboard: React.FC = () => {
             <strong>Firebase Spark Infrastructure Note:</strong> Device risk tracking uses an app-scoped browser identifier (<span className="font-mono">resto_app_device_id</span>) and never accesses hardware IMEI/MAC/contacts. Waiter timeout routing ticks run while Waiter/Counter/Owner tabs remain active; backend IP rate-limiting and hardware attestation require Cloud Functions + App Check.
           </div>
         </div>
+        </>
+        )}
       </div>
 
       {/* Reject Pending Order Modal */}

@@ -21,10 +21,13 @@ import {
   UserCheck,
   ChevronRight,
   Globe,
+  ShieldAlert,
+  ShoppingBag,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { audioService } from '../../services/audioService';
 import { dbAdapter } from '../../services/databaseAdapter';
+import { websiteRepository } from '../../services/firebase/websiteRepository';
 
 interface NavItem {
   label: string;
@@ -40,21 +43,48 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isMuted, setIsMuted] = useState(audioService.getIsMuted());
   const [activeRequestsCount, setActiveRequestsCount] = useState(0);
+  const [pendingWebsiteCount, setPendingWebsiteCount] = useState(0);
 
   useEffect(() => {
+    const restaurantId = currentProfile?.restaurant_id || dbAdapter.getRestaurant()?.id || 'rest-001-main';
     const updateCounts = () => {
       const pendingScans = dbAdapter.getRepeatScanRequests().filter(r => r.status === 'PENDING').length;
       const pendingCalls = dbAdapter.getWaiterCalls().filter(c => c.status === 'PENDING').length;
       setActiveRequestsCount(pendingScans + pendingCalls);
     };
+    const updateWebsiteCounts = async () => {
+      try {
+        const [onlineOrders, reservations] = await Promise.all([
+          websiteRepository.getOnlineOrdersForRestaurant(restaurantId),
+          websiteRepository.getReservationsForRestaurant(restaurantId),
+        ]);
+        const pendingOrders = onlineOrders.filter(
+          (o) => o.status === 'PENDING_VERIFICATION' || o.status === 'CONFIRMED' || o.status === 'PREPARING'
+        ).length;
+        const pendingRes = reservations.filter((r) => r.status === 'PENDING').length;
+        setPendingWebsiteCount(pendingOrders + pendingRes);
+      } catch {
+        // Ignore transient read error
+      }
+    };
     updateCounts();
-    return dbAdapter.subscribe(updateCounts);
-  }, []);
+    void updateWebsiteCounts();
+    const unsubDb = dbAdapter.subscribe(updateCounts);
+    const unsubWeb = websiteRepository.subscribe(() => {
+      void updateWebsiteCounts();
+    });
+    return () => {
+      unsubDb();
+      unsubWeb();
+    };
+  }, [currentProfile?.restaurant_id]);
 
   const navItems: NavItem[] = [
     { label: 'Overview', href: '/admin', icon: LayoutDashboard },
     { label: 'Live Floor & Tables', href: '/admin/tables', icon: UtensilsCrossed },
     { label: 'Daily QR Manager', href: '/admin/qr', icon: QrCode, badge: activeRequestsCount > 0 ? activeRequestsCount : undefined },
+    { label: 'QR Scans & Device Block', href: '/admin/qr-security', icon: ShieldAlert },
+    { label: 'Website Bookings & Orders', href: '/admin/website-orders', icon: ShoppingBag, badge: pendingWebsiteCount > 0 ? pendingWebsiteCount : undefined },
     { label: 'Menu & Dishes', href: '/admin/menu', icon: Menu },
     { label: 'Kitchen Display (KDS)', href: '/kitchen', icon: ChefHat },
     { label: 'Waiter Station', href: '/waiter', icon: UserCheck },
@@ -62,7 +92,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { label: 'Invoices & Payments', href: '/admin/payments', icon: FileText },
     { label: 'Loyalty & Rewards', href: '/admin/loyalty', icon: Award },
     { label: 'Inventory & Stock', href: '/admin/inventory', icon: Package },
-    { label: 'Staff Management', href: '/admin/staff', icon: Users },
+    { label: 'Staff & Custom Roles', href: '/admin/staff', icon: Users },
     { label: 'Owner Analytics', href: '/owner', icon: TrendingUp },
     { label: 'Public Website CMS', href: '/owner/website', icon: Globe },
     { label: 'Notifications & Sync', href: '/admin/notifications', icon: Bell },

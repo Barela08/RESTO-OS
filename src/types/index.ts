@@ -134,6 +134,9 @@ export interface Profile {
   full_name: string;
   phone?: string;
   role_id: StaffRoleType;
+  custom_role_id?: string | null;
+  custom_role_name?: string | null;
+  permissions?: string[];
   avatar_url?: string;
   employee_id?: string;
   staff_id?: string;
@@ -143,6 +146,34 @@ export interface Profile {
   last_active_at?: string;
   failed_login_attempts?: number;
   locked_until?: string | null;
+}
+
+export interface CustomStaffRole {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  description?: string;
+  base_role: Exclude<StaffRoleType, 'master_admin' | 'admin'>;
+  permissions: string[];
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QRScanLog {
+  id: string;
+  restaurant_id: string;
+  table_id: string;
+  table_number: string;
+  floor_area: string;
+  location_label: string;
+  device_id: string;
+  masked_device_id: string;
+  device_type: 'mobile' | 'tablet' | 'desktop';
+  browser_info: string;
+  status: 'ALLOWED' | 'SUSPENDED' | 'BLOCKED';
+  token_hash_prefix?: string;
+  scanned_at: string;
 }
 
 export interface SecurityAuditEvent {
@@ -162,6 +193,8 @@ export interface SecurityAuditEvent {
     | 'STAFF_DEACTIVATED'
     | 'STAFF_ACTIVATED'
     | 'ROLE_CHANGED'
+    | 'CUSTOM_ROLE_SAVED'
+    | 'CUSTOM_ROLE_DELETED'
     | 'SESSION_REVOKED'
     | 'RATE_LIMIT_TRIGGERED'
     | 'UNAUTHORIZED_ACCESS';
@@ -181,6 +214,9 @@ export interface StaffAccountCreateParams {
   designation?: string;
   employeeCode?: string;
   shiftPreference?: string;
+  customRoleId?: string;
+  customRoleName?: string;
+  permissions?: string[];
 }
 
 export interface StaffAccountUpdateParams {
@@ -189,6 +225,9 @@ export interface StaffAccountUpdateParams {
   designation?: string;
   shiftPreference?: string;
   role?: StaffRoleType;
+  customRoleId?: string | null;
+  customRoleName?: string | null;
+  permissions?: string[];
   isActive?: boolean;
 }
 

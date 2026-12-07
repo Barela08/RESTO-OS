@@ -143,11 +143,185 @@ describe('Firestore Rules, Named DB Config, and Sync Regression Guards', () => {
     expect(rules).toContain("isValidOptionalString('customerPhone', 0, 25)");
     expect(rules).toContain("isValidOptionalString('currentSessionId', 0, 128)");
 
-    // Legacy-safe settlement fast-paths on orders, invoices, tableSessions, and restaurantTables
-    expect(rules).toContain("affectedKeys().hasOnly(['paymentStatus', 'paidAmount', 'balanceDue', 'updatedAt'])");
-    expect(rules).toContain("affectedKeys().hasOnly(['paidAmount', 'balanceDue', 'status', 'paidAt', 'updatedAt'])");
+    // Legacy-safe settlement & correction fast-paths on orders, invoices, tableSessions, and restaurantTables
+    expect(rules).toContain("affectedKeys().hasOnly(['paymentStatus', 'paidAmount', 'balanceDue', 'status', 'specialNotes', 'customerName', 'customerPhone', 'rejectionReason', 'updatedAt'])");
+    expect(rules).toContain("affectedKeys().hasOnly(['paidAmount', 'balanceDue', 'status', 'paidAt', 'paymentMethod', 'transactionReference', 'customerName', 'customerPhone', 'updatedAt'])");
     expect(rules).toContain("affectedKeys().hasOnly(['status', 'totalAmount', 'closedAt', 'updatedAt'])");
     expect(rules).toContain("affectedKeys().hasOnly(['status', 'currentSessionId', 'currentWaiterId', 'updatedAt'])");
+  });
+
+  it('firestore.rules and orderRepository prevent Kitchen handover and Waiter serve bounce-back and authorize Counter/Admin transaction delete & corrections', () => {
+    const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
+    const orderRepoSrc = fs.readFileSync(
+      path.join(ROOT, 'src/services/firebase/orderRepository.ts'),
+      'utf8'
+    );
+
+    // Kitchen & Waiter staff must be permitted to transition kitchenTickets across handover, served, and undo statuses
+    expect(rules).toContain(
+      "request.resource.data.status in ['NEW', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER', 'PICKED_UP', 'SERVED', 'HANDED_OVER', 'REJECTED', 'CANCELLED']"
+    );
+    expect(rules).toContain(
+      "affectedKeys().hasOnly(['status', 'acceptedAt', 'prepStartedAt', 'readyAt', 'handedOverAt', 'rejectionReason', 'updatedAt'])"
+    );
+    // Staff order status fast-path (Waiter Serve, Kitchen sync, Undo)
+    expect(rules).toContain(
+      "affectedKeys().hasOnly(['status', 'rejectionReason', 'specialNotes', 'customerName', 'customerPhone', 'assignedWaiterId', 'assignedWaiterName', 'updatedAt'])"
+    );
+    // Counter/Owner/Admin delete permissions on financial & order collections
+    expect(rules).toContain(
+      'allow delete: if isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId);'
+    );
+
+    // OrderRepository uses index-safe queryDocsByOrderId and syncs linked kitchen tickets on order status updates
+    expect(orderRepoSrc).toContain('async function queryDocsByOrderId(');
+    expect(orderRepoSrc).toContain('mapOrderStatusToTicketStatus(');
+    expect(orderRepoSrc).toContain('editOrderTransaction(');
+    expect(orderRepoSrc).toContain('deleteOrderTransaction(');
+  });
+
+  it('supports Kitchen handover + undo, Waiter mark served + ticket sync, order edit, payment edit/delete recalculation, and transaction delete', async () => {
+    const adapterAny = dbAdapter as any;
+    const origOrders = [...adapterAny.orders];
+    const origTickets = [...adapterAny.kitchenTickets];
+    const origPayments = [...adapterAny.payments];
+    const origInvoices = [...adapterAny.invoices];
+    const origVerifications = [...adapterAny.paymentVerificationRequests];
+    const origIsFirebaseMode = adapterAny.isFirebaseMode;
+
+    try {
+      adapterAny.isFirebaseMode = () => false;
+      const now = new Date().toISOString();
+      const restId = dbAdapter.getRestaurant().id;
+
+      const testOrder = {
+        id: 'ord-kds-waiter-sync-1',
+        restaurant_id: restId,
+        table_id: 'tbl-1',
+        table_session_id: 'sess-kds-sync-1',
+        order_number: 'ORD-SYNC-777',
+        status: 'READY_FOR_HANDOVER',
+        payment_status: 'UNPAID',
+        subtotal_amount: 500,
+        cgst_amount: 12.5,
+        sgst_amount: 12.5,
+        discount_amount: 0,
+        total_amount: 525,
+        paid_amount: 0,
+        balance_due: 525,
+        created_at: now,
+        updated_at: now,
+        items: [],
+      };
+      const testTicket = {
+        id: 'tkt-kds-sync-1',
+        restaurant_id: restId,
+        order_id: testOrder.id,
+        station_id: 'stn-1',
+        ticket_number: 'KOT-777',
+        table_number: '1',
+        status: 'READY_FOR_HANDOVER',
+        items: [],
+        created_at: now,
+        updated_at: now,
+      };
+      const testUpi = {
+        id: 'upi-req-sync-1',
+        restaurant_id: restId,
+        table_id: 'tbl-1',
+        table_number: '1',
+        table_session_id: testOrder.table_session_id,
+        order_id: testOrder.id,
+        order_number: testOrder.order_number,
+        payment_id: 'pay-upi-1',
+        submitted_amount: 525,
+        transaction_reference: 'UTR9988776655',
+        status: 'APPROVED',
+        submitted_at: now,
+      };
+
+      adapterAny.orders = [testOrder, ...adapterAny.orders];
+      adapterAny.kitchenTickets = [testTicket, ...adapterAny.kitchenTickets];
+      adapterAny.paymentVerificationRequests = [testUpi, ...adapterAny.paymentVerificationRequests];
+
+      // 1. Kitchen Handover -> PICKED_UP (no bounce-back) and Undo -> READY_FOR_HANDOVER
+      await dbAdapter.updateKitchenTicketStatusAsync(testTicket.id, 'PICKED_UP');
+      expect(dbAdapter.getKitchenTickets().find((t) => t.id === testTicket.id)?.status).toBe('PICKED_UP');
+      expect(dbAdapter.getOrders().find((o) => o.id === testOrder.id)?.status).toBe('PICKED_UP');
+
+      await dbAdapter.updateKitchenTicketStatusAsync(testTicket.id, 'READY_FOR_HANDOVER');
+      expect(dbAdapter.getKitchenTickets().find((t) => t.id === testTicket.id)?.status).toBe('READY_FOR_HANDOVER');
+      expect(dbAdapter.getOrders().find((o) => o.id === testOrder.id)?.status).toBe('READY_FOR_HANDOVER');
+
+      // 2. Waiter Mark Served -> syncs BOTH order and linked kitchen ticket to SERVED
+      await dbAdapter.markOrderServedAsync(testOrder.id);
+      expect(dbAdapter.getOrders().find((o) => o.id === testOrder.id)?.status).toBe('SERVED');
+      expect(dbAdapter.getKitchenTickets().find((t) => t.id === testTicket.id)?.status).toBe('SERVED');
+
+      // 3. Edit / Fix Order status back to PREPARING -> syncs ticket back to PREPARING
+      await dbAdapter.editOrderTransactionAsync(testOrder.id, {
+        status: 'PREPARING',
+        customer_name: 'Corrected Guest',
+      });
+      expect(dbAdapter.getOrders().find((o) => o.id === testOrder.id)?.status).toBe('PREPARING');
+      expect(dbAdapter.getOrders().find((o) => o.id === testOrder.id)?.customer_name).toBe('Corrected Guest');
+      expect(dbAdapter.getKitchenTickets().find((t) => t.id === testTicket.id)?.status).toBe('PREPARING');
+
+      // 4. Record payment, edit it to partial, then delete it and verify order balance recalculates
+      const settled = await dbAdapter.recordOrderOrSessionPaymentAsync({
+        tableSessionId: testOrder.table_session_id,
+        orderId: testOrder.id,
+        amount: 525,
+        paymentMethod: 'CASH',
+        staffId: 'st-ctr-1',
+        cashReceivedAmount: 525,
+        idempotencyKey: 'idem-sync-test-1',
+        closeSessionOnFullSettlement: false,
+      });
+      expect(dbAdapter.getOrders().find((o) => o.id === testOrder.id)?.payment_status).toBe('PAID');
+
+      await dbAdapter.updatePaymentTransactionAsync(settled.payment.id, {
+        amount: 200,
+        payment_method: 'UPI',
+        transaction_ref: 'UTR-FIXED-200',
+      });
+      const afterEditOrder = dbAdapter.getOrders().find((o) => o.id === testOrder.id);
+      expect(afterEditOrder?.payment_status).toBe('PARTIALLY_PAID');
+      expect(afterEditOrder?.paid_amount).toBe(200);
+      expect(afterEditOrder?.balance_due).toBe(325);
+
+      await dbAdapter.deletePaymentTransactionAsync(settled.payment.id);
+      const afterDeletePayOrder = dbAdapter.getOrders().find((o) => o.id === testOrder.id);
+      expect(afterDeletePayOrder?.payment_status).toBe('UNPAID');
+      expect(afterDeletePayOrder?.paid_amount).toBe(0);
+      expect(afterDeletePayOrder?.balance_due).toBe(525);
+
+      // 5. Delete Invoice, Revert & Delete UPI request, and Delete Order (cascades ticket)
+      await dbAdapter.deleteInvoiceTransactionAsync(settled.invoice.id);
+      expect(dbAdapter.getInvoices().find((i) => i.id === settled.invoice.id)).toBeUndefined();
+
+      await dbAdapter.updateUpiVerificationStatusAsync({
+        requestId: testUpi.id,
+        status: 'PENDING',
+        staffId: 'st-ctr-1',
+        staffName: 'Cash Counter',
+      });
+      expect(dbAdapter.getPaymentVerificationRequests().find((r) => r.id === testUpi.id)?.status).toBe('PENDING');
+
+      await dbAdapter.deleteUpiVerificationAsync(testUpi.id);
+      expect(dbAdapter.getPaymentVerificationRequests().find((r) => r.id === testUpi.id)).toBeUndefined();
+
+      await dbAdapter.deleteOrderTransactionAsync(testOrder.id);
+      expect(dbAdapter.getOrders().find((o) => o.id === testOrder.id)).toBeUndefined();
+      expect(dbAdapter.getKitchenTickets().find((t) => t.id === testTicket.id)).toBeUndefined();
+    } finally {
+      adapterAny.orders = origOrders;
+      adapterAny.kitchenTickets = origTickets;
+      adapterAny.payments = origPayments;
+      adapterAny.invoices = origInvoices;
+      adapterAny.paymentVerificationRequests = origVerifications;
+      adapterAny.isFirebaseMode = origIsFirebaseMode;
+    }
   });
 
   it('settles partial and full counter payments cleanly even when an order has an empty table_session_id', async () => {

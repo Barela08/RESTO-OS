@@ -387,6 +387,28 @@ export class FirebaseAuthService {
   }
 
   /**
+   * Check whether an active admin account already exists for this restaurant (Single Admin Policy)
+   */
+  public static async hasExistingAdminInFirestore(
+    restaurantId: string,
+    excludeUserId?: string
+  ): Promise<boolean> {
+    if (!db || !isFirebaseConfigured()) return false;
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'users'),
+          where('restaurantId', '==', restaurantId),
+          where('role', '==', 'admin')
+        )
+      );
+      return snap.docs.some((d) => d.id !== excludeUserId);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Provision a staff account using a temporary secondary Firebase App
    * so the signed-in Administrator stays authenticated while writing users/{uid} + staff/{staffId}.
    */
@@ -401,9 +423,21 @@ export class FirebaseAuthService {
     designation?: string;
     employeeCode?: string;
     shiftPreference?: 'morning' | 'evening' | 'night';
+    customRoleId?: string;
+    customRoleName?: string;
+    permissions?: string[];
   }): Promise<{ userId: string; staffId: string }> {
     if (!db || !isFirebaseConfigured()) {
       throw new Error('Firebase must be configured to provision cross-device staff accounts.');
+    }
+
+    if (params.role === 'admin') {
+      const adminExists = await this.hasExistingAdminInFirestore(params.restaurantId);
+      if (adminExists) {
+        throw new Error(
+          'Single Admin Policy: An Admin account already exists for this restaurant. Only one Admin login is allowed — please create a Custom Role with tailored permissions instead.'
+        );
+      }
     }
 
     const cleanEmail = params.email.trim().toLowerCase();
@@ -424,6 +458,11 @@ export class FirebaseAuthService {
       const staffId =
         params.role === 'customer' ? uid : `st-${params.role.slice(0, 3)}-${uid.slice(0, 8)}`;
 
+      const resolvedPermissions =
+        Array.isArray(params.permissions) && params.permissions.length > 0
+          ? params.permissions.slice(0, 50)
+          : getDefaultPermissionsForRole(params.role);
+
       const batch = writeBatch(db);
       batch.set(doc(db, 'users', uid), {
         uid,
@@ -435,10 +474,12 @@ export class FirebaseAuthService {
         displayName: params.fullName.trim(),
         phone: params.phone?.trim() || '',
         role: params.role,
+        ...(params.customRoleId ? { customRoleId: params.customRoleId } : {}),
+        ...(params.customRoleName ? { customRoleName: params.customRoleName } : {}),
         ...(params.role !== 'customer' ? { employeeId: employeeCode } : {}),
         isActive: true,
         status: 'active',
-        permissions: getDefaultPermissionsForRole(params.role),
+        permissions: resolvedPermissions,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -463,7 +504,7 @@ export class FirebaseAuthService {
           name: params.fullName.trim(),
           role: params.role,
           employeeCode,
-          designation: params.designation || params.role.toUpperCase(),
+          designation: params.customRoleName || params.designation || params.role.toUpperCase(),
           shiftPreference: params.shiftPreference || 'morning',
           isOnDuty: true,
           createdAt: serverTimestamp(),
@@ -484,20 +525,39 @@ export class FirebaseAuthService {
   }
 
   /**
-   * Update role in Firestore users/{uid} and linked staff doc
+   * Update role & granular permissions in Firestore users/{uid} and linked staff doc
    */
   public static async updateStaffRoleInFirestore(params: {
     restaurantId: string;
     userId: string;
     newRole: StaffRoleType;
+    customRoleId?: string | null;
+    customRoleName?: string | null;
+    permissions?: string[];
   }): Promise<void> {
     if (!db) return;
 
+    if (params.newRole === 'admin') {
+      const adminExists = await this.hasExistingAdminInFirestore(params.restaurantId, params.userId);
+      if (adminExists) {
+        throw new Error(
+          'Single Admin Policy: An Admin account already exists for this restaurant. Only one Admin login is permitted.'
+        );
+      }
+    }
+
     try {
+      const resolvedPermissions =
+        Array.isArray(params.permissions) && params.permissions.length > 0
+          ? params.permissions.slice(0, 50)
+          : getDefaultPermissionsForRole(params.newRole);
+
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', params.userId), {
         role: params.newRole,
-        permissions: getDefaultPermissionsForRole(params.newRole),
+        customRoleId: params.customRoleId ?? null,
+        customRoleName: params.customRoleName ?? null,
+        permissions: resolvedPermissions,
         updatedAt: serverTimestamp(),
       });
 
@@ -512,6 +572,7 @@ export class FirebaseAuthService {
         if (params.newRole !== 'master_admin') {
           batch.update(d.ref, {
             role: params.newRole,
+            ...(params.customRoleName ? { designation: params.customRoleName } : {}),
             updatedAt: serverTimestamp(),
           });
         }

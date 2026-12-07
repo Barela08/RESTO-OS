@@ -3,6 +3,7 @@ import { dbAdapter } from '../../services/databaseAdapter';
 import { RestaurantTable, TableQRToken, RepeatScanRequest } from '../../types';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { QRCard, DestinationQRCard } from '../../components/common/QRCard';
+import { QRAnalyticsAndSecurityPanel } from '../../components/common/QRAnalyticsAndSecurityPanel';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import {
@@ -19,6 +20,8 @@ import {
   CheckCircle2,
   Store,
   UtensilsCrossed,
+  QrCode,
+  ShieldAlert,
 } from 'lucide-react';
 
 interface BannerFeedback {
@@ -35,6 +38,7 @@ export const AdminDailyQR: React.FC = () => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [regeneratingTableIds, setRegeneratingTableIds] = useState<Record<string, boolean>>({});
   const [qrMode, setQrMode] = useState<'permanent' | 'daily'>('permanent');
+  const [qrViewTab, setQrViewTab] = useState<'standees' | 'analytics'>('standees');
   const [feedback, setFeedback] = useState<BannerFeedback | null>(null);
   const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
   const [isHydrated, setIsHydrated] = useState(() => dbAdapter.isQRTokensHydratedFromFirestore());
@@ -248,6 +252,39 @@ export const AdminDailyQR: React.FC = () => {
             </Button>
           </div>
         </div>
+
+        {/* Workspace Tab Switcher: Standees vs Scan Analytics & Device Block */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2 no-print">
+          <button
+            type="button"
+            onClick={() => setQrViewTab('standees')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              qrViewTab === 'standees'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>Table QR Standees ({activeTables.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setQrViewTab('analytics')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+              qrViewTab === 'analytics'
+                ? 'bg-brand-orange text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            <span>QR Scan Analytics & Device Blocklist</span>
+          </button>
+        </div>
+
+        {qrViewTab === 'analytics' ? (
+          <QRAnalyticsAndSecurityPanel />
+        ) : (
+        <>
 
         {/* Honest Status Feedback Banner */}
         {feedback && (
@@ -489,6 +526,8 @@ export const AdminDailyQR: React.FC = () => {
             </div>
           )}
         </section>
+        </>
+        )}
       </div>
 
       {/* Revoke Token Modal */}

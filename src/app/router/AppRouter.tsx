@@ -84,6 +84,16 @@ const AdminNotificationsDiagnostics = lazy(() =>
     default: m.AdminNotificationsDiagnostics,
   }))
 );
+const AdminWebsiteOrders = lazy(() =>
+  import('../../modules/admin/AdminWebsiteOrders').then((m) => ({
+    default: m.AdminWebsiteOrders,
+  }))
+);
+const AdminQRSecurity = lazy(() =>
+  import('../../modules/admin/AdminQRSecurity').then((m) => ({
+    default: m.AdminQRSecurity,
+  }))
+);
 
 // Lazy-loaded Public Restaurant Website & Owner Website CMS
 const PublicRestaurantWebsite = lazy(() =>
@@ -262,6 +272,22 @@ export const AppRouter: React.FC = () => {
               element={
                 <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminNotificationsDiagnostics />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/website-orders"
+              element={
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner', 'counter']}>
+                  <AdminWebsiteOrders />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/qr-security"
+              element={
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
+                  <AdminQRSecurity />
                 </RoleBasedGuard>
               }
             />

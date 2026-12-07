@@ -11,6 +11,7 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  deleteDoc,
   query,
   where,
   limit,
@@ -878,5 +879,212 @@ export class BillingRepository {
         if (onError) onError(err);
       }
     );
+  }
+
+  /**
+   * Recalculate invoice and order paidAmount / balanceDue / paymentStatus after editing or deleting a payment
+   */
+  private static async recalculateSessionAfterPaymentChange(
+    restaurantId: string,
+    tableSessionId: string,
+    orderId?: string
+  ): Promise<void> {
+    if (!db || !tableSessionId) return;
+    const [paymentDocs, invoiceDocs, orderDocs] = await Promise.all([
+      querySessionDocs('payments', restaurantId, tableSessionId, 50),
+      querySessionDocs('invoices', restaurantId, tableSessionId, 25),
+      querySessionDocs('orders', restaurantId, tableSessionId, 100),
+    ]);
+
+    const totalPaid = Math.round(
+      paymentDocs
+        .filter((d) => d.data()?.status === 'PAID')
+        .reduce((sum, d) => sum + Number(d.data()?.amount || 0), 0) * 100
+    ) / 100;
+
+    const batch = writeBatch(db);
+    let hasWrites = false;
+
+    invoiceDocs.forEach((invDoc) => {
+      const invNet = Number(invDoc.data()?.netAmount || 0);
+      const balanceDue = Math.max(0, Math.round((invNet - totalPaid) * 100) / 100);
+      const nextStatus =
+        invNet > 0 && balanceDue <= 0.01
+          ? 'PAID'
+          : totalPaid > 0
+          ? 'PARTIALLY_PAID'
+          : 'ISSUED';
+      batch.update(invDoc.ref, {
+        paidAmount: totalPaid,
+        balanceDue,
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    });
+
+    const targetOrders = [...orderDocs];
+    if (orderId && !targetOrders.some((o) => o.id === orderId)) {
+      const directSnap = await getDoc(doc(db, 'orders', orderId)).catch(() => null);
+      if (directSnap && directSnap.exists() && directSnap.data()?.restaurantId === restaurantId) {
+        targetOrders.push(directSnap as any);
+      }
+    }
+
+    targetOrders.forEach((oDoc) => {
+      const oData = oDoc.data() as FirestoreOrder;
+      if (!oData || ['CANCELLED', 'REJECTED', 'EXPIRED'].includes(oData.status)) return;
+      const oTotal = Number(oData.totalAmount || 0);
+      const oBalance = Math.max(0, Math.round((oTotal - totalPaid) * 100) / 100);
+      const nextPayStatus =
+        oTotal > 0 && oBalance <= 0.01
+          ? 'PAID'
+          : totalPaid > 0
+          ? 'PARTIALLY_PAID'
+          : 'UNPAID';
+      batch.update(oDoc.ref, {
+        paymentStatus: nextPayStatus,
+        paidAmount: Math.min(oTotal, totalPaid),
+        balanceDue: oBalance,
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    });
+
+    if (hasWrites) {
+      await batch.commit().catch((err) => {
+        console.warn('[BillingRepository] Recalculation batch warning:', err);
+      });
+    }
+  }
+
+  /**
+   * Edit / correct a payment transaction (amount, method, status, reference) and sync balances
+   */
+  public static async updatePaymentTransaction(
+    restaurantId: string,
+    paymentId: string,
+    updates: {
+      amount?: number;
+      paymentMethod?: PaymentMethod;
+      status?: 'PENDING' | 'PROCESSING' | 'PARTIALLY_PAID' | 'PAID' | 'FAILED' | 'REFUNDED' | 'CANCELLED';
+      transactionReference?: string;
+      notes?: string;
+    }
+  ): Promise<void> {
+    if (!db) return;
+    const payRef = doc(db, 'payments', paymentId);
+    const paySnap = await getDoc(payRef);
+    if (!paySnap.exists()) {
+      throw new Error('Payment transaction not found in Firestore.');
+    }
+    const existing = paySnap.data() as FirestorePayment;
+    const effectiveRestId = existing.restaurantId || restaurantId;
+
+    const patch: Record<string, any> = { updatedAt: serverTimestamp() };
+    if (updates.amount !== undefined && Number.isFinite(updates.amount) && updates.amount > 0) {
+      patch.amount = Math.round(updates.amount * 100) / 100;
+    }
+    if (updates.paymentMethod !== undefined) patch.paymentMethod = updates.paymentMethod;
+    if (updates.status !== undefined) patch.status = updates.status;
+    if (updates.transactionReference !== undefined) {
+      patch.transactionReference = normalizeOptionalStr(updates.transactionReference);
+    }
+    if (updates.notes !== undefined) patch.notes = updates.notes.trim() || null;
+
+    try {
+      await updateDoc(payRef, patch);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `payments/${paymentId}`);
+      throw err;
+    }
+
+    if (existing.tableSessionId) {
+      await this.recalculateSessionAfterPaymentChange(
+        effectiveRestId,
+        existing.tableSessionId,
+        existing.orderId || undefined
+      );
+    }
+  }
+
+  /**
+   * Permanently delete a payment transaction and recalculate linked invoice/order balances
+   */
+  public static async deletePaymentTransaction(
+    restaurantId: string,
+    paymentId: string
+  ): Promise<void> {
+    if (!db) return;
+    const payRef = doc(db, 'payments', paymentId);
+    const paySnap = await getDoc(payRef).catch(() => null);
+    const existing = paySnap?.exists() ? (paySnap.data() as FirestorePayment) : null;
+    const effectiveRestId = existing?.restaurantId || restaurantId;
+
+    try {
+      await deleteDoc(payRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `payments/${paymentId}`);
+      throw err;
+    }
+
+    if (existing?.tableSessionId) {
+      await this.recalculateSessionAfterPaymentChange(
+        effectiveRestId,
+        existing.tableSessionId,
+        existing.orderId || undefined
+      );
+    }
+  }
+
+  /**
+   * Permanently delete an invoice transaction
+   */
+  public static async deleteInvoiceTransaction(invoiceId: string): Promise<void> {
+    if (!db) return;
+    try {
+      await deleteDoc(doc(db, 'invoices', invoiceId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `invoices/${invoiceId}`);
+      throw err;
+    }
+  }
+
+  /**
+   * Revert or correct a UPI verification request status
+   */
+  public static async updateUpiVerificationStatus(params: {
+    requestId: string;
+    status: 'PENDING' | 'APPROVED' | 'REJECTED';
+    staffId: string;
+    staffName: string;
+    reason?: string;
+  }): Promise<void> {
+    if (!db) return;
+    try {
+      await updateDoc(doc(db, 'paymentVerificationRequests', params.requestId), {
+        status: params.status,
+        verifiedBy: params.status === 'PENDING' ? null : params.staffId,
+        verifierName: params.status === 'PENDING' ? null : params.staffName,
+        verifiedAt: params.status === 'PENDING' ? null : serverTimestamp(),
+        rejectionReason: params.status === 'REJECTED' ? params.reason || 'Rejected' : null,
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `paymentVerificationRequests/${params.requestId}`);
+      throw err;
+    }
+  }
+
+  /**
+   * Permanently delete a UPI verification request
+   */
+  public static async deleteUpiVerificationRequest(requestId: string): Promise<void> {
+    if (!db) return;
+    try {
+      await deleteDoc(doc(db, 'paymentVerificationRequests', requestId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `paymentVerificationRequests/${requestId}`);
+      throw err;
+    }
   }
 }

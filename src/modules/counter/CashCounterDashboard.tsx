@@ -14,6 +14,9 @@ import {
   Customer,
   RestaurantTable,
   TableStatus,
+  OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
 } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime, formatTime, formatDate } from '../../utils/date';
@@ -23,6 +26,9 @@ import { Modal } from '../../components/ui/Modal';
 import { PaymentStatusBadge, OrderStatusBadge, TableStatusBadge } from '../../components/ui/Badge';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import { TableDetailModal } from '../../components/common/TableDetailModal';
+import { WebsiteBookingsAndOrdersPanel } from '../../components/common/WebsiteBookingsAndOrdersPanel';
+import { CounterCustomersAndStampsPanel } from '../../components/common/CounterCustomersAndStampsPanel';
+import { websiteRepository } from '../../services/firebase/websiteRepository';
 import {
   CreditCard,
   Banknote,
@@ -50,6 +56,10 @@ import {
   ShoppingBag,
   ShieldAlert,
   UserCheck,
+  Pencil,
+  Trash2,
+  RotateCcw,
+  Globe,
 } from 'lucide-react';
 
 export const CashCounterDashboard: React.FC = () => {
@@ -60,6 +70,9 @@ export const CashCounterDashboard: React.FC = () => {
   const [repeatScanRequests, setRepeatScanRequests] = useState<RepeatScanRequest[]>([]);
   const [verificationRequests, setVerificationRequests] = useState<PaymentVerificationRequest[]>([]);
   const [selectedDetailTable, setSelectedDetailTable] = useState<RestaurantTable | null>(null);
+  const [counterWorkspaceTab, setCounterWorkspaceTab] = useState<'POS' | 'CUSTOMERS_LOYALTY' | 'WEBSITE_ORDERS'>('POS');
+  const [customersCount, setCustomersCount] = useState<number>(() => dbAdapter.getCustomers().length);
+  const [pendingWebsiteCount, setPendingWebsiteCount] = useState<number>(0);
 
   // Table Collection Summary Filter State
   const [collectionDate, setCollectionDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
@@ -118,6 +131,31 @@ export const CashCounterDashboard: React.FC = () => {
     balanceDue: number;
   } | null>(null);
 
+  // Transaction Edit / Fix & Delete state
+  const [paymentsLimit, setPaymentsLimit] = useState<number>(15);
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [editOrderStatus, setEditOrderStatus] = useState<OrderStatus>('PLACED');
+  const [editOrderPaymentStatus, setEditOrderPaymentStatus] = useState<'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'REFUNDED'>('UNPAID');
+  const [editOrderCustomerName, setEditOrderCustomerName] = useState<string>('');
+  const [editOrderCustomerPhone, setEditOrderCustomerPhone] = useState<string>('');
+  const [editOrderNotes, setEditOrderNotes] = useState<string>('');
+  const [editOrderBusy, setEditOrderBusy] = useState<boolean>(false);
+
+  const [editingPayment, setEditingPayment] = useState<Payment | null>(null);
+  const [editPayAmount, setEditPayAmount] = useState<number>(0);
+  const [editPayMethod, setEditPayMethod] = useState<PaymentMethod>('CASH');
+  const [editPayStatus, setEditPayStatus] = useState<'PAID' | 'PENDING' | 'PARTIALLY_PAID' | 'REFUNDED' | 'FAILED'>('PAID');
+  const [editPayRef, setEditPayRef] = useState<string>('');
+  const [editPayBusy, setEditPayBusy] = useState<boolean>(false);
+
+  const [deleteTarget, setDeleteTarget] = useState<{
+    kind: 'ORDER' | 'PAYMENT' | 'INVOICE' | 'UPI';
+    id: string;
+    label: string;
+    detail?: string;
+  } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState<boolean>(false);
+
   const { currentProfile } = useAuthStore();
   const activeCounterId = currentProfile?.staff_id || currentProfile?.id || 'st-ctr-1';
   const restaurant = dbAdapter.getRestaurant();
@@ -136,6 +174,7 @@ export const CashCounterDashboard: React.FC = () => {
       setRepeatScanRequests([...dbAdapter.getRepeatScanRequests()]);
       setVerificationRequests([...dbAdapter.getPaymentVerificationRequests()]);
       setWaiterRoster(dbAdapter.getWaiterAvailabilityRoster());
+      setCustomersCount(dbAdapter.getCustomers().length);
 
       if (isInitialCounterMountRef.current) {
         currentOrders.forEach((o) => notifiedCounterOrderIdsRef.current.add(o.id));
@@ -169,14 +208,34 @@ export const CashCounterDashboard: React.FC = () => {
         });
       }
     };
+    const refreshWebsitePendingCount = async () => {
+      try {
+        const [onlineOrders, reservations] = await Promise.all([
+          websiteRepository.getOnlineOrdersForRestaurant(restaurantId),
+          websiteRepository.getReservationsForRestaurant(restaurantId),
+        ]);
+        const pendingOrders = onlineOrders.filter(
+          (o) => o.status === 'PENDING_VERIFICATION' || o.status === 'CONFIRMED' || o.status === 'PREPARING'
+        ).length;
+        const pendingRes = reservations.filter((r) => r.status === 'PENDING').length;
+        setPendingWebsiteCount(pendingOrders + pendingRes);
+      } catch {
+        // Ignore transient fetch errors
+      }
+    };
     updateData();
+    void refreshWebsitePendingCount();
     const unsubLocal = dbAdapter.subscribe(updateData);
+    const unsubWebsite = websiteRepository.subscribe(() => {
+      void refreshWebsitePendingCount();
+    });
     const routingInterval = setInterval(() => {
       dbAdapter.processPendingOrderRoutingTick();
     }, 5000);
 
     return () => {
       unsubLocal();
+      unsubWebsite();
       clearInterval(routingInterval);
     };
   }, [restaurantId]);
@@ -612,6 +671,152 @@ export const CashCounterDashboard: React.FC = () => {
     }
   };
 
+  // ------------------------------------------------------------------
+  // Transaction Correction (Edit/Fix) & Permanent Delete Handlers
+  // ------------------------------------------------------------------
+  const openEditOrderModal = (ord: Order) => {
+    setEditingOrder(ord);
+    setEditOrderStatus(ord.status);
+    const normalizedOrderPay: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'REFUNDED' =
+      ord.payment_status === 'PARTIALLY_PAID' ||
+      ord.payment_status === 'PAID' ||
+      ord.payment_status === 'REFUNDED'
+        ? ord.payment_status
+        : 'UNPAID';
+    setEditOrderPaymentStatus(normalizedOrderPay);
+    setEditOrderCustomerName(ord.customer_name || '');
+    setEditOrderCustomerPhone(ord.customer_phone || '');
+    setEditOrderNotes(ord.special_notes || '');
+  };
+
+  const handleSaveEditOrder = async () => {
+    if (!editingOrder) return;
+    setEditOrderBusy(true);
+    setCounterFeedback(null);
+    try {
+      await dbAdapter.editOrderTransactionAsync(editingOrder.id, {
+        status: editOrderStatus,
+        payment_status: editOrderPaymentStatus,
+        customer_name: editOrderCustomerName.trim() || undefined,
+        customer_phone: editOrderCustomerPhone.trim() || undefined,
+        special_notes: editOrderNotes.trim(),
+      });
+      setCounterFeedback({
+        type: 'success',
+        message: `Order ${editingOrder.order_number} updated successfully.`,
+      });
+      if (selectedOrderForDetail?.id === editingOrder.id) {
+        setSelectedOrderForDetail(null);
+      }
+      setEditingOrder(null);
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not update order.',
+      });
+    } finally {
+      setEditOrderBusy(false);
+    }
+  };
+
+  const openEditPaymentModal = (pay: Payment) => {
+    setEditingPayment(pay);
+    setEditPayAmount(pay.amount);
+    setEditPayMethod(pay.payment_method);
+    const normalizedPayStatus: 'PAID' | 'PENDING' | 'PARTIALLY_PAID' | 'REFUNDED' | 'FAILED' =
+      pay.payment_status === 'PENDING' ||
+      pay.payment_status === 'PARTIALLY_PAID' ||
+      pay.payment_status === 'REFUNDED' ||
+      pay.payment_status === 'FAILED'
+        ? pay.payment_status
+        : 'PAID';
+    setEditPayStatus(normalizedPayStatus);
+    setEditPayRef(pay.transaction_ref || pay.notes || '');
+  };
+
+  const handleSaveEditPayment = async () => {
+    if (!editingPayment) return;
+    if (editPayAmount <= 0) {
+      setCounterFeedback({ type: 'error', message: 'Payment amount must be greater than zero.' });
+      return;
+    }
+    setEditPayBusy(true);
+    setCounterFeedback(null);
+    try {
+      await dbAdapter.updatePaymentTransactionAsync(editingPayment.id, {
+        amount: editPayAmount,
+        payment_method: editPayMethod,
+        payment_status: editPayStatus,
+        transaction_ref: editPayRef.trim() || undefined,
+      });
+      setCounterFeedback({
+        type: 'success',
+        message: 'Payment transaction corrected and order balances recalculated.',
+      });
+      setEditingPayment(null);
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not update payment transaction.',
+      });
+    } finally {
+      setEditPayBusy(false);
+    }
+  };
+
+  const handleRevertUpiToPending = async (reqId: string) => {
+    setCounterFeedback(null);
+    try {
+      await dbAdapter.updateUpiVerificationStatusAsync({
+        requestId: reqId,
+        status: 'PENDING',
+        staffId: activeCounterId,
+        staffName: currentProfile?.full_name || 'Cash Counter',
+      });
+      setCounterFeedback({
+        type: 'success',
+        message: 'UPI verification request reverted to PENDING for re-review.',
+      });
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not revert UPI verification request.',
+      });
+    }
+  };
+
+  const handleConfirmDeleteTarget = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setCounterFeedback(null);
+    try {
+      if (deleteTarget.kind === 'ORDER') {
+        await dbAdapter.deleteOrderTransactionAsync(deleteTarget.id);
+        if (selectedOrderForDetail?.id === deleteTarget.id) {
+          setSelectedOrderForDetail(null);
+        }
+      } else if (deleteTarget.kind === 'PAYMENT') {
+        await dbAdapter.deletePaymentTransactionAsync(deleteTarget.id);
+      } else if (deleteTarget.kind === 'INVOICE') {
+        await dbAdapter.deleteInvoiceTransactionAsync(deleteTarget.id);
+      } else if (deleteTarget.kind === 'UPI') {
+        await dbAdapter.deleteUpiVerificationAsync(deleteTarget.id);
+      }
+      setCounterFeedback({
+        type: 'success',
+        message: `${deleteTarget.label} deleted permanently.`,
+      });
+      setDeleteTarget(null);
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || `Could not delete ${deleteTarget.label}.`,
+      });
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   return (
     <StaffLayout
       title="Cash Counter & Front Desk POS"
@@ -637,6 +842,71 @@ export const CashCounterDashboard: React.FC = () => {
           </div>
         )}
 
+        {/* Cash Counter Top Workspace Switcher */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
+          <button
+            type="button"
+            onClick={() => setCounterWorkspaceTab('POS')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 ${
+              counterWorkspaceTab === 'POS'
+                ? 'bg-brand-orange text-white shadow-sm'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <Receipt className="w-3.5 h-3.5" />
+            <span>POS & Live Orders</span>
+            {pendingConfirmOrders.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                {pendingConfirmOrders.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCounterWorkspaceTab('CUSTOMERS_LOYALTY')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 ${
+              counterWorkspaceTab === 'CUSTOMERS_LOYALTY'
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Customers & Loyalty Stamps ({customersCount})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCounterWorkspaceTab('WEBSITE_ORDERS')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 ${
+              counterWorkspaceTab === 'WEBSITE_ORDERS'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>Website Bookings & Online Orders</span>
+            {pendingWebsiteCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                {pendingWebsiteCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {counterWorkspaceTab === 'CUSTOMERS_LOYALTY' && (
+          <CounterCustomersAndStampsPanel
+            staffId={activeCounterId}
+            staffName={currentProfile?.full_name || 'Cash Counter'}
+          />
+        )}
+
+        {counterWorkspaceTab === 'WEBSITE_ORDERS' && (
+          <WebsiteBookingsAndOrdersPanel theme="dark" />
+        )}
+
+        {counterWorkspaceTab === 'POS' && (
+        <>
         {/* Metric Summary Cards */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-sm">
@@ -996,7 +1266,7 @@ export const CashCounterDashboard: React.FC = () => {
                             <Button
                               size="sm"
                               variant="secondary"
-                              className="text-xs py-1 px-2.5"
+                              className="text-xs py-1 px-2"
                               leftIcon={<Eye className="w-3 h-3" />}
                               onClick={() => setSelectedOrderForDetail(ord)}
                             >
@@ -1010,13 +1280,38 @@ export const CashCounterDashboard: React.FC = () => {
                                 <Button
                                   size="sm"
                                   variant="orange"
-                                  className="text-xs py-1 px-2.5"
+                                  className="text-xs py-1 px-2"
                                   leftIcon={<Banknote className="w-3 h-3" />}
                                   onClick={() => handleCollectCashForOrder(ord)}
                                 >
                                   Settle Bill
                                 </Button>
                               )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-xs py-1 px-2 border-slate-700 text-slate-300 hover:bg-slate-800"
+                              title="Edit / Fix Order Status or Details"
+                              onClick={() => openEditOrderModal(ord)}
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              className="text-xs py-1 px-2"
+                              title="Delete Order Transaction"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  kind: 'ORDER',
+                                  id: ord.id,
+                                  label: `Order ${ord.order_number}`,
+                                  detail: `Table ${ord.table?.table_number || (ord as any).table_number || '—'} • ${formatCurrency(ord.total_amount)}. Linked kitchen tickets and order items will also be deleted.`,
+                                })
+                              }
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </Button>
                           </div>
                         </td>
                       </tr>
@@ -1204,6 +1499,22 @@ export const CashCounterDashboard: React.FC = () => {
                           >
                             Reject
                           </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            className="text-xs py-1 px-2"
+                            title="Delete UPI Request"
+                            onClick={() =>
+                              setDeleteTarget({
+                                kind: 'UPI',
+                                id: req.id,
+                                label: `UPI Request ${req.transaction_reference}`,
+                                detail: `Table ${req.table_number} • ${formatCurrency(req.submitted_amount)}`,
+                              })
+                            }
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -1212,6 +1523,69 @@ export const CashCounterDashboard: React.FC = () => {
               </table>
             </div>
           )}
+
+          {/* Recent Processed UPI Requests — Undo / Fix or Delete */}
+          {(() => {
+            const processedUpi = verificationRequests.filter((r) => r.status !== 'PENDING').slice(0, 6);
+            if (processedUpi.length === 0) return null;
+            return (
+              <div className="mt-4 pt-3 border-t border-slate-800 space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span className="font-bold uppercase tracking-wider">
+                    Recent Approved / Rejected UPI Verifications ({processedUpi.length})
+                  </span>
+                  <span>Revert to Pending or Delete if recorded by mistake</span>
+                </div>
+                <div className="divide-y divide-slate-800 bg-slate-950/60 rounded-xl border border-slate-800 px-3">
+                  {processedUpi.map((req) => (
+                    <div key={req.id} className="py-2 flex items-center justify-between gap-2 flex-wrap text-xs">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-white">Table {req.table_number}</span>
+                        <span className="font-mono text-amber-300">{req.transaction_reference}</span>
+                        <span className="font-bold text-green-400">{formatCurrency(req.submitted_amount)}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            req.status === 'APPROVED'
+                              ? 'bg-emerald-900/50 text-emerald-300'
+                              : 'bg-red-900/50 text-red-300'
+                          }`}
+                        >
+                          {req.status}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="text-[11px] py-1 px-2 border-slate-700 text-slate-200 hover:bg-slate-800"
+                          leftIcon={<RotateCcw className="w-3 h-3" />}
+                          onClick={() => handleRevertUpiToPending(req.id)}
+                        >
+                          Revert Pending
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          className="text-[11px] py-1 px-2"
+                          title="Delete UPI Request"
+                          onClick={() =>
+                            setDeleteTarget({
+                              kind: 'UPI',
+                              id: req.id,
+                              label: `UPI Request ${req.transaction_reference}`,
+                              detail: `Table ${req.table_number} • ${formatCurrency(req.submitted_amount)}`,
+                            })
+                          }
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* ============================================================== */}
@@ -1425,6 +1799,110 @@ export const CashCounterDashboard: React.FC = () => {
           )}
         </div>
 
+        {/* ALL PAYMENT TRANSACTIONS LEDGER — EDIT / FIX & DELETE */}
+        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-card">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
+            <div className="flex items-center gap-2">
+              <CreditCard className="w-5 h-5 text-emerald-400" />
+              <div>
+                <h3 className="font-extrabold text-sm uppercase tracking-wider text-white">
+                  Payment Transactions Ledger ({payments.length})
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Edit / fix wrong payment method, amount, or status, or permanently delete a duplicate transaction.
+                </p>
+              </div>
+            </div>
+            <span className="text-xs text-slate-400 font-mono">Auto-Recalculates Due</span>
+          </div>
+
+          {payments.length === 0 ? (
+            <div className="text-center py-6 text-slate-500 text-xs">
+              <span>No payment transactions recorded yet.</span>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead>
+                  <tr className="border-b border-slate-800 text-slate-400 font-semibold">
+                    <th className="py-2.5 px-3">Date & Time</th>
+                    <th className="py-2.5 px-3">Session / Table</th>
+                    <th className="py-2.5 px-3">Method</th>
+                    <th className="py-2.5 px-3">Ref / UTR</th>
+                    <th className="py-2.5 px-3 text-right">Amount</th>
+                    <th className="py-2.5 px-3 text-center">Status</th>
+                    <th className="py-2.5 px-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {payments.slice(0, paymentsLimit).map((pay) => {
+                    const tbl = tableByIdMap.get(pay.table_id);
+                    return (
+                      <tr key={pay.id} className="hover:bg-slate-800/40">
+                        <td className="py-2.5 px-3 font-mono text-slate-400">
+                          {formatDateTime(pay.created_at)}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-200 font-semibold">
+                          {tbl ? `Table ${tbl.table_number}` : pay.table_session_id.substring(0, 10)}
+                        </td>
+                        <td className="py-2.5 px-3 font-bold text-amber-300">
+                          {pay.payment_method}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-slate-400">
+                          {pay.transaction_ref || pay.notes || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-extrabold text-white">
+                          {formatCurrency(pay.amount)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <PaymentStatusBadge status={pay.payment_status} />
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-xs py-1 px-2 border-slate-700 text-slate-200 hover:bg-slate-800"
+                              title="Edit / Fix Payment"
+                              onClick={() => openEditPaymentModal(pay)}
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              className="text-xs py-1 px-2"
+                              title="Delete Payment Transaction"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  kind: 'PAYMENT',
+                                  id: pay.id,
+                                  label: `Payment ${formatCurrency(pay.amount)} (${pay.payment_method})`,
+                                  detail: 'Order & invoice paid balances will automatically recalculate after deletion.',
+                                })
+                              }
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {payments.length > paymentsLimit && (
+                <div className="mt-3 flex items-center justify-between text-xs text-slate-400">
+                  <span>Showing {paymentsLimit} of {payments.length} payments</span>
+                  <Button size="sm" variant="secondary" onClick={() => setPaymentsLimit((prev) => prev + 15)}>
+                    Load More Payments
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* RECENT SETTLED INVOICES TABLE */}
         <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-card">
           <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
@@ -1446,7 +1924,7 @@ export const CashCounterDashboard: React.FC = () => {
                   <th className="py-2.5 px-3">Payment Method</th>
                   <th className="py-2.5 px-3">Total Amount</th>
                   <th className="py-2.5 px-3">Issued Time</th>
-                  <th className="py-2.5 px-3">Receipt</th>
+                  <th className="py-2.5 px-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
@@ -1467,16 +1945,34 @@ export const CashCounterDashboard: React.FC = () => {
                     <td className="py-2.5 px-3 text-slate-400 font-mono">
                       {formatDateTime(inv.issued_at)}
                     </td>
-                    <td className="py-2.5 px-3">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="text-xs py-1"
-                        leftIcon={<Printer className="w-3.5 h-3.5" />}
-                        onClick={() => setSelectedInvoice(inv)}
-                      >
-                        Print / View
-                      </Button>
+                    <td className="py-2.5 px-3 text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="text-xs py-1"
+                          leftIcon={<Printer className="w-3.5 h-3.5" />}
+                          onClick={() => setSelectedInvoice(inv)}
+                        >
+                          Print / View
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          className="text-xs py-1 px-2"
+                          title="Delete Tax Invoice"
+                          onClick={() =>
+                            setDeleteTarget({
+                              kind: 'INVOICE',
+                              id: inv.id,
+                              label: `Invoice ${inv.invoice_number}`,
+                              detail: `${inv.customer_name || 'Walk-in Guest'} • ${formatCurrency(inv.total_amount)}`,
+                            })
+                          }
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1646,6 +2142,8 @@ export const CashCounterDashboard: React.FC = () => {
             </table>
           </div>
         </div>
+        </>
+        )}
       </div>
 
       {/* Cash Collection Modal */}
@@ -1938,14 +2436,40 @@ export const CashCounterDashboard: React.FC = () => {
             </div>
 
             {/* Quick Actions */}
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <Button
-                variant="outline"
-                className="text-xs"
-                onClick={() => setSelectedOrderForDetail(null)}
-              >
-                Close
-              </Button>
+            <div className="flex items-center justify-between gap-2 pt-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  className="text-xs"
+                  leftIcon={<Pencil className="w-3.5 h-3.5" />}
+                  onClick={() => openEditOrderModal(selectedOrderForDetail)}
+                >
+                  Edit / Fix Order
+                </Button>
+                <Button
+                  variant="danger"
+                  className="text-xs"
+                  leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                  onClick={() =>
+                    setDeleteTarget({
+                      kind: 'ORDER',
+                      id: selectedOrderForDetail.id,
+                      label: `Order ${selectedOrderForDetail.order_number}`,
+                      detail: `Table ${selectedOrderForDetail.table?.table_number || (selectedOrderForDetail as any).table_number || '—'} • ${formatCurrency(selectedOrderForDetail.total_amount)}. Linked kitchen tickets and items will also be removed.`,
+                    })
+                  }
+                >
+                  Delete Order
+                </Button>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  className="text-xs"
+                  onClick={() => setSelectedOrderForDetail(null)}
+                >
+                  Close
+                </Button>
               {selectedOrderForDetail.payment_status !== 'PAID' &&
               selectedOrderForDetail.status !== 'PENDING_CONFIRMATION' &&
               selectedOrderForDetail.status !== 'REJECTED' &&
@@ -1982,6 +2506,7 @@ export const CashCounterDashboard: React.FC = () => {
                   View / Print Tax Invoice
                 </Button>
               ) : null}
+              </div>
             </div>
           </div>
         )}
@@ -2227,6 +2752,202 @@ export const CashCounterDashboard: React.FC = () => {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* Edit / Fix Order Modal */}
+      <Modal
+        isOpen={Boolean(editingOrder)}
+        onClose={() => !editOrderBusy && setEditingOrder(null)}
+        title={editingOrder ? `Edit / Fix Order ${editingOrder.order_number}` : 'Edit Order'}
+        description="Correct order progress, payment status, guest details, or notes. Linked kitchen tickets sync automatically."
+      >
+        {editingOrder && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Order Status</label>
+                <select
+                  value={editOrderStatus}
+                  onChange={(e) => setEditOrderStatus(e.target.value as OrderStatus)}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl bg-white text-slate-900 font-semibold"
+                >
+                  <option value="PLACED">PLACED</option>
+                  <option value="ACCEPTED">ACCEPTED</option>
+                  <option value="PREPARING">PREPARING</option>
+                  <option value="READY_FOR_HANDOVER">READY AT PASS</option>
+                  <option value="PICKED_UP">PICKED UP</option>
+                  <option value="SERVED">SERVED</option>
+                  <option value="COMPLETED">COMPLETED</option>
+                  <option value="CANCELLED">CANCELLED</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Payment Status</label>
+                <select
+                  value={editOrderPaymentStatus}
+                  onChange={(e) => setEditOrderPaymentStatus(e.target.value as 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'REFUNDED')}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl bg-white text-slate-900 font-semibold"
+                >
+                  <option value="UNPAID">UNPAID</option>
+                  <option value="PARTIALLY_PAID">PARTIALLY PAID</option>
+                  <option value="PAID">PAID</option>
+                  <option value="REFUNDED">REFUNDED</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Customer Name</label>
+                <input
+                  type="text"
+                  value={editOrderCustomerName}
+                  onChange={(e) => setEditOrderCustomerName(e.target.value)}
+                  placeholder="Guest name"
+                  className="w-full p-2.5 border border-slate-300 rounded-xl text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Customer Phone</label>
+                <input
+                  type="text"
+                  value={editOrderCustomerPhone}
+                  onChange={(e) => setEditOrderCustomerPhone(e.target.value)}
+                  placeholder="Phone number"
+                  className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-900"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Special Notes</label>
+              <input
+                type="text"
+                value={editOrderNotes}
+                onChange={(e) => setEditOrderNotes(e.target.value)}
+                placeholder="Order notes or correction reason"
+                className="w-full p-2.5 border border-slate-300 rounded-xl text-slate-900"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button size="sm" variant="outline" disabled={editOrderBusy} onClick={() => setEditingOrder(null)}>
+                Cancel
+              </Button>
+              <Button size="sm" variant="orange" disabled={editOrderBusy} onClick={handleSaveEditOrder}>
+                {editOrderBusy ? 'Saving...' : 'Save Order Changes'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Edit / Fix Payment Transaction Modal */}
+      <Modal
+        isOpen={Boolean(editingPayment)}
+        onClose={() => !editPayBusy && setEditingPayment(null)}
+        title="Edit / Fix Payment Transaction"
+        description="Correct payment amount, method, status, or UTR reference. Session & order balances recalculate automatically."
+      >
+        {editingPayment && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Amount (₹)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="0.01"
+                  value={editPayAmount}
+                  onChange={(e) => setEditPayAmount(parseFloat(e.target.value) || 0)}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Method</label>
+                <select
+                  value={editPayMethod}
+                  onChange={(e) => setEditPayMethod(e.target.value as PaymentMethod)}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl bg-white text-slate-900 font-semibold"
+                >
+                  <option value="CASH">CASH</option>
+                  <option value="UPI">UPI</option>
+                  <option value="CARD">CARD</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Payment Status</label>
+                <select
+                  value={editPayStatus}
+                  onChange={(e) => setEditPayStatus(e.target.value as 'PAID' | 'PENDING' | 'PARTIALLY_PAID' | 'REFUNDED' | 'FAILED')}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl bg-white text-slate-900 font-semibold"
+                >
+                  <option value="PAID">PAID</option>
+                  <option value="PENDING">PENDING</option>
+                  <option value="PARTIALLY_PAID">PARTIALLY PAID</option>
+                  <option value="REFUNDED">REFUNDED</option>
+                  <option value="FAILED">FAILED</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">UTR / Reference</label>
+                <input
+                  type="text"
+                  value={editPayRef}
+                  onChange={(e) => setEditPayRef(e.target.value)}
+                  placeholder="Optional ref / note"
+                  className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-900"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button size="sm" variant="outline" disabled={editPayBusy} onClick={() => setEditingPayment(null)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="orange"
+                disabled={editPayBusy || editPayAmount <= 0}
+                onClick={handleSaveEditPayment}
+              >
+                {editPayBusy ? 'Saving...' : 'Save Payment Fix'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Permanent Delete Transaction Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => !deleteBusy && setDeleteTarget(null)}
+        title="Delete Transaction Permanently"
+        description="This removes the selected record from Firestore immediately."
+      >
+        {deleteTarget && (
+          <div className="space-y-4 text-xs">
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 space-y-1">
+              <p className="font-extrabold flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                <span>Delete {deleteTarget.label}?</span>
+              </p>
+              {deleteTarget.detail && <p className="text-red-700/90">{deleteTarget.detail}</p>}
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="outline" disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </Button>
+              <Button size="sm" variant="danger" disabled={deleteBusy} onClick={handleConfirmDeleteTarget}>
+                {deleteBusy ? 'Deleting...' : 'Confirm Permanent Delete'}
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </StaffLayout>
   );

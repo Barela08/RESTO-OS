@@ -98,7 +98,21 @@ export const AdminDashboard: React.FC = () => {
             <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Operations Dashboard</h1>
             <p className="text-xs text-slate-500 mt-0.5">Real-time status across restaurant floor, kitchen and cash register</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/admin/website-orders"
+              className="px-3.5 py-2 bg-white border border-slate-200 hover:border-brand-purple text-slate-800 rounded-xl text-xs font-semibold shadow-sm transition-all flex items-center gap-1.5"
+            >
+              <ShoppingBag className="w-3.5 h-3.5 text-brand-purple" />
+              <span>Website Orders & Bookings</span>
+            </Link>
+            <Link
+              to="/admin/qr-security"
+              className="px-3.5 py-2 bg-white border border-slate-200 hover:border-brand-orange text-slate-800 rounded-xl text-xs font-semibold shadow-sm transition-all flex items-center gap-1.5"
+            >
+              <QrCode className="w-3.5 h-3.5 text-brand-orange" />
+              <span>QR Scans & Blocklist</span>
+            </Link>
             <Link
               to="/admin/tables"
               className="px-3.5 py-2 bg-brand-purple hover:bg-brand-purple-hover text-white rounded-xl text-xs font-semibold shadow-sm transition-all flex items-center gap-1.5"

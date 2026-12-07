@@ -11,6 +11,7 @@ import {
   LoyaltyReward,
   Customer,
   TableStatus,
+  OrderStatus,
   WaiterAvailabilityStatus,
 } from '../../types';
 import { StaffLayout } from '../../components/layout/StaffLayout';
@@ -44,6 +45,7 @@ import {
   ShieldAlert,
   UserCheck,
   X,
+  RotateCcw,
 } from 'lucide-react';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
 
@@ -52,6 +54,7 @@ export const WaiterDashboard: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [waiterCalls, setWaiterCalls] = useState<WaiterCall[]>([]);
   const [readyTickets, setReadyTickets] = useState<KitchenTicket[]>([]);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
 
   // Current authenticated waiter identity and supervisory role check
   const { currentProfile, role } = useAuthStore();
@@ -67,7 +70,9 @@ export const WaiterDashboard: React.FC = () => {
   const currentWaiterName = currentProfile?.full_name || (isAdminOrSupervisor ? 'Floor Supervisor' : 'Assigned Waiter');
 
   // Navigation & Filtering State - Supervisors default to ALL tables and ALL calls
-  const [activeTab, setActiveTab] = useState<'ALL' | 'FOOD_TABLES' | 'READY_AT_PASS' | 'SERVICE_CALLS' | 'REWARDS'>('ALL');
+  const [activeTab, setActiveTab] = useState<
+    'ALL' | 'FOOD_TABLES' | 'READY_AT_PASS' | 'COMPLETED_ORDERS' | 'SERVICE_CALLS' | 'REWARDS'
+  >('ALL');
   const [tableFilter, setTableFilter] = useState<'MY_ASSIGNED' | 'ALL'>(
     isAdminOrSupervisor ? 'ALL' : 'MY_ASSIGNED'
   );
@@ -251,17 +256,26 @@ export const WaiterDashboard: React.FC = () => {
 
   const activeOrders = orders.filter(
     (o) =>
+      o.status !== 'SERVED' &&
       o.status !== 'COMPLETED' &&
       o.status !== 'CANCELLED' &&
       o.status !== 'REJECTED' &&
       o.status !== 'EXPIRED'
   );
 
-  // Incoming unverified QR orders waiting for one-tap Waiter Accept/Reject
-  const pendingConfirmOrders = orders.filter((o) => {
-    if (o.status !== 'PENDING_CONFIRMATION') return false;
-    return isAdminOrSupervisor || !o.assigned_waiter_id || o.assigned_waiter_id === currentWaiterId;
-  });
+  const completedOrders = orders
+    .filter((o) => o.status === 'SERVED' || o.status === 'COMPLETED')
+    .sort((a, b) => new Date(b.updated_at || b.created_at).getTime() - new Date(a.updated_at || a.created_at).getTime());
+
+  // Incoming unverified QR orders waiting for one-tap Waiter/Counter Accept/Reject (visible to all active waiters, assigned-to-me first)
+  const pendingConfirmOrders = orders
+    .filter((o) => o.status === 'PENDING_CONFIRMATION')
+    .sort((a, b) => {
+      const aMine = a.assigned_waiter_id === currentWaiterId ? 0 : 1;
+      const bMine = b.assigned_waiter_id === currentWaiterId ? 0 : 1;
+      if (aMine !== bMine) return aMine - bMine;
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    });
 
   useEffect(() => {
     if (pendingConfirmOrders.length === 0) return;
@@ -360,17 +374,27 @@ export const WaiterDashboard: React.FC = () => {
     notificationEventService.acknowledgeEvent(`evt_NEW_ORDER_${orderId}`, currentWaiterId).catch(() => {});
   };
 
-  const handleAcknowledgePickup = (ticketId: string) => {
+  const handleAcknowledgePickup = async (ticketId: string) => {
     const ticket = readyTickets.find((t) => t.id === ticketId);
-    dbAdapter.acknowledgeTicketPickup(ticketId, currentWaiterId);
-    if (ticket?.order_id) {
-      notificationEventService.acknowledgeEvent(`evt_ORDER_READY_${ticket.order_id}`, currentWaiterId).catch(() => {});
+    setBusyActionId(ticketId);
+    setActionFeedback(null);
+    try {
+      await dbAdapter.updateKitchenTicketStatusAsync(ticketId, 'PICKED_UP');
+      if (ticket?.order_id) {
+        notificationEventService.acknowledgeEvent(`evt_ORDER_READY_${ticket.order_id}`, currentWaiterId).catch(() => {});
+      }
+      setActionFeedback({
+        type: 'success',
+        message: `Pickup confirmed for Table ${ticket?.table_number || ''}. Ready to serve at table.`,
+      });
+    } catch (err: unknown) {
+      setActionFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not confirm pickup. Please try again.',
+      });
+    } finally {
+      setBusyActionId(null);
     }
-    setReadyTickets(
-      dbAdapter.getKitchenTickets().filter(
-        (t) => t.status === 'READY' || (t.status as any) === 'READY_FOR_HANDOVER'
-      )
-    );
   };
 
   const handleCompleteTableService = (tableId: string) => {
@@ -414,8 +438,48 @@ export const WaiterDashboard: React.FC = () => {
     dbAdapter.completeWaiterCall(callId, currentWaiterId);
   };
 
-  const handleMarkServed = (orderId: string) => {
-    dbAdapter.markOrderServed(orderId);
+  const handleMarkServed = async (orderId: string) => {
+    setBusyActionId(orderId);
+    setActionFeedback(null);
+    try {
+      await dbAdapter.markOrderServedAsync(orderId);
+      notificationEventService.acknowledgeEvent(`evt_ORDER_READY_${orderId}`, currentWaiterId).catch(() => {});
+      setActionFeedback({
+        type: 'success',
+        message: 'Order marked as Served & moved to Completed Orders.',
+      });
+    } catch (err: unknown) {
+      setActionFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not mark order as Served. Please retry.',
+      });
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleFixOrderStatus = async (orderId: string, nextStatus: OrderStatus) => {
+    setBusyActionId(orderId);
+    setActionFeedback(null);
+    try {
+      await dbAdapter.updateOrderStatusAsync(
+        orderId,
+        nextStatus,
+        'Waiter status correction',
+        isAdminOrSupervisor ? 'admin' : 'waiter'
+      );
+      setActionFeedback({
+        type: 'success',
+        message: `Order status updated to ${nextStatus.replace(/_/g, ' ')}.`,
+      });
+    } catch (err: unknown) {
+      setActionFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not update order status.',
+      });
+    } finally {
+      setBusyActionId(null);
+    }
   };
 
   const handleClaimTableAssignment = (tableId: string) => {
@@ -613,6 +677,18 @@ export const WaiterDashboard: React.FC = () => {
           >
             <CheckCircle2 className="w-3.5 h-3.5 text-green-400" />
             <span>Ready at Pass ({readyTickets.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('COMPLETED_ORDERS')}
+            className={`px-3.5 py-2 rounded-xl transition-all whitespace-nowrap flex items-center gap-1.5 ${
+              activeTab === 'COMPLETED_ORDERS'
+                ? 'bg-emerald-600 text-white font-extrabold shadow-sm'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <Check className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Completed Orders ({completedOrders.length})</span>
           </button>
 
           <button
@@ -1074,17 +1150,180 @@ export const WaiterDashboard: React.FC = () => {
                         size="sm"
                         variant="orange"
                         className="text-xs py-1.5 font-bold"
+                        disabled={busyActionId === ticket.id || busyActionId === ticket.order_id}
                         onClick={() => handleAcknowledgePickup(ticket.id)}
                       >
-                        Acknowledge Pickup
+                        {busyActionId === ticket.id ? 'Saving...' : 'Acknowledge Pickup'}
                       </Button>
                       <Button
                         size="sm"
                         variant="success"
                         className="text-xs py-1.5 font-bold"
+                        disabled={busyActionId === ticket.id || busyActionId === ticket.order_id}
                         onClick={() => handleMarkServed(ticket.order_id)}
                       >
-                        Mark Served
+                        {busyActionId === ticket.order_id ? 'Saving...' : 'Mark Served'}
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* In-Transit Picked Up Orders (still awaiting Mark Served; once served, moves to Completed Orders tab) */}
+            {(() => {
+              const inTransitOrders = orders.filter((o) => o.status === 'PICKED_UP').slice(0, 8);
+              if (inTransitOrders.length === 0) return null;
+              return (
+                <div className="mt-5 pt-4 border-t border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-300 flex items-center gap-1.5">
+                      <UtensilsCrossed className="w-3.5 h-3.5 text-blue-400" />
+                      Picked Up — Delivering to Table ({inTransitOrders.length})
+                    </span>
+                    <span className="text-[10px] text-slate-400">Mark Served to move to Completed Orders</span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {inTransitOrders.map((ord) => (
+                      <div
+                        key={ord.id}
+                        className="bg-slate-950/70 border border-blue-500/30 rounded-xl p-3 flex flex-col justify-between gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 font-bold text-[11px]">
+                              Table {ord.table?.table_number || (ord as any).table_number || '—'}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-400">{ord.order_number}</span>
+                          </div>
+                          <OrderStatusBadge status={ord.status} />
+                        </div>
+                        <p className="text-[11px] text-slate-300 truncate">
+                          {ord.items.map((i) => `${i.quantity}x ${i.item_name}`).join(', ')}
+                        </p>
+                        <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800">
+                          <Button
+                            size="sm"
+                            variant="success"
+                            className="flex-1 text-[11px] py-1 font-bold"
+                            disabled={busyActionId === ord.id}
+                            onClick={() => handleMarkServed(ord.id)}
+                          >
+                            {busyActionId === ord.id ? 'Saving...' : 'Mark Served'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-[11px] py-1 px-2 border-slate-700 text-slate-200 hover:bg-slate-800"
+                            disabled={busyActionId === ord.id}
+                            title="Return to Pass"
+                            onClick={() => handleFixOrderStatus(ord.id, 'READY_FOR_HANDOVER')}
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* 2B. COMPLETED / SERVED ORDERS TAB */}
+        {activeTab === 'COMPLETED_ORDERS' && (
+          <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-card space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-sm uppercase tracking-wider text-emerald-300">
+                    Completed & Served Orders ({completedOrders.length})
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    All orders marked as Served or Completed move here automatically. Use Undo if clicked by mistake.
+                  </p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-xs border-slate-700 text-slate-200"
+                onClick={() => setActiveTab('ALL')}
+              >
+                Back to Live Feed
+              </Button>
+            </div>
+
+            {completedOrders.length === 0 ? (
+              <div className="py-14 text-center text-slate-500 text-xs">
+                <CheckCircle2 className="w-10 h-10 mx-auto mb-2 opacity-30 text-emerald-400" />
+                <p className="font-bold text-slate-300 text-sm">No Completed Orders Yet</p>
+                <p className="mt-1">Served table orders will appear here with full items and quick undo options.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {completedOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="bg-[#161F30] border border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-extrabold text-xs">
+                            Table {ord.table?.table_number || (ord as any).table_number || '—'}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">{ord.order_number}</span>
+                        </div>
+                        <OrderStatusBadge status={ord.status} />
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span className="flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {formatTime(ord.updated_at || ord.created_at)}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <PaymentStatusBadge status={ord.payment_status || 'UNPAID'} />
+                          <span className="font-mono font-bold text-white">{formatCurrency(ord.total_amount)}</span>
+                        </div>
+                      </div>
+
+                      <div className="divide-y divide-slate-800 border-y border-slate-800 py-1 text-xs">
+                        {ord.items.map((item) => (
+                          <div key={item.id} className="py-1 flex justify-between gap-2">
+                            <span className="text-slate-200 font-medium">
+                              <span className="text-emerald-400 font-bold mr-1">{item.quantity}x</span>
+                              {item.item_name}
+                            </span>
+                            <span className="font-mono text-slate-400">{formatCurrency(item.total_price)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-1">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="flex-1 text-[11px] py-1 border-slate-700 text-slate-200 hover:bg-slate-800"
+                        disabled={busyActionId === ord.id}
+                        leftIcon={<RotateCcw className="w-3 h-3" />}
+                        onClick={() => handleFixOrderStatus(ord.id, 'READY_FOR_HANDOVER')}
+                      >
+                        Undo to Pass
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="text-[11px] py-1 px-2.5"
+                        onClick={() => setSelectedOrderForModal(ord)}
+                      >
+                        Details
                       </Button>
                     </div>
                   </div>
@@ -1416,11 +1655,30 @@ export const WaiterDashboard: React.FC = () => {
                           </div>
                         ))}
                       </div>
-                      <div className="flex items-center justify-between pt-1 border-t border-slate-800 font-bold">
-                        <span className="text-slate-400">Total:</span>
-                        <span className="text-green-400 font-mono">
-                          {formatCurrency(ord.total_amount)}
-                        </span>
+                      <div className="flex items-center justify-between pt-1.5 border-t border-slate-800 font-bold gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-400">Total:</span>
+                          <span className="text-green-400 font-mono">
+                            {formatCurrency(ord.total_amount)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-slate-400 font-semibold">Fix Status:</span>
+                          <select
+                            value={ord.status}
+                            disabled={busyActionId === ord.id}
+                            onChange={(e) => handleFixOrderStatus(ord.id, e.target.value as OrderStatus)}
+                            className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white font-semibold"
+                          >
+                            <option value="PLACED">Placed</option>
+                            <option value="ACCEPTED">Accepted</option>
+                            <option value="PREPARING">Preparing</option>
+                            <option value="READY_FOR_HANDOVER">Ready at Pass</option>
+                            <option value="PICKED_UP">Picked Up</option>
+                            <option value="SERVED">Served</option>
+                            <option value="COMPLETED">Completed</option>
+                          </select>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -1464,16 +1722,22 @@ export const WaiterDashboard: React.FC = () => {
                   size="sm"
                   variant="primary"
                   className="text-xs"
-                  onClick={() => {
-                    tableOrders.forEach((o) => {
-                      if (o.status === 'READY' || (o.status as any) === 'READY_FOR_HANDOVER' || o.status === 'PICKED_UP') {
-                        handleMarkServed(o.id);
-                      }
-                    });
-                    setActionFeedback({
-                      type: 'success',
-                      message: `Marked ready food delivered for Table ${selectedTable.table_number}.`,
-                    });
+                  onClick={async () => {
+                    const targets = tableOrders.filter(
+                      (o) =>
+                        o.status === 'READY' ||
+                        (o.status as string) === 'READY_FOR_HANDOVER' ||
+                        o.status === 'PICKED_UP'
+                    );
+                    for (const o of targets) {
+                      await handleMarkServed(o.id);
+                    }
+                    if (targets.length === 0) {
+                      setActionFeedback({
+                        type: 'success',
+                        message: `No pending ready orders on Table ${selectedTable.table_number}. Use "Fix Status" above to adjust any order.`,
+                      });
+                    }
                   }}
                 >
                   Mark Food Delivered
@@ -1498,39 +1762,73 @@ export const WaiterDashboard: React.FC = () => {
                 )}
 
                 {selectedTable.status === 'CLEANING' && (
-                  <Button
-                    size="sm"
-                    variant="success"
-                    className="text-xs font-bold"
-                    leftIcon={<Brush className="w-3.5 h-3.5" />}
-                    onClick={() => {
-                      handleMarkTableCleanedAction(selectedTable.id);
-                      setActionFeedback({
-                        type: 'success',
-                        message: `Table ${selectedTable.table_number} is now Cleaned & Available for new guests.`,
-                      });
-                    }}
-                  >
-                    Confirm Cleaned & Ready (Available)
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant="success"
+                      className="text-xs font-bold"
+                      leftIcon={<Brush className="w-3.5 h-3.5" />}
+                      onClick={() => {
+                        handleMarkTableCleanedAction(selectedTable.id);
+                        setActionFeedback({
+                          type: 'success',
+                          message: `Table ${selectedTable.table_number} is now Cleaned & Available for new guests.`,
+                        });
+                      }}
+                    >
+                      Confirm Cleaned & Ready (Available)
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-xs border-amber-700 text-amber-300 hover:bg-amber-950/40"
+                      leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+                      onClick={() => {
+                        handleUpdateTableStatus(selectedTable.id, 'OCCUPIED');
+                        setActionFeedback({
+                          type: 'success',
+                          message: `Table ${selectedTable.table_number} reverted to OCCUPIED.`,
+                        });
+                      }}
+                    >
+                      Undo: Revert to Occupied
+                    </Button>
+                  </>
                 )}
 
                 {selectedTable.status !== 'OCCUPIED' && selectedTable.status !== 'CLEANING' && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="text-xs border-purple-800 text-purple-300 hover:bg-purple-950/60"
-                    leftIcon={<Brush className="w-3 h-3" />}
-                    onClick={() => {
-                      handleMarkTableCleanedAction(selectedTable.id);
-                      setActionFeedback({
-                        type: 'success',
-                        message: `Table ${selectedTable.table_number} is now marked Available.`,
-                      });
-                    }}
-                  >
-                    Reset to Available
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-xs border-purple-800 text-purple-300 hover:bg-purple-950/60"
+                      leftIcon={<Brush className="w-3 h-3" />}
+                      onClick={() => {
+                        handleMarkTableCleanedAction(selectedTable.id);
+                        setActionFeedback({
+                          type: 'success',
+                          message: `Table ${selectedTable.table_number} is now marked Available.`,
+                        });
+                      }}
+                    >
+                      Reset to Available
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-xs border-amber-700 text-amber-300 hover:bg-amber-950/40"
+                      leftIcon={<RotateCcw className="w-3 h-3" />}
+                      onClick={() => {
+                        handleUpdateTableStatus(selectedTable.id, 'OCCUPIED');
+                        setActionFeedback({
+                          type: 'success',
+                          message: `Table ${selectedTable.table_number} set to OCCUPIED.`,
+                        });
+                      }}
+                    >
+                      Set Table Occupied
+                    </Button>
+                  </>
                 )}
               </div>
             </div>

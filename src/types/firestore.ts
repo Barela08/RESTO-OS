@@ -115,6 +115,8 @@ export interface FirestoreUser {
   isActive: boolean;
   status?: 'active' | 'inactive' | 'deactivated';
   permissions?: string[];
+  customRoleId?: string;
+  customRoleName?: string;
   lastLoginAt?: Timestamp | FieldValue | string;
   createdAt: Timestamp | FieldValue | string;
   updatedAt?: Timestamp | FieldValue | string;

@@ -517,6 +517,63 @@
         "required": ["orderId", "orderCode", "restaurantId", "items", "itemCount", "subtotal", "cgstAmount", "sgstAmount", "deliveryFee", "totalAmount", "paymentMethod", "paymentReference", "paymentStatus", "customerName", "mobileNumber", "fulfillmentType", "deliveryAddress", "city", "pincode", "status"]
       },
       "description": "Online delivery and pickup orders placed from the public website compact ordering drawer"
+    },
+    "inventoryItems": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "itemId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "name": { "type": "string" },
+          "sku": { "type": "string" },
+          "unit": { "type": "string" },
+          "currentStock": { "type": "number" },
+          "minStockAlert": { "type": "number" },
+          "costPerUnit": { "type": "number" },
+          "supplierId": { "type": "string" },
+          "isActive": { "type": "boolean" }
+        },
+        "required": ["itemId", "restaurantId", "name", "unit", "currentStock", "minStockAlert", "costPerUnit"]
+      },
+      "description": "Restaurant pantry and kitchen inventory stock ledger with full CRUD management"
+    },
+    "qrScanLogs": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "scanId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "tableId": { "type": "string" },
+          "tableNumber": { "type": "string" },
+          "floorArea": { "type": "string" },
+          "locationLabel": { "type": "string" },
+          "deviceId": { "type": "string" },
+          "maskedDeviceId": { "type": "string" },
+          "deviceType": { "type": "string" },
+          "browserInfo": { "type": "string" },
+          "status": { "type": "string", "enum": ["ALLOWED", "REPEAT_SCAN", "SUSPENDED", "BLOCKED", "INVALID"] },
+          "tokenHashPrefix": { "type": "string" },
+          "scannedAt": { "type": "string" }
+        },
+        "required": ["scanId", "restaurantId", "tableId", "tableNumber", "floorArea", "deviceId", "maskedDeviceId", "status", "scannedAt"]
+      },
+      "description": "Immutable table QR scan analytics and device access logs"
+    },
+    "staffRoles": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "roleId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "baseRole": { "type": "string", "enum": ["waiter", "kitchen", "counter", "admin"] },
+          "permissions": { "type": "array" },
+          "createdBy": { "type": "string" }
+        },
+        "required": ["roleId", "restaurantId", "name", "baseRole", "permissions"]
+      },
+      "description": "Custom staff role templates and granular permission sets"
     }
   },
   "firestore": {
@@ -549,6 +606,9 @@
     "/tableReservations/{reservationId}": { "schema": "tableReservations", "description": "Table booking requests and approval workflow" },
     "/contactMessages/{messageId}": { "schema": "contactMessages", "description": "Private customer contact inquiries" },
     "/customerReviews/{reviewId}": { "schema": "customerReviews", "description": "Owner-moderated genuine customer reviews" },
-    "/onlineOrders/{orderId}": { "schema": "onlineOrders", "description": "Payment-first online delivery and pickup orders" }
+    "/onlineOrders/{orderId}": { "schema": "onlineOrders", "description": "Payment-first online delivery and pickup orders" },
+    "/inventoryItems/{itemId}": { "schema": "inventoryItems", "description": "Kitchen ingredient inventory and stock thresholds" },
+    "/qrScanLogs/{scanId}": { "schema": "qrScanLogs", "description": "Table QR scan counts, floor locations, and device audit logs" },
+    "/staffRoles/{roleId}": { "schema": "staffRoles", "description": "Custom staff role definitions and permission matrices" }
   }
 }

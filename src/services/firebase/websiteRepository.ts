@@ -812,6 +812,17 @@ class WebsiteRepositoryService {
     input: ReservationInput,
     content: RestaurantWebsiteContent
   ): Promise<TableReservation> {
+    const { abuseProtectionService } = await import('../abuseProtectionService');
+    const deviceId = abuseProtectionService.getOrCreateAppDeviceId();
+    await abuseProtectionService.fetchRemoteRestrictionForCustomer(restaurantId, deviceId).catch(() => null);
+    const restriction = abuseProtectionService.getActiveRestriction(restaurantId, deviceId);
+    if (restriction.blocked || restriction.temporarilyRestricted) {
+      throw new Error(
+        restriction.message ||
+          'Table booking is currently restricted on this device. Please call the restaurant directly.'
+      );
+    }
+
     const existingLocal = readLocal<TableReservation[]>(STORAGE_KEYS.reservations, []).filter(
       (r) => r.restaurantId === restaurantId
     );
@@ -862,7 +873,7 @@ class WebsiteRepositoryService {
       }
     }
 
-    // Notify Owner & authorized staff through the existing notification pipeline
+    // Notify Owner, Admin & Counter (not Kitchen directly)
     try {
       await notificationEventService.emitPersistentEvent({
         restaurantId,
@@ -872,7 +883,7 @@ class WebsiteRepositoryService {
         title: `New Table Reservation (${reservationCode})`,
         body: `${record.fullName} requested a table for ${record.guestCount} on ${record.reservationDate} at ${record.reservationTime} (Phone UNVERIFIED).`,
         tableNumber: `RES-${record.guestCount}G`,
-        clickAction: '/owner/website',
+        clickAction: '/admin/website-orders',
       });
     } catch {
       // Non-blocking notification
@@ -975,6 +986,24 @@ class WebsiteRepositoryService {
     }
 
     return updated;
+  }
+
+  public async deleteReservation(reservationId: string): Promise<void> {
+    const local = readLocal<TableReservation[]>(STORAGE_KEYS.reservations, []);
+    writeLocal(
+      STORAGE_KEYS.reservations,
+      local.filter((r) => r.reservationId !== reservationId)
+    );
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await deleteDoc(doc(db, 'tableReservations', reservationId));
+      } catch (err) {
+        console.warn('[WebsiteRepository] Failed to delete reservation in Firestore:', err);
+        throw err;
+      }
+    }
   }
 
   // ==================================================================
@@ -1212,6 +1241,17 @@ class WebsiteRepositoryService {
     cgstRate?: number;
     sgstRate?: number;
   }): Promise<OnlineOrder> {
+    const { abuseProtectionService } = await import('../abuseProtectionService');
+    const deviceId = abuseProtectionService.getOrCreateAppDeviceId();
+    await abuseProtectionService.fetchRemoteRestrictionForCustomer(params.restaurantId, deviceId).catch(() => null);
+    const restriction = abuseProtectionService.getActiveRestriction(params.restaurantId, deviceId);
+    if (restriction.blocked || restriction.temporarilyRestricted) {
+      throw new Error(
+        restriction.message ||
+          'Online ordering is currently restricted on this device. Please contact the restaurant counter.'
+      );
+    }
+
     const totals = calculateOnlineOrderTotals(
       params.items,
       params.cgstRate ?? 2.5,
@@ -1281,16 +1321,17 @@ class WebsiteRepositoryService {
       }
     }
 
+    // Route online orders to Counter / Admin / Owner for verification BEFORE Kitchen
     try {
       await notificationEventService.emitPersistentEvent({
         restaurantId: params.restaurantId,
-        eventType: 'NEW_ORDER',
-        recipientRole: 'owner',
-        recipientRoles: ['owner', 'admin', 'counter', 'kitchen'],
+        eventType: 'ORDER_CONFIRMATION_NEEDED',
+        recipientRole: 'counter',
+        recipientRoles: ['owner', 'admin', 'counter'],
         title: `New Online Order (${orderCode})`,
-        body: `${record.customerName} placed an online ${record.fulfillmentType.toLowerCase()} order (${record.itemCount} items · ₹${record.totalAmount.toFixed(0)} · Ref: ${record.paymentReference}).`,
+        body: `${record.customerName} placed an online ${record.fulfillmentType.toLowerCase()} order (${record.itemCount} items · ₹${record.totalAmount.toFixed(0)} · Ref: ${record.paymentReference}). Confirm at Counter before kitchen prep.`,
         tableNumber: record.fulfillmentType === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
-        clickAction: '/owner/website',
+        clickAction: '/admin/website-orders',
       });
     } catch {
       // Non-blocking notification
@@ -1417,6 +1458,24 @@ class WebsiteRepositoryService {
     }
 
     return updated;
+  }
+
+  public async deleteOnlineOrder(orderId: string): Promise<void> {
+    const local = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []);
+    writeLocal(
+      STORAGE_KEYS.onlineOrders,
+      local.filter((o) => o.orderId !== orderId)
+    );
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await deleteDoc(doc(db, 'onlineOrders', orderId));
+      } catch (err) {
+        console.warn('[WebsiteRepository] Failed to delete online order in Firestore:', err);
+        throw err;
+      }
+    }
   }
 }
 

@@ -274,9 +274,53 @@ service cloud.firestore {
              isValidOptionalString('displayName', 1, 100) &&
              (!('status' in data) || data.status in ['active', 'inactive', 'deactivated']) &&
              (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 50)) &&
+             isValidOptionalString('customRoleId', 0, 80) &&
+             isValidOptionalString('customRoleName', 0, 100) &&
              isValidOptionalString('username', 1, 50) &&
              isValidOptionalString('phone', 0, 25) &&
              isValidOptionalString('employeeId', 1, 50);
+    }
+
+    function isValidStaffRole(data) {
+      return hasRequiredFields(['roleId', 'restaurantId', 'name', 'baseRole', 'permissions']) &&
+             data.roleId is string && data.roleId.size() > 0 && data.roleId.size() <= 80 &&
+             data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 80 &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 80 &&
+             data.baseRole in ['waiter', 'kitchen', 'counter', 'admin'] &&
+             data.permissions is list && data.permissions.size() > 0 && data.permissions.size() <= 50 &&
+             isValidOptionalString('description', 0, 240) &&
+             isValidOptionalString('createdBy', 0, 100);
+    }
+
+    function isValidInventoryItem(data) {
+      return hasRequiredFields(['itemId', 'restaurantId', 'name', 'unit', 'currentStock', 'minStockAlert', 'costPerUnit']) &&
+             data.itemId is string && data.itemId.size() > 0 && data.itemId.size() <= 80 &&
+             data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 80 &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+             data.unit is string && data.unit.size() > 0 && data.unit.size() <= 30 &&
+             data.currentStock is number && data.currentStock >= 0 && data.currentStock <= 1000000 &&
+             data.minStockAlert is number && data.minStockAlert >= 0 && data.minStockAlert <= 1000000 &&
+             data.costPerUnit is number && data.costPerUnit >= 0 && data.costPerUnit <= 1000000 &&
+             isValidOptionalString('sku', 0, 60) &&
+             isValidOptionalString('supplierId', 0, 80) &&
+             (!('isActive' in data) || data.isActive is bool);
+    }
+
+    function isValidQRScanLog(data) {
+      return hasRequiredFields(['scanId', 'restaurantId', 'tableId', 'tableNumber', 'floorArea', 'deviceId', 'maskedDeviceId', 'status', 'scannedAt']) &&
+             data.scanId is string && data.scanId.size() > 0 && data.scanId.size() <= 120 &&
+             data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 80 &&
+             data.tableId is string && data.tableId.size() > 0 && data.tableId.size() <= 120 &&
+             data.tableNumber is string && data.tableNumber.size() > 0 && data.tableNumber.size() <= 60 &&
+             data.floorArea is string && data.floorArea.size() > 0 && data.floorArea.size() <= 100 &&
+             data.deviceId is string && data.deviceId.size() > 0 && data.deviceId.size() <= 120 &&
+             data.maskedDeviceId is string && data.maskedDeviceId.size() > 0 && data.maskedDeviceId.size() <= 60 &&
+             data.status in ['ALLOWED', 'REPEAT_SCAN', 'SUSPENDED', 'BLOCKED', 'INVALID'] &&
+             data.scannedAt is string && data.scannedAt.size() >= 10 && data.scannedAt.size() <= 60 &&
+             isValidOptionalString('locationLabel', 0, 120) &&
+             isValidOptionalString('deviceType', 0, 40) &&
+             isValidOptionalString('browserInfo', 0, 60) &&
+             isValidOptionalString('tokenHashPrefix', 0, 32);
     }
 
     function isValidStaff(data) {
@@ -424,26 +468,26 @@ service cloud.firestore {
 
     function isValidOrderStatusHistory(data) {
       return hasRequiredFields(['historyId', 'orderId', 'restaurantId', 'previousStatus', 'newStatus']) &&
-             data.historyId is string && data.historyId.size() > 0 && data.historyId.size() <= 60 &&
-             data.orderId is string && data.orderId.size() > 0 && data.orderId.size() <= 60 &&
-             data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 50 &&
-             data.previousStatus is string && data.previousStatus.size() <= 30 &&
-             data.newStatus is string && data.newStatus.size() <= 30 &&
-             isValidOptionalString('changedByUserId', 1, 128) &&
-             isValidOptionalString('changedByRole', 1, 30) &&
+             data.historyId is string && data.historyId.size() > 0 && data.historyId.size() <= 128 &&
+             data.orderId is string && data.orderId.size() > 0 && data.orderId.size() <= 128 &&
+             data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 128 &&
+             data.previousStatus is string && data.previousStatus.size() <= 40 &&
+             data.newStatus is string && data.newStatus.size() <= 40 &&
+             isValidOptionalString('changedByUserId', 0, 128) &&
+             isValidOptionalString('changedByRole', 0, 40) &&
              isValidOptionalString('reason', 0, 300);
     }
 
     function isValidKitchenTicket(data) {
       return hasRequiredFields(['ticketId', 'restaurantId', 'orderId', 'stationId', 'tableNumber', 'status']) &&
-             data.ticketId is string && data.ticketId.size() > 0 && data.ticketId.size() <= 60 &&
-             data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 50 &&
-             data.orderId is string && data.orderId.size() > 0 && data.orderId.size() <= 60 &&
-             data.stationId is string && data.stationId.size() > 0 && data.stationId.size() <= 50 &&
-             data.tableNumber is string && data.tableNumber.size() > 0 && data.tableNumber.size() <= 20 &&
-             data.status in ['NEW', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER', 'PICKED_UP', 'SERVED', 'HANDED_OVER', 'REJECTED'] &&
-             isValidOptionalString('stationName', 1, 100) &&
-             isValidOptionalString('ticketNumber', 1, 30);
+             data.ticketId is string && data.ticketId.size() > 0 && data.ticketId.size() <= 128 &&
+             data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 128 &&
+             data.orderId is string && data.orderId.size() > 0 && data.orderId.size() <= 128 &&
+             data.stationId is string && data.stationId.size() > 0 && data.stationId.size() <= 128 &&
+             data.tableNumber is string && data.tableNumber.size() > 0 && data.tableNumber.size() <= 60 &&
+             data.status in ['NEW', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER', 'PICKED_UP', 'SERVED', 'HANDED_OVER', 'REJECTED', 'CANCELLED'] &&
+             isValidOptionalString('stationName', 0, 100) &&
+             isValidOptionalString('ticketNumber', 0, 60);
     }
 
     function isValidKitchenTicketItem(data) {
@@ -722,8 +766,14 @@ service cloud.firestore {
 
     // 4. Staff Roles & Role Permissions
     match /staffRoles/{roleId} {
-      allow read: if isStaff();
-      allow write: if isOwnerOrAdmin();
+      allow read: if isStaff() && (!('restaurantId' in resource.data) || isStaffOf(resource.data.restaurantId));
+      allow create: if isOwnerOrAdminOf(request.resource.data.restaurantId) &&
+                       isValidStaffRole(request.resource.data) &&
+                       request.resource.data.roleId == roleId;
+      allow update: if isOwnerOrAdminOf(resource.data.restaurantId) &&
+                       isValidStaffRole(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['roleId', 'restaurantId']);
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
     match /rolePermissions/{permissionId} {
@@ -858,11 +908,17 @@ service cloud.firestore {
                        request.resource.data.status in ['PENDING_CONFIRMATION', 'NEW', 'PLACED'] &&
                        request.resource.data.paymentStatus == 'UNPAID';
 
-      // Staff confirm/reject/re-assign/update orders; price fields remain immutable; only Counter/Owner/Admin update paymentStatus
+      // Staff confirm/reject/re-assign/update/undo orders; price fields remain immutable; only Counter/Owner/Admin update paymentStatus
       allow update: if (
+                         isStaffOf(resource.data.restaurantId) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'rejectionReason', 'specialNotes', 'customerName', 'customerPhone', 'assignedWaiterId', 'assignedWaiterName', 'updatedAt']) &&
+                         request.resource.data.status in ['PENDING_CONFIRMATION', 'NEW', 'PLACED', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER', 'PICKED_UP', 'SERVED', 'PAYMENT_PENDING', 'COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED']
+                       ) ||
+                       (
                          (isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId)) &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentStatus', 'paidAmount', 'balanceDue', 'updatedAt']) &&
-                         request.resource.data.paymentStatus in ['UNPAID', 'PARTIALLY_PAID', 'PAID', 'REFUNDED', 'FAILED'] &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentStatus', 'paidAmount', 'balanceDue', 'status', 'specialNotes', 'customerName', 'customerPhone', 'rejectionReason', 'updatedAt']) &&
+                         (!('paymentStatus' in request.resource.data) || request.resource.data.paymentStatus in ['UNPAID', 'PARTIALLY_PAID', 'PAID', 'REFUNDED', 'FAILED']) &&
+                         (!('status' in request.resource.data) || request.resource.data.status in ['PENDING_CONFIRMATION', 'NEW', 'PLACED', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER', 'PICKED_UP', 'SERVED', 'PAYMENT_PENDING', 'COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED']) &&
                          (!('paidAmount' in request.resource.data) || request.resource.data.paidAmount == null || (request.resource.data.paidAmount is number && request.resource.data.paidAmount >= 0)) &&
                          (!('balanceDue' in request.resource.data) || request.resource.data.balanceDue == null || (request.resource.data.balanceDue is number && request.resource.data.balanceDue >= 0))
                        ) ||
@@ -876,7 +932,7 @@ service cloud.firestore {
                          )
                        );
 
-      allow delete: if false; // Orders cannot be deleted; cancel/reject/expire status required
+      allow delete: if isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
     // 11. Order Items (Atomic item entries)
@@ -887,7 +943,7 @@ service cloud.firestore {
                      (resource.data.orderId is string && resource.data.orderId.size() > 0 && request.query.limit <= 200);
       allow create: if isValidOrderItem(request.resource.data);
       allow update: if false; // Order items are strictly immutable once placed
-      allow delete: if false;
+      allow delete: if isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
     // 12. Order Status Audit History
@@ -895,7 +951,7 @@ service cloud.firestore {
       allow read: if isStaffOf(resource.data.restaurantId);
       allow create: if isValidOrderStatusHistory(request.resource.data);
       allow update: if false; // Append-only audit
-      allow delete: if false;
+      allow delete: if isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
     // 13. Kitchen Fulfillment Tickets
@@ -916,15 +972,19 @@ service cloud.firestore {
                          )
                        );
 
-      // Status updates partitioned by staff role: kitchen staff prepare, waiters handover/serve
-      allow update: if isValidKitchenTicket(request.resource.data) &&
-                       areImmutableFieldsUnchanged(['ticketId', 'restaurantId', 'orderId', 'stationId', 'createdAt']) &&
+      // Staff lifecycle transitions & undo/corrections (Kitchen handover, Waiter pickup/serve, Admin/Counter fixes)
+      allow update: if (
+                         isStaffOf(resource.data.restaurantId) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'prepStartedAt', 'readyAt', 'handedOverAt', 'rejectionReason', 'updatedAt']) &&
+                         request.resource.data.status in ['NEW', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER', 'PICKED_UP', 'SERVED', 'HANDED_OVER', 'REJECTED', 'CANCELLED']
+                       ) ||
                        (
-                         ((isKitchenOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId)) && request.resource.data.status in ['ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER', 'REJECTED']) ||
-                         ((isWaiterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId)) && request.resource.data.status in ['PICKED_UP', 'SERVED', 'HANDED_OVER'])
+                         isValidKitchenTicket(request.resource.data) &&
+                         isStaffOf(resource.data.restaurantId) &&
+                         areImmutableFieldsUnchanged(['ticketId', 'restaurantId', 'orderId', 'stationId', 'createdAt'])
                        );
 
-      allow delete: if false;
+      allow delete: if isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
     match /kitchenTicketItems/{ticketItemId} {
@@ -1024,8 +1084,8 @@ service cloud.firestore {
 
       allow update: if (
                          (isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId)) &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidAmount', 'balanceDue', 'status', 'paidAt', 'updatedAt']) &&
-                         request.resource.data.status in ['DRAFT', 'ISSUED', 'PARTIALLY_PAID', 'PAID', 'CANCELLED'] &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paidAmount', 'balanceDue', 'status', 'paidAt', 'paymentMethod', 'transactionReference', 'customerName', 'customerPhone', 'updatedAt']) &&
+                         (!('status' in request.resource.data) || request.resource.data.status in ['DRAFT', 'ISSUED', 'PARTIALLY_PAID', 'PAID', 'CANCELLED']) &&
                          (!('paidAmount' in request.resource.data) || (request.resource.data.paidAmount is number && request.resource.data.paidAmount >= 0)) &&
                          (!('balanceDue' in request.resource.data) || (request.resource.data.balanceDue is number && request.resource.data.balanceDue >= 0))
                        ) ||
@@ -1035,10 +1095,10 @@ service cloud.firestore {
                          areImmutableFieldsUnchanged(['invoiceId', 'restaurantId', 'tableSessionId', 'createdAt'])
                        );
 
-      allow delete: if false; // Invoices are tax compliance records; cancellation allowed only via status update
+      allow delete: if isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
-    // 19. Payments (Customer may initiate PENDING/PROCESSING only; Counter/Admin marks PAID)
+    // 19. Payments (Customer may initiate PENDING/PROCESSING only; Counter/Admin manages settlements & corrections)
     match /payments/{paymentId} {
       allow get: if isCounterOf(resource.data.restaurantId) ||
                     isOwnerOrAdminOf(resource.data.restaurantId) ||
@@ -1056,17 +1116,26 @@ service cloud.firestore {
                           request.resource.data.tableSessionId.size() > 0)
                        );
 
-      // Once marked PAID, payment record is strictly immutable!
-      allow update: if isValidPayment(request.resource.data) &&
-                       resource.data.status != 'PAID' &&
-                       areImmutableFieldsUnchanged(['paymentId', 'restaurantId', 'tableSessionId', 'amount', 'paymentMethod']) &&
+      // Counter/Owner/Admin may correct payment amount/method/status/ref; customers may only keep PENDING/PROCESSING
+      allow update: if (
+                         (isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId)) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['amount', 'paymentMethod', 'status', 'transactionReference', 'cashTenderedAmount', 'cashChangeAmount', 'notes', 'verifiedByUserId', 'completedAt', 'updatedAt']) &&
+                         (!('amount' in request.resource.data) || (request.resource.data.amount is number && request.resource.data.amount > 0)) &&
+                         (!('paymentMethod' in request.resource.data) || request.resource.data.paymentMethod in ['CASH', 'UPI', 'CARD', 'RAZORPAY', 'ONLINE']) &&
+                         (!('status' in request.resource.data) || request.resource.data.status in ['PENDING', 'PROCESSING', 'PARTIALLY_PAID', 'PAID', 'FAILED', 'REFUNDED', 'CANCELLED'])
+                       ) ||
                        (
-                         isCounterOf(resource.data.restaurantId) ||
-                         isOwnerOrAdminOf(resource.data.restaurantId) ||
-                         (resource.data.status in ['PENDING', 'PROCESSING'] && request.resource.data.status in ['PENDING', 'PROCESSING'])
+                         isValidPayment(request.resource.data) &&
+                         resource.data.status != 'PAID' &&
+                         areImmutableFieldsUnchanged(['paymentId', 'restaurantId', 'tableSessionId', 'amount', 'paymentMethod']) &&
+                         (
+                           isCounterOf(resource.data.restaurantId) ||
+                           isOwnerOrAdminOf(resource.data.restaurantId) ||
+                           (resource.data.status in ['PENDING', 'PROCESSING'] && request.resource.data.status in ['PENDING', 'PROCESSING'])
+                         )
                        );
 
-      allow delete: if false; // Financial payments cannot be deleted
+      allow delete: if isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
     // 19b. Customer UPI Verification Requests (Verified at Cash Counter)
@@ -1083,19 +1152,17 @@ service cloud.firestore {
 
       allow update: if (
                          (isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId)) &&
-                         resource.data.status == 'PENDING' &&
-                         request.resource.data.status in ['APPROVED', 'REJECTED'] &&
+                         request.resource.data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'verifiedBy', 'verifierName', 'verifiedAt', 'rejectionReason'])
                        ) ||
                        (
                          isValidPaymentVerificationRequest(request.resource.data) &&
                          (isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId)) &&
-                         resource.data.status == 'PENDING' &&
-                         request.resource.data.status in ['APPROVED', 'REJECTED'] &&
+                         request.resource.data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
                          areImmutableFieldsUnchanged(['requestId', 'restaurantId', 'paymentId', 'tableSessionId', 'transactionReference', 'submittedAmount', 'submittedAt'])
                        );
 
-      allow delete: if false;
+      allow delete: if isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
     // 19c. Repeat Table QR Scan Requests (Handled at Cash Counter)
@@ -1419,7 +1486,7 @@ service cloud.firestore {
                        isValidTableReservation(request.resource.data) &&
                        areImmutableFieldsUnchanged(['reservationId', 'reservationCode', 'restaurantId', 'fullName', 'mobileNumber', 'createdAt']);
 
-      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId) || isCounterOf(resource.data.restaurantId);
     }
 
     // 30. Public Contact Inquiries (Write-only for public visitors, Staff-only read/manage)
@@ -1478,6 +1545,27 @@ service cloud.firestore {
                          'createdAt'
                        ]);
 
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId) || isCounterOf(resource.data.restaurantId);
+    }
+
+    // 33. Kitchen Inventory & Stock Management (Staff read, Owner/Admin full CRUD)
+    match /inventoryItems/{itemId} {
+      allow read: if isStaffOf(resource.data.restaurantId);
+      allow create: if isOwnerOrAdminOf(request.resource.data.restaurantId) &&
+                       isValidInventoryItem(request.resource.data) &&
+                       request.resource.data.itemId == itemId;
+      allow update: if isOwnerOrAdminOf(resource.data.restaurantId) &&
+                       isValidInventoryItem(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['itemId', 'restaurantId']);
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
+    }
+
+    // 34. Table QR Scan Analytics & Device Logs (Public bounded create on scan, Owner/Admin read & cleanup)
+    match /qrScanLogs/{scanId} {
+      allow read: if isOwnerOrAdminOf(resource.data.restaurantId);
+      allow create: if isValidQRScanLog(request.resource.data) &&
+                       request.resource.data.scanId == scanId;
+      allow update: if false;
       allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
     }
 

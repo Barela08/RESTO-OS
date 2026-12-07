@@ -12,6 +12,8 @@ import { isFirebaseConfigured } from '../lib/firebase';
 import { TableRepository } from '../services/firebase/tableRepository';
 import { notificationEventService } from '../services/firebase/notificationEventService';
 import { deviceRegistrationService } from '../services/firebase/deviceRegistrationService';
+import { abuseProtectionService } from '../services/abuseProtectionService';
+import { qrScanAnalyticsService } from '../services/qrScanAnalyticsService';
 
 interface SessionState {
   currentSession: TableSession | null;
@@ -202,6 +204,38 @@ export const useSessionStore = create<SessionState>((set, get) => {
             updated_at: new Date().toISOString(),
           };
 
+          const deviceId = abuseProtectionService.getOrCreateAppDeviceId();
+          await abuseProtectionService
+            .fetchRemoteRestrictionForCustomer(liveTable.restaurant_id, deviceId)
+            .catch(() => null);
+          const restriction = abuseProtectionService.getActiveRestriction(liveTable.restaurant_id, deviceId);
+
+          qrScanAnalyticsService
+            .recordScan({
+              restaurantId: liveTable.restaurant_id,
+              tableId: liveTable.id,
+              tableNumber: liveTable.table_number,
+              floorArea: liveTable.floor_area,
+              tokenHash,
+              deviceId,
+              status: restriction.blocked
+                ? 'BLOCKED'
+                : restriction.temporarilyRestricted
+                ? 'SUSPENDED'
+                : 'ALLOWED',
+            })
+            .catch(() => {});
+
+          if (restriction.blocked || restriction.temporarilyRestricted) {
+            return {
+              valid: false,
+              errorCode: restriction.blocked ? 'DEVICE_BLOCKED' : 'DEVICE_SUSPENDED',
+              message:
+                restriction.message ||
+                'This device has been suspended or blocked from ordering at this restaurant. Please speak with staff at the counter.',
+            };
+          }
+
           if (liveTable.status === 'CLEANING') {
             return {
               valid: false,
@@ -332,6 +366,39 @@ export const useSessionStore = create<SessionState>((set, get) => {
           errorCode: result.errorCode,
           message: result.message,
         };
+      }
+
+      if (result.table) {
+        const deviceId = abuseProtectionService.getOrCreateAppDeviceId();
+        const restriction = abuseProtectionService.getActiveRestriction(
+          result.table.restaurant_id,
+          deviceId
+        );
+        qrScanAnalyticsService
+          .recordScan({
+            restaurantId: result.table.restaurant_id,
+            tableId: result.table.id,
+            tableNumber: result.table.table_number,
+            floorArea: result.table.floor_area,
+            tokenHash,
+            deviceId,
+            status: restriction.blocked
+              ? 'BLOCKED'
+              : restriction.temporarilyRestricted
+              ? 'SUSPENDED'
+              : 'ALLOWED',
+          })
+          .catch(() => {});
+
+        if (restriction.blocked || restriction.temporarilyRestricted) {
+          return {
+            valid: false,
+            errorCode: restriction.blocked ? 'DEVICE_BLOCKED' : 'DEVICE_SUSPENDED',
+            message:
+              restriction.message ||
+              'This device has been suspended or blocked from ordering at this restaurant. Please speak with staff at the counter.',
+          };
+        }
       }
 
       if (result.isRepeatScan && result.session) {

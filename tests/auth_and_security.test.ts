@@ -350,8 +350,8 @@ describe('RESTO OS - Authentication, RBAC, Session Security & Customer Auto-Reco
     const counterProfile = dbAdapter.getProfiles().find(p => p.username === 'counter');
     dbAdapter.adminResetStaffPassword(ownerProfile!.id, counterProfile!.id, 'NewCounter@2026!');
 
-    // 4. Role changed event
-    dbAdapter.updateStaffRole('owner', counterProfile!.id, 'admin');
+    // 4. Role changed event (respecting Single Admin Policy)
+    dbAdapter.updateStaffRole('owner', counterProfile!.id, 'kitchen');
 
     // 5. Staff deactivated event
     dbAdapter.updateStaffStatus('owner', counterProfile!.id, false);
