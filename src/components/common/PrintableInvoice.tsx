@@ -32,10 +32,11 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   const [isExporting, setIsExporting] = useState(false);
 
   const handlePrint = () => {
-    window.print();
+    PDFInvoiceService.printInvoice(invoice, restaurant, order, onlineOrder);
   };
 
   const handleDownloadPDF = async () => {
+    if (isExporting) return;
     setIsExporting(true);
     try {
       await PDFInvoiceService.generateInvoicePDF(invoice, restaurant, order, onlineOrder);

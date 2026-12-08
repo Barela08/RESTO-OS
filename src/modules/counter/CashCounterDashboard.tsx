@@ -32,10 +32,12 @@ import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { PaymentStatusBadge, OrderStatusBadge, TableStatusBadge } from '../../components/ui/Badge';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
+import { StaffProfilePanel } from '../../components/common/StaffProfilePanel';
 import { TableDetailModal } from '../../components/common/TableDetailModal';
 import { WebsiteBookingsAndOrdersPanel } from '../../components/common/WebsiteBookingsAndOrdersPanel';
 import { CounterCustomersAndStampsPanel } from '../../components/common/CounterCustomersAndStampsPanel';
 import { CouponManagerPanel } from '../../components/common/CouponManagerPanel';
+import { PDFInvoiceService } from '../../services/pdfService';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
 import { OnlineOrder, TableReservation } from '../../types/website';
 import {
@@ -75,6 +77,9 @@ import {
   Globe,
   Phone,
   MapPin,
+  Download,
+  History,
+  User,
 } from 'lucide-react';
 
 export const CashCounterDashboard: React.FC = () => {
@@ -86,7 +91,12 @@ export const CashCounterDashboard: React.FC = () => {
   const [repeatScanRequests, setRepeatScanRequests] = useState<RepeatScanRequest[]>([]);
   const [verificationRequests, setVerificationRequests] = useState<PaymentVerificationRequest[]>([]);
   const [selectedDetailTable, setSelectedDetailTable] = useState<RestaurantTable | null>(null);
-  const [counterWorkspaceTab, setCounterWorkspaceTab] = useState<'POS' | 'CUSTOMERS_LOYALTY' | 'COUPONS' | 'WEBSITE_ORDERS'>('POS');
+  const [counterWorkspaceTab, setCounterWorkspaceTab] = useState<
+    'POS' | 'CUSTOMERS_LOYALTY' | 'COUPONS' | 'WEBSITE_ORDERS' | 'HISTORY' | 'PROFILE'
+  >('POS');
+  const [historyFilter, setHistoryFilter] = useState<'ALL' | 'INVOICES' | 'ORDERS' | 'PAYMENTS' | 'UPI'>('ALL');
+  const [historySearch, setHistorySearch] = useState<string>('');
+  const [historyDate, setHistoryDate] = useState<string>('');
   const [customersCount, setCustomersCount] = useState<number>(() => dbAdapter.getCustomers().length);
   const [liveWebsiteOnlineOrders, setLiveWebsiteOnlineOrders] = useState<OnlineOrder[]>([]);
   const [liveWebsiteReservations, setLiveWebsiteReservations] = useState<TableReservation[]>([]);
@@ -1071,7 +1081,7 @@ export const CashCounterDashboard: React.FC = () => {
     }
   };
 
-  const handleOpenBillForOrder = (ord: Order) => {
+  const getBillContextForOrder = (ord: Order) => {
     const extractedId = extractOnlineOrderId(ord.id);
     const linkedOnline =
       liveWebsiteOnlineOrders.find(
@@ -1080,11 +1090,110 @@ export const CashCounterDashboard: React.FC = () => {
           (ord.order_number && lo.orderCode === ord.order_number)
       ) || undefined;
     const inv = dbAdapter.ensureInvoiceForOrder(ord, linkedOnline, activeCounterId);
+    return { inv, linkedOnline };
+  };
+
+  const getBillContextForInvoice = (inv: Invoice) => {
+    const order = orders.find(
+      (o) =>
+        (inv.order_id && o.id === inv.order_id) ||
+        o.table_session_id === inv.table_session_id
+    );
+    const onlineOrder = liveWebsiteOnlineOrders.find(
+      (lo) =>
+        (inv.order_id && extractOnlineOrderId(inv.order_id) === lo.orderId) ||
+        `sess-web-${lo.orderId}` === inv.table_session_id
+    );
+    return { order, onlineOrder };
+  };
+
+  const handleOpenBillForOrder = (ord: Order) => {
+    const { inv, linkedOnline } = getBillContextForOrder(ord);
     setSelectedOrderForDetail(null);
     setSelectedInvoiceOrder(ord);
     setSelectedInvoiceOnlineOrder(linkedOnline || null);
     setSelectedInvoice(inv);
   };
+
+  const handleOneClickPrintOrder = (ord: Order) => {
+    const { inv, linkedOnline } = getBillContextForOrder(ord);
+    PDFInvoiceService.printInvoice(inv, restaurant, ord, linkedOnline);
+  };
+
+  const handleOneClickDownloadOrder = (ord: Order) => {
+    const { inv, linkedOnline } = getBillContextForOrder(ord);
+    void PDFInvoiceService.generateInvoicePDF(inv, restaurant, ord, linkedOnline);
+  };
+
+  const handleOneClickPrintInvoice = (inv: Invoice) => {
+    const { order, onlineOrder } = getBillContextForInvoice(inv);
+    PDFInvoiceService.printInvoice(inv, restaurant, order, onlineOrder);
+  };
+
+  const handleOneClickDownloadInvoice = (inv: Invoice) => {
+    const { order, onlineOrder } = getBillContextForInvoice(inv);
+    void PDFInvoiceService.generateInvoicePDF(inv, restaurant, order, onlineOrder);
+  };
+
+  const historyInvoices = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return invoices.filter((inv) => {
+      if (historyDate && !(inv.issued_at || '').startsWith(historyDate)) return false;
+      if (!q) return true;
+      return (
+        inv.invoice_number.toLowerCase().includes(q) ||
+        (inv.customer_name || '').toLowerCase().includes(q) ||
+        (inv.payment_method || '').toLowerCase().includes(q)
+      );
+    });
+  }, [invoices, historySearch, historyDate]);
+
+  const historyOrders = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return orders.filter((ord) => {
+      const isHistorical =
+        ord.payment_status === 'PAID' ||
+        ['SERVED', 'COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(ord.status);
+      if (!isHistorical) return false;
+      if (historyDate && !(ord.created_at || '').startsWith(historyDate)) return false;
+      if (!q) return true;
+      return (
+        (ord.order_number || '').toLowerCase().includes(q) ||
+        (ord.customer_name || '').toLowerCase().includes(q) ||
+        (ord.table?.table_number || (ord as any).table_number || '').toLowerCase().includes(q)
+      );
+    });
+  }, [orders, historySearch, historyDate]);
+
+  const historyPayments = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return payments.filter((pay) => {
+      if (historyDate && !(pay.created_at || '').startsWith(historyDate)) return false;
+      if (!q) return true;
+      const tbl = tableByIdMap.get(pay.table_id);
+      return (
+        (pay.transaction_ref || '').toLowerCase().includes(q) ||
+        (pay.payment_method || '').toLowerCase().includes(q) ||
+        (pay.payment_status || '').toLowerCase().includes(q) ||
+        (tbl?.table_number || '').toLowerCase().includes(q)
+      );
+    });
+  }, [payments, historySearch, historyDate, tableByIdMap]);
+
+  const historyUpiLogs = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return verificationRequests.filter((req) => {
+      if (req.status === 'PENDING') return false;
+      if (historyDate && !(req.submitted_at || '').startsWith(historyDate)) return false;
+      if (!q) return true;
+      return (
+        (req.order_number || '').toLowerCase().includes(q) ||
+        (req.transaction_reference || '').toLowerCase().includes(q) ||
+        (req.customer_name || '').toLowerCase().includes(q) ||
+        (req.table_number || '').toLowerCase().includes(q)
+      );
+    });
+  }, [verificationRequests, historySearch, historyDate]);
 
   // ------------------------------------------------------------------
   // Transaction Correction (Edit/Fix) & Permanent Delete Handlers
@@ -1237,6 +1346,7 @@ export const CashCounterDashboard: React.FC = () => {
       title="Cash Counter & Front Desk POS"
       subtitle="Bill Settlement, Manual UPI Verification, Cash Desk & Reward Redemption"
       activeRole="counter"
+      onProfileClick={() => setCounterWorkspaceTab('PROFILE')}
     >
       <div className="space-y-6">
         {counterFeedback && (
@@ -1366,6 +1476,32 @@ export const CashCounterDashboard: React.FC = () => {
               </span>
             )}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setCounterWorkspaceTab('HISTORY')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 ${
+              counterWorkspaceTab === 'HISTORY'
+                ? 'bg-sky-500 text-slate-950 shadow-sm'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>History ({invoices.length + payments.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCounterWorkspaceTab('PROFILE')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 ${
+              counterWorkspaceTab === 'PROFILE'
+                ? 'bg-slate-100 text-slate-950 shadow-sm'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <User className="w-3.5 h-3.5" />
+            <span>My Profile</span>
+          </button>
         </div>
 
         {counterWorkspaceTab === 'CUSTOMERS_LOYALTY' && (
@@ -1385,6 +1521,361 @@ export const CashCounterDashboard: React.FC = () => {
 
         {counterWorkspaceTab === 'WEBSITE_ORDERS' && (
           <WebsiteBookingsAndOrdersPanel theme="dark" />
+        )}
+
+        {counterWorkspaceTab === 'HISTORY' && (
+          <div className="space-y-5">
+            <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+                <div>
+                  <h3 className="font-extrabold text-sm uppercase tracking-wider text-white flex items-center gap-2">
+                    <History className="w-4 h-4 text-sky-400" />
+                    Cashier Billing &amp; Settlement History
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Complete searchable archive of tax invoices, settled/completed orders, payments, and UPI verifications
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                    <input
+                      type="date"
+                      value={historyDate}
+                      onChange={(e) => setHistoryDate(e.target.value)}
+                      className="bg-transparent text-xs text-white focus:outline-none"
+                    />
+                    {historyDate && (
+                      <button
+                        type="button"
+                        onClick={() => setHistoryDate('')}
+                        className="text-[10px] text-slate-400 hover:text-white underline"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={historySearch}
+                      onChange={(e) => setHistorySearch(e.target.value)}
+                      placeholder="Search invoice, order, UTR, guest..."
+                      className="pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500 w-56"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {(
+                  [
+                    { id: 'ALL', label: `All Records` },
+                    { id: 'INVOICES', label: `Bills & Invoices (${historyInvoices.length})` },
+                    { id: 'ORDERS', label: `Order History (${historyOrders.length})` },
+                    { id: 'PAYMENTS', label: `Payment Ledger (${historyPayments.length})` },
+                    { id: 'UPI', label: `UPI Verifications (${historyUpiLogs.length})` },
+                  ] as const
+                ).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setHistoryFilter(sub.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                      historyFilter === sub.id
+                        ? 'bg-sky-500 text-slate-950'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {(historyFilter === 'ALL' || historyFilter === 'INVOICES') && (
+              <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 space-y-3">
+                <h4 className="font-extrabold text-xs uppercase tracking-wider text-brand-purple">
+                  Tax Invoice History ({historyInvoices.length})
+                </h4>
+                {historyInvoices.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">No invoices match the current filter.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400">
+                          <th className="py-2 px-3">Invoice No</th>
+                          <th className="py-2 px-3">Customer</th>
+                          <th className="py-2 px-3">Method</th>
+                          <th className="py-2 px-3 text-right">Amount</th>
+                          <th className="py-2 px-3">Issued</th>
+                          <th className="py-2 px-3 text-right">1-Click Print &amp; PDF</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {historyInvoices.slice(0, 50).map((inv) => (
+                          <tr key={inv.id} className="hover:bg-slate-800/40">
+                            <td className="py-2.5 px-3 font-mono font-bold text-brand-purple">{inv.invoice_number}</td>
+                            <td className="py-2.5 px-3 text-slate-200">{inv.customer_name || 'Walk-in Guest'}</td>
+                            <td className="py-2.5 px-3 font-semibold text-emerald-400">{inv.payment_method}</td>
+                            <td className="py-2.5 px-3 text-right font-mono font-extrabold text-white">
+                              {formatCurrency(inv.total_amount)}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-400 font-mono">{formatDateTime(inv.issued_at)}</td>
+                            <td className="py-2.5 px-3 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  className="text-xs py-1 px-2"
+                                  leftIcon={<Printer className="w-3 h-3" />}
+                                  onClick={() => handleOneClickPrintInvoice(inv)}
+                                >
+                                  Print
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="text-xs py-1 px-2 border-slate-700 text-slate-200 hover:bg-slate-800"
+                                  leftIcon={<Download className="w-3 h-3" />}
+                                  onClick={() => handleOneClickDownloadInvoice(inv)}
+                                >
+                                  PDF
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  className="text-xs py-1 px-2"
+                                  leftIcon={<Eye className="w-3 h-3" />}
+                                  onClick={() => {
+                                    const ctx = getBillContextForInvoice(inv);
+                                    setSelectedInvoiceOrder(ctx.order || null);
+                                    setSelectedInvoiceOnlineOrder(ctx.onlineOrder || null);
+                                    setSelectedInvoice(inv);
+                                  }}
+                                >
+                                  View
+                                </Button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(historyFilter === 'ALL' || historyFilter === 'ORDERS') && (
+              <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 space-y-3">
+                <h4 className="font-extrabold text-xs uppercase tracking-wider text-amber-400">
+                  Completed &amp; Paid Orders History ({historyOrders.length})
+                </h4>
+                {historyOrders.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">No historical orders match the current filter.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400">
+                          <th className="py-2 px-3">Order #</th>
+                          <th className="py-2 px-3">Target</th>
+                          <th className="py-2 px-3">Customer</th>
+                          <th className="py-2 px-3 text-right">Total</th>
+                          <th className="py-2 px-3">Status</th>
+                          <th className="py-2 px-3">Time</th>
+                          <th className="py-2 px-3 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {historyOrders.slice(0, 50).map((ord) => (
+                          <tr key={ord.id} className="hover:bg-slate-800/40">
+                            <td className="py-2.5 px-3 font-mono font-bold text-amber-300">{ord.order_number}</td>
+                            <td className="py-2.5 px-3 text-slate-200 font-semibold">
+                              {formatOrderTargetLabel({
+                                order_id: ord.id,
+                                table_number: ord.table?.table_number || (ord as any).table_number,
+                                order_source: ord.order_source,
+                                fulfillment_type: ord.fulfillment_type,
+                              })}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-300">{ord.customer_name || 'Walk-in Guest'}</td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-white">
+                              {formatCurrency(ord.total_amount)}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center gap-1.5">
+                                <OrderStatusBadge status={ord.status} />
+                                <PaymentStatusBadge status={ord.payment_status || 'UNPAID'} />
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-400 font-mono">{formatDateTime(ord.created_at)}</td>
+                            <td className="py-2.5 px-3 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                {ord.status !== 'CANCELLED' && ord.status !== 'REJECTED' && (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="primary"
+                                      className="text-xs py-1 px-2"
+                                      leftIcon={<Printer className="w-3 h-3" />}
+                                      onClick={() => handleOneClickPrintOrder(ord)}
+                                    >
+                                      Print
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="text-xs py-1 px-2 border-slate-700 text-slate-200 hover:bg-slate-800"
+                                      leftIcon={<Download className="w-3 h-3" />}
+                                      onClick={() => handleOneClickDownloadOrder(ord)}
+                                    >
+                                      PDF
+                                    </Button>
+                                  </>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  className="text-xs py-1 px-2"
+                                  leftIcon={<Eye className="w-3 h-3" />}
+                                  onClick={() => setSelectedOrderForDetail(ord)}
+                                >
+                                  Inspect
+                                </Button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(historyFilter === 'ALL' || historyFilter === 'PAYMENTS') && (
+              <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 space-y-3">
+                <h4 className="font-extrabold text-xs uppercase tracking-wider text-emerald-400">
+                  Payment Transaction History ({historyPayments.length})
+                </h4>
+                {historyPayments.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">No payment transactions match the current filter.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400">
+                          <th className="py-2 px-3">Date &amp; Time</th>
+                          <th className="py-2 px-3">Table</th>
+                          <th className="py-2 px-3">Method</th>
+                          <th className="py-2 px-3">Ref / UTR</th>
+                          <th className="py-2 px-3 text-right">Amount</th>
+                          <th className="py-2 px-3 text-center">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {historyPayments.slice(0, 50).map((pay) => {
+                          const tbl = tableByIdMap.get(pay.table_id);
+                          return (
+                            <tr key={pay.id} className="hover:bg-slate-800/40">
+                              <td className="py-2 px-3 font-mono text-slate-400">{formatDateTime(pay.created_at)}</td>
+                              <td className="py-2 px-3 font-semibold text-white">
+                                {tbl ? `Table ${tbl.table_number}` : pay.table_session_id.substring(0, 10)}
+                              </td>
+                              <td className="py-2 px-3 font-bold text-amber-300">{pay.payment_method}</td>
+                              <td className="py-2 px-3 font-mono text-slate-400">{pay.transaction_ref || pay.notes || '—'}</td>
+                              <td className="py-2 px-3 text-right font-mono font-bold text-white">
+                                {formatCurrency(pay.amount)}
+                              </td>
+                              <td className="py-2 px-3 text-center">
+                                <PaymentStatusBadge status={pay.payment_status} />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(historyFilter === 'ALL' || historyFilter === 'UPI') && (
+              <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 space-y-3">
+                <h4 className="font-extrabold text-xs uppercase tracking-wider text-indigo-400">
+                  UPI Verification History ({historyUpiLogs.length})
+                </h4>
+                {historyUpiLogs.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">No processed UPI verifications match the current filter.</p>
+                ) : (
+                  <div className="divide-y divide-slate-800">
+                    {historyUpiLogs.slice(0, 40).map((req) => (
+                      <div key={req.id} className="py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-white">Table {req.table_number}</span>
+                          <span className="font-mono text-slate-400">{req.order_number}</span>
+                          <span className="font-mono text-amber-300">{req.transaction_reference}</span>
+                          <span className="font-bold text-emerald-400">{formatCurrency(req.submitted_amount)}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              req.status === 'APPROVED'
+                                ? 'bg-emerald-900/50 text-emerald-300'
+                                : 'bg-red-900/50 text-red-300'
+                            }`}
+                          >
+                            {req.status}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-400">{formatDateTime(req.submitted_at)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {counterWorkspaceTab === 'PROFILE' && (
+          <StaffProfilePanel
+            role="counter"
+            profile={currentProfile}
+            restaurant={restaurant}
+            stationLabel="Front Desk Billing & Cash Counter"
+            stats={[
+              {
+                label: 'Cash Register',
+                value: formatCurrency(totalCashCollected),
+                sublabel: `${pendingCashPayments.length} pending cash bills`,
+                accentClass: 'text-emerald-400',
+              },
+              {
+                label: 'Online / UPI Verified',
+                value: formatCurrency(totalOnlineCollected),
+                sublabel: `${pendingUpiVerifications.length} pending UTR checks`,
+                accentClass: 'text-brand-purple',
+              },
+              {
+                label: 'Settled Invoices',
+                value: invoices.length,
+                sublabel: `${livePaidBillsCount} paid orders`,
+                accentClass: 'text-amber-300',
+              },
+              {
+                label: 'Total Orders',
+                value: orders.length,
+                sublabel: `${livePendingBillsCount} open unpaid bills`,
+                accentClass: 'text-sky-400',
+              },
+            ]}
+          />
         )}
 
         {counterWorkspaceTab === 'POS' && (
@@ -2121,16 +2612,37 @@ export const CashCounterDashboard: React.FC = () => {
                             {(ord.payment_status === 'PAID' || isOnlineWebsiteOrderPayload(ord)) &&
                               ord.status !== 'CANCELLED' &&
                               ord.status !== 'REJECTED' && (
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                  className="text-xs py-1 px-2"
-                                  leftIcon={<Printer className="w-3 h-3" />}
-                                  title="View & Print Tax Invoice"
-                                  onClick={() => handleOpenBillForOrder(ord)}
-                                >
-                                  Bill
-                                </Button>
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="primary"
+                                    className="text-xs py-1 px-2"
+                                    leftIcon={<Printer className="w-3 h-3" />}
+                                    title="1-Click Print Tax Invoice"
+                                    onClick={() => handleOneClickPrintOrder(ord)}
+                                  >
+                                    Print
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="text-xs py-1 px-2 border-slate-700 text-slate-200 hover:bg-slate-800"
+                                    leftIcon={<Download className="w-3 h-3" />}
+                                    title="Download Single PDF Invoice"
+                                    onClick={() => handleOneClickDownloadOrder(ord)}
+                                  >
+                                    PDF
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    className="text-xs py-1 px-2"
+                                    title="Preview Invoice"
+                                    onClick={() => handleOpenBillForOrder(ord)}
+                                  >
+                                    Bill
+                                  </Button>
+                                </>
                               )}
                             {ord.payment_status !== 'PAID' &&
                               ord.status !== 'PENDING_CONFIRMATION' &&
@@ -2814,12 +3326,37 @@ export const CashCounterDashboard: React.FC = () => {
                       <div className="flex items-center justify-end gap-1.5">
                         <Button
                           size="sm"
-                          variant="secondary"
-                          className="text-xs py-1"
+                          variant="primary"
+                          className="text-xs py-1 px-2"
                           leftIcon={<Printer className="w-3.5 h-3.5" />}
-                          onClick={() => setSelectedInvoice(inv)}
+                          title="1-Click Print Bill"
+                          onClick={() => handleOneClickPrintInvoice(inv)}
                         >
-                          Print / View
+                          Print
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="text-xs py-1 px-2 border-slate-700 text-slate-200 hover:bg-slate-800"
+                          leftIcon={<Download className="w-3.5 h-3.5" />}
+                          title="Download Single PDF Bill"
+                          onClick={() => handleOneClickDownloadInvoice(inv)}
+                        >
+                          PDF
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="text-xs py-1 px-2"
+                          leftIcon={<Eye className="w-3.5 h-3.5" />}
+                          onClick={() => {
+                            const ctx = getBillContextForInvoice(inv);
+                            setSelectedInvoiceOrder(ctx.order || null);
+                            setSelectedInvoiceOnlineOrder(ctx.onlineOrder || null);
+                            setSelectedInvoice(inv);
+                          }}
+                        >
+                          View
                         </Button>
                         <Button
                           size="sm"

@@ -16,9 +16,19 @@ import { OrderStatusBadge, PaymentStatusBadge } from '../../components/ui/Badge'
 import { WebsiteBookingsAndOrdersPanel } from '../../components/common/WebsiteBookingsAndOrdersPanel';
 import { QRAnalyticsAndSecurityPanel } from '../../components/common/QRAnalyticsAndSecurityPanel';
 import { CouponManagerPanel } from '../../components/common/CouponManagerPanel';
+import { PrintableInvoice } from '../../components/common/PrintableInvoice';
+import { PDFInvoiceService } from '../../services/pdfService';
+import { extractOnlineOrderId, isOnlineWebsiteOrderPayload } from '../../utils/orderSource';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime } from '../../utils/date';
-import { CustomerAbuseRecord, Order, OrderStatus } from '../../types';
+import {
+  CustomerAbuseRecord,
+  Invoice,
+  Order,
+  OrderStatus,
+  Payment,
+  PaymentVerificationRequest,
+} from '../../types';
 import { OnlineOrder, TableReservation } from '../../types/website';
 import {
   ShieldAlert,
@@ -49,12 +59,18 @@ import {
   AlertTriangle,
   Stamp,
   RefreshCw,
+  Download,
+  Printer,
+  Banknote,
+  ShieldCheck,
+  Check,
 } from 'lucide-react';
 
 const OwnerRevenueChart = React.lazy(() => import('./OwnerRevenueChart'));
 
 type OwnerWorkspaceTab =
   | 'OVERVIEW'
+  | 'CASHIER'
   | 'LIVE_ORDERS'
   | 'WEBSITE_ORDERS'
   | 'CUSTOMERS_COUPONS'
@@ -99,8 +115,41 @@ export const OwnerDashboard: React.FC = () => {
   const [waiterRoster, setWaiterRoster] = useState(dbAdapter.getWaiterAvailabilityRoster());
   const [abuseRecords, setAbuseRecords] = useState(dbAdapter.getCustomerAbuseRecords());
   const [abuseLogs, setAbuseLogs] = useState(dbAdapter.getAbuseAuditLogs());
+  const [invoices, setInvoices] = useState<Invoice[]>(dbAdapter.getInvoices());
+  const [verificationRequests, setVerificationRequests] = useState<PaymentVerificationRequest[]>(
+    dbAdapter.getPaymentVerificationRequests()
+  );
   const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>([]);
   const [reservations, setReservations] = useState<TableReservation[]>([]);
+
+  // Owner Cashier Desk State
+  const [cashierInvoiceSearch, setCashierInvoiceSearch] = useState('');
+  const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+  const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<Order | null>(null);
+  const [selectedInvoiceOnlineOrder, setSelectedInvoiceOnlineOrder] = useState<OnlineOrder | null>(null);
+  const [cashierRejectUpiReq, setCashierRejectUpiReq] = useState<PaymentVerificationRequest | null>(null);
+  const [cashierRejectUpiReason, setCashierRejectUpiReason] = useState('UTR not found in bank statement.');
+  const [cashierConfirmingPayment, setCashierConfirmingPayment] = useState<Payment | null>(null);
+  const [cashierCashReceived, setCashierCashReceived] = useState(0);
+  const [cashierCashBusy, setCashierCashBusy] = useState(false);
+  const [cashierCashError, setCashierCashError] = useState<string | null>(null);
+  const [cashierConfirmedResult, setCashierConfirmedResult] = useState<{ invoice: Invoice; stampAwarded: boolean } | null>(
+    null
+  );
+  const [cashierSettlementOrder, setCashierSettlementOrder] = useState<Order | null>(null);
+  const [cashierSettlementMethod, setCashierSettlementMethod] = useState<'CASH' | 'UPI' | 'CARD'>('CASH');
+  const [cashierSettlementAmount, setCashierSettlementAmount] = useState(0);
+  const [cashierSettlementCashTendered, setCashierSettlementCashTendered] = useState(0);
+  const [cashierSettlementRef, setCashierSettlementRef] = useState('');
+  const [cashierSettlementCloseSession, setCashierSettlementCloseSession] = useState(true);
+  const [cashierSettlementKey, setCashierSettlementKey] = useState('');
+  const [cashierSettlementBusy, setCashierSettlementBusy] = useState(false);
+  const [cashierSettlementError, setCashierSettlementError] = useState<string | null>(null);
+  const [cashierSettlementReceipt, setCashierSettlementReceipt] = useState<{
+    invoice: Invoice;
+    paymentStatus: string;
+    balanceDue: number;
+  } | null>(null);
 
   // Workspace navigation & filters
   const [ownerTab, setOwnerTab] = useState<OwnerWorkspaceTab>('OVERVIEW');
@@ -165,6 +214,8 @@ export const OwnerDashboard: React.FC = () => {
       setWaiterRoster(dbAdapter.getWaiterAvailabilityRoster());
       setAbuseRecords([...dbAdapter.getCustomerAbuseRecords()]);
       setAbuseLogs([...dbAdapter.getAbuseAuditLogs()]);
+      setInvoices([...dbAdapter.getInvoices()]);
+      setVerificationRequests([...dbAdapter.getPaymentVerificationRequests()]);
     };
 
     updateMetrics();
@@ -210,6 +261,41 @@ export const OwnerDashboard: React.FC = () => {
     () => orders.filter((o) => o.status === 'PENDING_CONFIRMATION'),
     [orders]
   );
+
+  const pendingCashPayments = useMemo(
+    () => payments.filter((p) => p.payment_method === 'CASH' && p.payment_status === 'PENDING'),
+    [payments]
+  );
+
+  const pendingUpiVerifications = useMemo(
+    () => verificationRequests.filter((r) => r.status === 'PENDING'),
+    [verificationRequests]
+  );
+
+  const unpaidBillOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status !== 'PENDING_CONFIRMATION' &&
+          o.status !== 'CANCELLED' &&
+          o.status !== 'REJECTED' &&
+          o.status !== 'EXPIRED' &&
+          !isOnlineWebsiteOrderPayload(o) &&
+          o.payment_status !== 'PAID'
+      ),
+    [orders]
+  );
+
+  const filteredCashierInvoices = useMemo(() => {
+    const q = cashierInvoiceSearch.trim().toLowerCase();
+    if (!q) return invoices;
+    return invoices.filter(
+      (inv) =>
+        inv.invoice_number.toLowerCase().includes(q) ||
+        (inv.customer_name || '').toLowerCase().includes(q) ||
+        (inv.payment_method || '').toLowerCase().includes(q)
+    );
+  }, [invoices, cashierInvoiceSearch]);
 
   const flaggedOrBlockedRecords = useMemo(
     () =>
@@ -473,6 +559,172 @@ export const OwnerDashboard: React.FC = () => {
     }
   };
 
+  const resolveOrderBillContext = (ord: Order) => {
+    const extractedId = extractOnlineOrderId(ord.id);
+    const linkedOnline =
+      onlineOrders.find(
+        (lo) =>
+          (extractedId && lo.orderId === extractedId) ||
+          (ord.order_number && lo.orderCode === ord.order_number)
+      ) || undefined;
+    const inv = dbAdapter.ensureInvoiceForOrder(ord, linkedOnline, ownerActor.staffId);
+    return { inv, linkedOnline };
+  };
+
+  const resolveInvoiceContext = (inv: Invoice) => {
+    const order = orders.find(
+      (o) => (inv.order_id && o.id === inv.order_id) || o.table_session_id === inv.table_session_id
+    );
+    const onlineOrder = onlineOrders.find(
+      (lo) =>
+        (inv.order_id && extractOnlineOrderId(inv.order_id) === lo.orderId) ||
+        `sess-web-${lo.orderId}` === inv.table_session_id
+    );
+    return { order, onlineOrder };
+  };
+
+  const handlePrintOrderBill = (ord: Order) => {
+    const { inv, linkedOnline } = resolveOrderBillContext(ord);
+    PDFInvoiceService.printInvoice(inv, restaurant, ord, linkedOnline);
+  };
+
+  const handleDownloadOrderBillPdf = (ord: Order) => {
+    const { inv, linkedOnline } = resolveOrderBillContext(ord);
+    void PDFInvoiceService.generateInvoicePDF(inv, restaurant, ord, linkedOnline);
+  };
+
+  const handlePrintInvoice = (inv: Invoice) => {
+    const { order, onlineOrder } = resolveInvoiceContext(inv);
+    PDFInvoiceService.printInvoice(inv, restaurant, order, onlineOrder);
+  };
+
+  const handleDownloadInvoicePdf = (inv: Invoice) => {
+    const { order, onlineOrder } = resolveInvoiceContext(inv);
+    void PDFInvoiceService.generateInvoicePDF(inv, restaurant, order, onlineOrder);
+  };
+
+  const handleOpenOwnerSettlement = (order: Order) => {
+    const breakdown = dbAdapter.getOrderPaymentBreakdown(order.table_session_id, order.id);
+    if (breakdown.balanceDue <= 0.01) {
+      setOwnerFeedback({ type: 'error', message: 'Bill is already settled.' });
+      return;
+    }
+    setCashierSettlementOrder(order);
+    setCashierSettlementMethod(
+      order.preferred_payment_mode === 'UPI_AT_COUNTER' || order.preferred_payment_mode === 'ONLINE_PREPAID'
+        ? 'UPI'
+        : 'CASH'
+    );
+    setCashierSettlementAmount(breakdown.balanceDue);
+    setCashierSettlementCashTendered(Math.ceil(breakdown.balanceDue));
+    setCashierSettlementRef('');
+    setCashierSettlementCloseSession(
+      !['PLACED', 'NEW', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER'].includes(order.status)
+    );
+    setCashierSettlementKey(`own-${order.table_session_id || order.id}-${Date.now()}`);
+    setCashierSettlementError(null);
+    setCashierSettlementReceipt(null);
+  };
+
+  const handleSubmitOwnerSettlement = async () => {
+    if (!cashierSettlementOrder || cashierSettlementBusy) return;
+    setCashierSettlementError(null);
+    const breakdown = dbAdapter.getOrderPaymentBreakdown(
+      cashierSettlementOrder.table_session_id,
+      cashierSettlementOrder.id
+    );
+    if (cashierSettlementAmount <= 0 || cashierSettlementAmount > breakdown.balanceDue + 0.01) {
+      setCashierSettlementError(`Enter an amount between ₹1 and ${formatCurrency(breakdown.balanceDue)}.`);
+      return;
+    }
+    if (cashierSettlementMethod === 'CASH' && cashierSettlementCashTendered < cashierSettlementAmount) {
+      setCashierSettlementError('Cash tendered is less than the payment amount.');
+      return;
+    }
+    setCashierSettlementBusy(true);
+    try {
+      const res = await dbAdapter.recordOrderOrSessionPaymentAsync({
+        restaurantId,
+        tableSessionId: cashierSettlementOrder.table_session_id,
+        orderId: cashierSettlementOrder.id,
+        amount: cashierSettlementAmount,
+        paymentMethod: cashierSettlementMethod,
+        staffId: ownerActor.staffId,
+        staffName: ownerActor.name,
+        cashReceivedAmount: cashierSettlementMethod === 'CASH' ? cashierSettlementCashTendered : undefined,
+        transactionRef: cashierSettlementRef.trim() || undefined,
+        idempotencyKey: cashierSettlementKey,
+        closeSessionOnFullSettlement: cashierSettlementCloseSession,
+      });
+      setCashierSettlementReceipt({
+        invoice: res.invoice,
+        paymentStatus: res.paymentStatus,
+        balanceDue: res.balanceDue,
+      });
+      setOwnerFeedback({
+        type: 'success',
+        message: `Bill updated via ${cashierSettlementMethod} — Invoice #${res.invoice.invoice_number}.`,
+      });
+    } catch (err: unknown) {
+      setCashierSettlementError((err as Error).message || 'Could not settle bill.');
+    } finally {
+      setCashierSettlementBusy(false);
+    }
+  };
+
+  const handleOwnerConfirmPendingCash = async () => {
+    if (!cashierConfirmingPayment || cashierCashBusy) return;
+    setCashierCashError(null);
+    if (cashierCashReceived < cashierConfirmingPayment.amount) {
+      setCashierCashError('Received cash amount is less than bill total.');
+      return;
+    }
+    setCashierCashBusy(true);
+    try {
+      const result = await dbAdapter.confirmPaymentAsync({
+        restaurantId,
+        paymentId: cashierConfirmingPayment.id,
+        staffId: ownerActor.staffId,
+        cashReceivedAmount: cashierCashReceived,
+      });
+      setCashierConfirmedResult(result);
+      setOwnerFeedback({
+        type: 'success',
+        message: `Cash payment confirmed! Invoice #${result.invoice.invoice_number} generated.`,
+      });
+    } catch (err: unknown) {
+      setCashierCashError((err as Error).message || 'Failed to confirm cash collection.');
+    } finally {
+      setCashierCashBusy(false);
+    }
+  };
+
+  const handleOwnerApproveUpi = async (reqId: string) => {
+    try {
+      const result = await dbAdapter.approveUpiPaymentAsync(reqId, ownerActor.staffId);
+      setOwnerFeedback({
+        type: 'success',
+        message: `UPI Payment approved! Invoice #${result.invoice.invoice_number} generated.`,
+      });
+      setSelectedInvoiceOrder(null);
+      setSelectedInvoiceOnlineOrder(null);
+      setSelectedInvoice(result.invoice);
+    } catch (err: unknown) {
+      setOwnerFeedback({ type: 'error', message: (err as Error).message || 'Failed to approve UPI payment.' });
+    }
+  };
+
+  const handleOwnerRejectUpi = async () => {
+    if (!cashierRejectUpiReq) return;
+    try {
+      await dbAdapter.rejectUpiPaymentAsync(cashierRejectUpiReq.id, ownerActor.staffId, cashierRejectUpiReason);
+      setCashierRejectUpiReq(null);
+      setOwnerFeedback({ type: 'success', message: 'UPI payment request rejected.' });
+    } catch (err: unknown) {
+      setOwnerFeedback({ type: 'error', message: (err as Error).message || 'Failed to reject UPI request.' });
+    }
+  };
+
   const totalWebsitePending = metrics.pendingWebsiteOrdersCount + metrics.pendingReservationsCount;
   const availableWaitersCount = waiterRoster.filter((w) => w.effectiveStatus === 'AVAILABLE').length;
   const stampsRequired = Number(settings.loyalty_stamps_for_reward || 5);
@@ -533,6 +785,24 @@ export const OwnerDashboard: React.FC = () => {
               <span>Refresh</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setOwnerTab('CASHIER')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                ownerTab === 'CASHIER'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              <Banknote className="w-3.5 h-3.5" />
+              <span>Cashier</span>
+              {(pendingCashPayments.length + pendingUpiVerifications.length + unpaidBillOrders.length) > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                  {pendingCashPayments.length + pendingUpiVerifications.length + unpaidBillOrders.length}
+                </span>
+              )}
+            </button>
+
             <Link
               to="/owner/website"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-purple text-white text-xs font-semibold hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
@@ -578,6 +848,12 @@ export const OwnerDashboard: React.FC = () => {
           {(
             [
               { id: 'OVERVIEW', label: 'Overview & Financials', icon: BarChart3, count: 0 },
+              {
+                id: 'CASHIER',
+                label: 'Cashier Desk',
+                icon: Banknote,
+                count: pendingCashPayments.length + pendingUpiVerifications.length + unpaidBillOrders.length,
+              },
               {
                 id: 'LIVE_ORDERS',
                 label: 'Live Orders & Billing',
@@ -1168,7 +1444,327 @@ export const OwnerDashboard: React.FC = () => {
         )}
 
         {/* ============================================================ */}
-        {/* TAB 2: LIVE ORDERS & BILLING CONTROL                         */}
+        {/* TAB 2: OWNER CASHIER DESK (BILL SETTLEMENT, UPI & PRINT)     */}
+        {/* ============================================================ */}
+        {ownerTab === 'CASHIER' && (
+          <div className="space-y-6">
+            {/* Cashier Header & Full POS Terminal Link */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Banknote className="w-5 h-5 text-brand-orange" />
+                  <span>Owner Cashier &amp; Settlement Desk</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Collect Cash / UPI / Card bills, verify UPI UTR requests, and print or download GST invoices in one click.
+                </p>
+              </div>
+              <Link
+                to="/counter"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                <span>Open Full Cash Counter Terminal</span>
+              </Link>
+            </div>
+
+            {/* Cashier KPI Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white rounded-2xl border border-slate-200 p-4">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Cash Channel
+                </span>
+                <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">
+                  {formatCurrency(metrics.channels.cash.amount)}
+                </p>
+                <span className="text-[11px] text-emerald-700 font-medium">
+                  {metrics.channels.cash.count} cash txns
+                </span>
+              </div>
+              <div className="bg-white rounded-2xl border border-slate-200 p-4">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  UPI &amp; Online
+                </span>
+                <p className="text-xl font-bold text-brand-purple tabular-nums mt-1">
+                  {formatCurrency(metrics.channels.upi.amount + metrics.channels.card.amount + metrics.channels.online.amount)}
+                </p>
+                <span className="text-[11px] text-slate-500 font-medium">
+                  {pendingUpiVerifications.length} pending UTR checks
+                </span>
+              </div>
+              <div className="bg-white rounded-2xl border border-slate-200 p-4">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-700">
+                  Open Unpaid Bills
+                </span>
+                <p className="text-xl font-bold text-brand-orange tabular-nums mt-1">
+                  {unpaidBillOrders.length}
+                </p>
+                <span className="text-[11px] text-slate-500 font-medium">
+                  Due {formatCurrency(metrics.unpaidBalanceTotal)}
+                </span>
+              </div>
+              <div className="bg-white rounded-2xl border border-slate-200 p-4">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Settled Invoices
+                </span>
+                <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">
+                  {invoices.length}
+                </p>
+                <span className="text-[11px] text-slate-500 font-medium">
+                  1-Click Print &amp; PDF ready
+                </span>
+              </div>
+            </div>
+
+            {/* Pending UPI Verification Requests */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-brand-orange" />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Pending UPI Payment Verifications ({pendingUpiVerifications.length})
+                  </h3>
+                </div>
+                <span className="text-xs text-slate-500">Match UTR before approving</span>
+              </div>
+              {pendingUpiVerifications.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center">No pending UPI verification requests.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                        <th className="py-2 pr-3">Table</th>
+                        <th className="py-2 px-3">Order #</th>
+                        <th className="py-2 px-3">Customer</th>
+                        <th className="py-2 px-3">UTR / Ref</th>
+                        <th className="py-2 px-3 text-right">Amount</th>
+                        <th className="py-2 pl-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pendingUpiVerifications.map((req) => (
+                        <tr key={req.id}>
+                          <td className="py-2.5 pr-3 font-bold text-slate-900">Table {req.table_number}</td>
+                          <td className="py-2.5 px-3 font-mono text-slate-700">{req.order_number}</td>
+                          <td className="py-2.5 px-3 text-slate-700">{req.customer_name || 'Guest'}</td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-brand-purple">{req.transaction_reference}</td>
+                          <td className="py-2.5 px-3 text-right font-bold text-slate-900 tabular-nums">
+                            {formatCurrency(req.submitted_amount)}
+                          </td>
+                          <td className="py-2.5 pl-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="success"
+                                className="text-xs py-1 px-2.5"
+                                leftIcon={<Check className="w-3.5 h-3.5" />}
+                                onClick={() => handleOwnerApproveUpi(req.id)}
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                className="text-xs py-1 px-2.5"
+                                onClick={() => {
+                                  setCashierRejectUpiReq(req);
+                                  setCashierRejectUpiReason('UTR could not be verified in bank statement.');
+                                }}
+                              >
+                                Reject
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Pending Cash Collections + Unpaid Dine-In Bills */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                <h3 className="text-sm font-bold text-slate-900 pb-2 border-b border-slate-100">
+                  Pending Cash Desk Requests ({pendingCashPayments.length})
+                </h3>
+                {pendingCashPayments.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-5 text-center">No pending cash payment requests.</p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {pendingCashPayments.map((pay) => {
+                      const tbl = tables.find((t) => t.id === pay.table_id);
+                      return (
+                        <div key={pay.id} className="py-3 flex items-center justify-between gap-3 text-xs">
+                          <div>
+                            <p className="font-bold text-slate-900">
+                              Table {tbl?.table_number || pay.table_id}
+                            </p>
+                            <p className="text-[11px] text-slate-500 font-mono">
+                              {formatDateTime(pay.created_at)}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <strong className="text-sm font-bold text-brand-orange tabular-nums">
+                              {formatCurrency(pay.amount)}
+                            </strong>
+                            <Button
+                              size="sm"
+                              variant="orange"
+                              leftIcon={<Banknote className="w-3.5 h-3.5" />}
+                              onClick={() => {
+                                setCashierConfirmingPayment(pay);
+                                setCashierCashReceived(Math.ceil(pay.amount));
+                                setCashierCashError(null);
+                                setCashierConfirmedResult(null);
+                              }}
+                            >
+                              Collect Cash
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                <h3 className="text-sm font-bold text-slate-900 pb-2 border-b border-slate-100">
+                  Open Unpaid Dine-In Bills ({unpaidBillOrders.length})
+                </h3>
+                {unpaidBillOrders.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-5 text-center">All active dine-in orders are paid.</p>
+                ) : (
+                  <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
+                    {unpaidBillOrders.map((ord) => (
+                      <div key={ord.id} className="py-3 flex items-center justify-between gap-3 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 truncate">
+                            Table {ord.table?.table_number || (ord as any).table_number || '—'} · {ord.order_number}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {ord.customer_name || 'Walk-in Guest'} · {ord.status.replace(/_/g, ' ')}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <strong className="text-sm font-bold text-slate-900 tabular-nums">
+                            {formatCurrency(ord.balance_due ?? ord.total_amount)}
+                          </strong>
+                          <Button
+                            size="sm"
+                            variant="orange"
+                            leftIcon={<Banknote className="w-3.5 h-3.5" />}
+                            onClick={() => handleOpenOwnerSettlement(ord)}
+                          >
+                            Settle Bill
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Settled Tax Invoices with 1-Click Print & Single PDF Download */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Settled Tax Invoices ({filteredCashierInvoices.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Direct 1-click thermal print or single-file PDF invoice download
+                  </p>
+                </div>
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={cashierInvoiceSearch}
+                    onChange={(e) => setCashierInvoiceSearch(e.target.value)}
+                    placeholder="Search invoice #, guest, method..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-brand-purple"
+                  />
+                </div>
+              </div>
+
+              {filteredCashierInvoices.length === 0 ? (
+                <p className="text-xs text-slate-500 py-6 text-center">No settled invoices match your search.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                        <th className="py-2.5 pr-3">Invoice No</th>
+                        <th className="py-2.5 px-3">Customer</th>
+                        <th className="py-2.5 px-3">Method</th>
+                        <th className="py-2.5 px-3 text-right">Total</th>
+                        <th className="py-2.5 px-3">Issued</th>
+                        <th className="py-2.5 pl-3 text-right">1-Click Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredCashierInvoices.slice(0, 30).map((inv) => (
+                        <tr key={inv.id} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 pr-3 font-mono font-bold text-brand-purple">{inv.invoice_number}</td>
+                          <td className="py-2.5 px-3 text-slate-800">{inv.customer_name || 'Walk-in Guest'}</td>
+                          <td className="py-2.5 px-3 font-semibold text-emerald-700">{inv.payment_method}</td>
+                          <td className="py-2.5 px-3 text-right font-bold text-slate-900 tabular-nums">
+                            {formatCurrency(inv.total_amount)}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-500 tabular-nums">{formatDateTime(inv.issued_at)}</td>
+                          <td className="py-2.5 pl-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                className="text-xs py-1 px-2"
+                                leftIcon={<Printer className="w-3 h-3" />}
+                                onClick={() => handlePrintInvoice(inv)}
+                              >
+                                Print
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-xs py-1 px-2"
+                                leftIcon={<Download className="w-3 h-3" />}
+                                onClick={() => handleDownloadInvoicePdf(inv)}
+                              >
+                                PDF
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                className="text-xs py-1 px-2"
+                                leftIcon={<Eye className="w-3 h-3" />}
+                                onClick={() => {
+                                  const ctx = resolveInvoiceContext(inv);
+                                  setSelectedInvoiceOrder(ctx.order || null);
+                                  setSelectedInvoiceOnlineOrder(ctx.onlineOrder || null);
+                                  setSelectedInvoice(inv);
+                                }}
+                              >
+                                View
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 3: LIVE ORDERS & BILLING CONTROL                         */}
         {/* ============================================================ */}
         {ownerTab === 'LIVE_ORDERS' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
@@ -1280,6 +1876,41 @@ export const OwnerDashboard: React.FC = () => {
                                 Confirm
                               </button>
                             )}
+                            {ord.payment_status !== 'PAID' &&
+                              !isOnlineWebsiteOrderPayload(ord) &&
+                              !['PENDING_CONFIRMATION', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(ord.status) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenOwnerSettlement(ord)}
+                                  className="px-2.5 py-1 rounded-lg bg-brand-orange text-white text-[11px] font-semibold hover:opacity-95"
+                                >
+                                  Settle
+                                </button>
+                              )}
+                            {(ord.payment_status === 'PAID' || isOnlineWebsiteOrderPayload(ord)) &&
+                              ord.status !== 'CANCELLED' &&
+                              ord.status !== 'REJECTED' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePrintOrderBill(ord)}
+                                    className="px-2 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 inline-flex items-center gap-1"
+                                    title="1-Click Print Bill"
+                                  >
+                                    <Printer className="w-3 h-3" />
+                                    <span>Print</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadOrderBillPdf(ord)}
+                                    className="px-2 py-1 rounded-lg border border-slate-200 text-slate-700 text-[11px] font-semibold hover:bg-slate-100 inline-flex items-center gap-1"
+                                    title="Download Single PDF"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    <span>PDF</span>
+                                  </button>
+                                </>
+                              )}
                             <button
                               type="button"
                               onClick={() => setInspectingOrder(ord)}
@@ -1876,6 +2507,274 @@ export const OwnerDashboard: React.FC = () => {
               </Button>
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Owner Cashier: Cash Collection Modal */}
+      <Modal
+        isOpen={Boolean(cashierConfirmingPayment)}
+        onClose={() => setCashierConfirmingPayment(null)}
+        maxWidth={cashierConfirmedResult ? 'lg' : 'md'}
+        title="Collect & Confirm Cash Payment"
+        description="Verify physical cash received from guest"
+      >
+        {cashierConfirmedResult ? (
+          <div className="space-y-4 py-1">
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-center text-xs text-emerald-800 font-semibold">
+              Payment confirmed! Invoice #{cashierConfirmedResult.invoice.invoice_number} ready.
+            </div>
+            <PrintableInvoice invoice={cashierConfirmedResult.invoice} restaurant={restaurant} />
+            <Button className="w-full" variant="outline" onClick={() => setCashierConfirmingPayment(null)}>
+              Done
+            </Button>
+          </div>
+        ) : (
+          cashierConfirmingPayment && (
+            <div className="space-y-4 text-xs">
+              <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between">
+                <span className="text-slate-600">Amount Due</span>
+                <strong className="text-xl font-extrabold text-slate-900 tabular-nums">
+                  {formatCurrency(cashierConfirmingPayment.amount)}
+                </strong>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Cash Received (₹)</label>
+                <input
+                  type="number"
+                  step="1"
+                  value={cashierCashReceived}
+                  onChange={(e) => setCashierCashReceived(parseFloat(e.target.value) || 0)}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-900"
+                />
+              </div>
+              <div className="p-3 rounded-xl bg-purple-50 border border-purple-100 flex items-center justify-between">
+                <span className="font-semibold text-slate-700">Change Return</span>
+                <strong
+                  className={`font-extrabold ${
+                    cashierCashReceived >= cashierConfirmingPayment.amount ? 'text-emerald-700' : 'text-red-600'
+                  }`}
+                >
+                  {cashierCashReceived >= cashierConfirmingPayment.amount
+                    ? formatCurrency(cashierCashReceived - cashierConfirmingPayment.amount)
+                    : 'Insufficient'}
+                </strong>
+              </div>
+              {cashierCashError && (
+                <p className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-semibold">
+                  {cashierCashError}
+                </p>
+              )}
+              <Button
+                className="w-full"
+                variant="orange"
+                disabled={cashierCashBusy || cashierCashReceived < cashierConfirmingPayment.amount}
+                onClick={handleOwnerConfirmPendingCash}
+              >
+                {cashierCashBusy ? 'Confirming...' : 'Confirm Cash & Emit Invoice'}
+              </Button>
+            </div>
+          )
+        )}
+      </Modal>
+
+      {/* Owner Cashier: Flexible Order Settlement Modal */}
+      <Modal
+        isOpen={Boolean(cashierSettlementOrder)}
+        onClose={() => setCashierSettlementOrder(null)}
+        maxWidth={cashierSettlementReceipt ? 'lg' : 'md'}
+        title={
+          cashierSettlementOrder
+            ? `Settle Bill · ${cashierSettlementOrder.order_number}`
+            : 'Settle Bill'
+        }
+        description="Record Cash, UPI, or Card payment from Owner Cashier Desk"
+      >
+        {cashierSettlementOrder &&
+          (cashierSettlementReceipt ? (
+            <div className="space-y-4 py-1">
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-center text-xs text-emerald-800 font-semibold">
+                {cashierSettlementReceipt.paymentStatus === 'PAID'
+                  ? 'Bill fully paid!'
+                  : `Partial payment saved. Balance due: ${formatCurrency(cashierSettlementReceipt.balanceDue)}`}
+              </div>
+              <PrintableInvoice
+                invoice={cashierSettlementReceipt.invoice}
+                restaurant={restaurant}
+                order={cashierSettlementOrder}
+              />
+              <Button className="w-full" variant="outline" onClick={() => setCashierSettlementOrder(null)}>
+                Done
+              </Button>
+            </div>
+          ) : (() => {
+            const breakdown = dbAdapter.getOrderPaymentBreakdown(
+              cashierSettlementOrder.table_session_id,
+              cashierSettlementOrder.id
+            );
+            return (
+              <div className="space-y-4 text-xs">
+                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 grid grid-cols-3 gap-2 text-center">
+                  <div>
+                    <span className="text-[10px] text-slate-500 uppercase font-semibold block">Total</span>
+                    <strong className="text-slate-900">{formatCurrency(breakdown.totalBilled)}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 uppercase font-semibold block">Paid</span>
+                    <strong className="text-emerald-700">{formatCurrency(breakdown.paidAmount)}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 uppercase font-semibold block">Due</span>
+                    <strong className="text-brand-orange">{formatCurrency(breakdown.balanceDue)}</strong>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['CASH', 'UPI', 'CARD'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setCashierSettlementMethod(m)}
+                      className={`py-2 rounded-xl border font-bold ${
+                        cashierSettlementMethod === m
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-300'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Amount (₹)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max={breakdown.balanceDue}
+                    step="0.01"
+                    value={cashierSettlementAmount}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value) || 0;
+                      setCashierSettlementAmount(val);
+                      if (cashierSettlementMethod === 'CASH') setCashierSettlementCashTendered(Math.ceil(val));
+                    }}
+                    className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-900"
+                  />
+                </div>
+                {cashierSettlementMethod === 'CASH' ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Cash Tendered</label>
+                      <input
+                        type="number"
+                        step="1"
+                        value={cashierSettlementCashTendered}
+                        onChange={(e) => setCashierSettlementCashTendered(parseFloat(e.target.value) || 0)}
+                        className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-900"
+                      />
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-purple-50 border border-purple-100 flex flex-col justify-center">
+                      <span className="text-[10px] text-slate-600">Change Return</span>
+                      <strong className="text-purple-900 font-bold">
+                        {cashierSettlementCashTendered >= cashierSettlementAmount
+                          ? formatCurrency(cashierSettlementCashTendered - cashierSettlementAmount)
+                          : 'Insufficient'}
+                      </strong>
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">UTR / Reference (Optional)</label>
+                    <input
+                      type="text"
+                      value={cashierSettlementRef}
+                      onChange={(e) => setCashierSettlementRef(e.target.value)}
+                      placeholder="e.g. 429103849201"
+                      className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-900"
+                    />
+                  </div>
+                )}
+                <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cashierSettlementCloseSession}
+                    onChange={(e) => setCashierSettlementCloseSession(e.target.checked)}
+                    className="w-4 h-4 accent-brand-orange rounded"
+                  />
+                  <span className="text-slate-700">Close table session once fully paid</span>
+                </label>
+                {cashierSettlementError && (
+                  <p className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-semibold">
+                    {cashierSettlementError}
+                  </p>
+                )}
+                <div className="flex gap-2">
+                  <Button variant="outline" className="flex-1" onClick={() => setCashierSettlementOrder(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="orange"
+                    className="flex-1"
+                    disabled={cashierSettlementBusy}
+                    onClick={handleSubmitOwnerSettlement}
+                  >
+                    {cashierSettlementBusy ? 'Saving...' : `Record ${cashierSettlementMethod}`}
+                  </Button>
+                </div>
+              </div>
+            );
+          })())}
+      </Modal>
+
+      {/* Owner Cashier: Reject UPI Request Modal */}
+      <Modal
+        isOpen={Boolean(cashierRejectUpiReq)}
+        onClose={() => setCashierRejectUpiReq(null)}
+        title="Reject UPI Request"
+        description={
+          cashierRejectUpiReq
+            ? `Table ${cashierRejectUpiReq.table_number} · UTR ${cashierRejectUpiReq.transaction_reference}`
+            : undefined
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <textarea
+            rows={3}
+            value={cashierRejectUpiReason}
+            onChange={(e) => setCashierRejectUpiReason(e.target.value)}
+            className="w-full p-2.5 border border-slate-300 rounded-xl text-slate-900"
+          />
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="outline" onClick={() => setCashierRejectUpiReq(null)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="danger" onClick={handleOwnerRejectUpi}>
+              Confirm Reject
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Owner Cashier: Invoice Preview Modal */}
+      <Modal
+        isOpen={Boolean(selectedInvoice)}
+        onClose={() => {
+          setSelectedInvoice(null);
+          setSelectedInvoiceOrder(null);
+          setSelectedInvoiceOnlineOrder(null);
+        }}
+        maxWidth="lg"
+      >
+        {selectedInvoice && (
+          <PrintableInvoice
+            invoice={selectedInvoice}
+            restaurant={restaurant}
+            order={selectedInvoiceOrder || resolveInvoiceContext(selectedInvoice).order}
+            onlineOrder={selectedInvoiceOnlineOrder || resolveInvoiceContext(selectedInvoice).onlineOrder}
+            onClose={() => {
+              setSelectedInvoice(null);
+              setSelectedInvoiceOrder(null);
+              setSelectedInvoiceOnlineOrder(null);
+            }}
+          />
         )}
       </Modal>
     </AdminLayout>

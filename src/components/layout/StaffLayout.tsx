@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Volume2, VolumeX, LogOut, ArrowLeft, RefreshCw, Mic, Bell, BellOff, Wifi, UtensilsCrossed } from 'lucide-react';
+import { Volume2, VolumeX, LogOut, ArrowLeft, RefreshCw, Mic, Bell, BellOff, Wifi, UtensilsCrossed, User } from 'lucide-react';
 import { audioService } from '../../services/audioService';
 import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { dbAdapter } from '../../services/databaseAdapter';
@@ -17,6 +17,7 @@ interface StaffLayoutProps {
   children: React.ReactNode;
   actions?: React.ReactNode;
   activeRole: 'waiter' | 'kitchen' | 'counter';
+  onProfileClick?: () => void;
 }
 
 export const StaffLayout: React.FC<StaffLayoutProps> = ({
@@ -25,6 +26,7 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
   children,
   actions,
   activeRole,
+  onProfileClick,
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -264,9 +266,21 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
             <span className="hidden sm:inline font-semibold text-[11px]">{isMuted ? 'Muted' : 'Sound ON'}</span>
           </button>
 
-          <div className="hidden md:flex items-center gap-2 pl-3 border-l border-slate-800 text-xs">
-            <span className="text-slate-300 font-semibold">{currentProfile?.full_name || 'Staff User'}</span>
-          </div>
+          {onProfileClick ? (
+            <button
+              type="button"
+              onClick={onProfileClick}
+              title="Open My Profile & Information"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 font-semibold transition-colors"
+            >
+              <User className="w-3.5 h-3.5 text-brand-orange shrink-0" />
+              <span className="hidden sm:inline max-w-[140px] truncate">{currentProfile?.full_name || 'My Profile'}</span>
+            </button>
+          ) : (
+            <div className="hidden md:flex items-center gap-2 pl-3 border-l border-slate-800 text-xs">
+              <span className="text-slate-300 font-semibold">{currentProfile?.full_name || 'Staff User'}</span>
+            </div>
+          )}
 
           <button
             onClick={() => {

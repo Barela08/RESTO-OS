@@ -20,7 +20,11 @@ import {
   RotateCcw,
   AlertTriangle,
   Globe,
+  History,
+  User,
+  Search,
 } from 'lucide-react';
+import { StaffProfilePanel } from '../../components/common/StaffProfilePanel';
 import {
   formatOrderTargetLabel,
   isOnlineWebsiteOrderPayload,
@@ -45,7 +49,9 @@ export const KitchenDashboard: React.FC = () => {
     }
     return 'all';
   });
-  const [kitchenTab, setKitchenTab] = useState<'ACTIVE' | 'COMPLETED'>('ACTIVE');
+  const [kitchenTab, setKitchenTab] = useState<'ACTIVE' | 'COMPLETED' | 'PROFILE'>('ACTIVE');
+  const [historyFilter, setHistoryFilter] = useState<'ALL' | 'HANDED_OVER' | 'SERVED' | 'REJECTED'>('ALL');
+  const [historySearch, setHistorySearch] = useState('');
   const [mobileColumn, setMobileColumn] = useState<'ALL' | 'NEW' | 'PREPARING' | 'READY'>('ALL');
   const restaurant = dbAdapter.getRestaurant();
   const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
@@ -282,6 +288,7 @@ export const KitchenDashboard: React.FC = () => {
       title="Kitchen Display System (KDS)"
       subtitle="Live Kitchen Line & Multi-Station Routing"
       activeRole="kitchen"
+      onProfileClick={() => setKitchenTab('PROFILE')}
       actions={
         <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl p-1 text-xs">
           <Filter className="w-3.5 h-3.5 text-slate-400 ml-1.5" />
@@ -351,8 +358,20 @@ export const KitchenDashboard: React.FC = () => {
                   : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
               }`}
             >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Completed Orders ({completedTickets.length})</span>
+              <History className="w-3.5 h-3.5" />
+              <span>History ({completedTickets.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setKitchenTab('PROFILE')}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 ${
+                kitchenTab === 'PROFILE'
+                  ? 'bg-brand-purple text-white shadow-sm'
+                  : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+              }`}
+            >
+              <User className="w-3.5 h-3.5" />
+              <span>My Profile</span>
             </button>
           </div>
 
@@ -739,42 +758,103 @@ export const KitchenDashboard: React.FC = () => {
         </div>
         )}
 
-        {/* COMPLETED ORDERS TAB (HANDED OVER / SERVED / REJECTED) */}
-        {kitchenTab === 'COMPLETED' && (
+        {/* HISTORY TAB (HANDED OVER / SERVED / REJECTED) */}
+        {kitchenTab === 'COMPLETED' && (() => {
+          const q = historySearch.trim().toLowerCase();
+          const filteredHistoryTickets = completedTickets.filter((ticket) => {
+            const st = String(ticket.status);
+            if (historyFilter === 'HANDED_OVER' && st !== 'PICKED_UP' && st !== 'HANDED_OVER') return false;
+            if (historyFilter === 'SERVED' && st !== 'SERVED') return false;
+            if (historyFilter === 'REJECTED' && st !== 'REJECTED') return false;
+            if (q) {
+              const target = formatOrderTargetLabel({
+                order_id: ticket.order_id,
+                table_number: ticket.table_number,
+                ...(ordersById[ticket.order_id] || {}),
+              }).toLowerCase();
+              const itemStr = ticket.items.map((i) => i.item_name).join(' ').toLowerCase();
+              if (
+                !ticket.ticket_number.toLowerCase().includes(q) &&
+                !target.includes(q) &&
+                !itemStr.includes(q)
+              ) {
+                return false;
+              }
+            }
+            return true;
+          });
+
+          return (
           <div className="bg-slate-900/80 rounded-2xl border border-slate-800 p-5 space-y-4 min-h-[460px]">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                  <History className="w-5 h-5 text-emerald-400" />
                 </div>
                 <div>
                   <h3 className="font-extrabold text-sm uppercase tracking-wider text-emerald-300">
-                    Completed Kitchen Orders ({completedTickets.length})
+                    Kitchen Ticket History ({filteredHistoryTickets.length})
                   </h3>
                   <p className="text-xs text-slate-400">
-                    All handed-over, served, and rejected tickets appear here. Restore any ticket in 1 click if needed.
+                    Search past handed-over, served, and rejected tickets or restore a ticket in 1 click.
                   </p>
                 </div>
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                className="text-xs border-slate-700 text-slate-200"
-                onClick={() => setKitchenTab('ACTIVE')}
-              >
-                Back to Active Line
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    placeholder="Search KOT, table, dish..."
+                    className="pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 w-48"
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="text-xs border-slate-700 text-slate-200"
+                  onClick={() => setKitchenTab('ACTIVE')}
+                >
+                  Back to Active Line
+                </Button>
+              </div>
             </div>
 
-            {completedTickets.length === 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(
+                [
+                  { id: 'ALL', label: `All (${completedTickets.length})` },
+                  { id: 'HANDED_OVER', label: 'Handed Over' },
+                  { id: 'SERVED', label: 'Served' },
+                  { id: 'REJECTED', label: 'Rejected' },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setHistoryFilter(pill.id)}
+                  className={`px-3 py-1 rounded-lg font-bold transition-colors ${
+                    historyFilter === pill.id
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+
+            {filteredHistoryTickets.length === 0 ? (
               <div className="py-16 text-center text-slate-500 text-xs">
                 <CheckCircle2 className="w-10 h-10 mx-auto mb-2 opacity-30 text-emerald-400" />
-                <p className="font-bold text-slate-300 text-sm">No Completed Tickets Yet</p>
-                <p className="mt-1">Tickets handed over to waiters will automatically move into this list.</p>
+                <p className="font-bold text-slate-300 text-sm">No Matching History Tickets</p>
+                <p className="mt-1">Tickets handed over or rejected appear here with timestamps.</p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {completedTickets.map((ticket) => (
+                {filteredHistoryTickets.map((ticket) => (
                   <div
                     key={ticket.id}
                     className="bg-[#161F30] border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-3"
@@ -852,6 +932,47 @@ export const KitchenDashboard: React.FC = () => {
               </div>
             )}
           </div>
+          );
+        })()}
+
+        {/* STAFF PROFILE & STATION INFORMATION TAB */}
+        {kitchenTab === 'PROFILE' && (
+          <StaffProfilePanel
+            role="kitchen"
+            profile={currentProfile}
+            restaurant={restaurant}
+            stationLabel={
+              selectedStationId === 'all'
+                ? 'All Kitchen Stations'
+                : stations.find((s) => s.id === selectedStationId)?.name || 'Kitchen KDS'
+            }
+            stats={[
+              {
+                label: 'New Queue',
+                value: newTickets.length,
+                sublabel: 'Awaiting acceptance',
+                accentClass: 'text-amber-400',
+              },
+              {
+                label: 'Cooking Active',
+                value: preparingTickets.length,
+                sublabel: 'In preparation now',
+                accentClass: 'text-orange-400',
+              },
+              {
+                label: 'Ready at Pass',
+                value: readyTickets.length,
+                sublabel: 'Waiting for pickup',
+                accentClass: 'text-green-400',
+              },
+              {
+                label: 'Tickets Completed',
+                value: completedTickets.length,
+                sublabel: 'Handed over / served',
+                accentClass: 'text-emerald-400',
+              },
+            ]}
+          />
         )}
       </div>
 

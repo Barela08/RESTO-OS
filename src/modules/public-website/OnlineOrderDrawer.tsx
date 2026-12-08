@@ -30,6 +30,7 @@ import { dbAdapter } from '../../services/databaseAdapter';
 import { couponService } from '../../services/couponService';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
 import { QRService } from '../../services/qrService';
+import { PDFInvoiceService } from '../../services/pdfService';
 import {
   buildOnlineUpiUri,
   calculateOnlineOrderTotals,
@@ -1222,7 +1223,13 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => window.print()}
+                    onClick={() =>
+                      PDFInvoiceService.printOnlineOrderSummary({
+                        onlineOrder: placedOrder,
+                        restaurantName: content.restaurantName,
+                        restaurantPhone: content.publicPhone,
+                      })
+                    }
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-stone-300 bg-white rounded-lg text-stone-800 hover:bg-stone-50"
                   >
                     <Printer className="w-3.5 h-3.5" />

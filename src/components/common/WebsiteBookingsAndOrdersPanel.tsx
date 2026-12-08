@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Download,
   Globe,
   MapPin,
   PackageCheck,
@@ -36,6 +37,7 @@ import {
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
 import { PrintableInvoice } from './PrintableInvoice';
+import { PDFInvoiceService } from '../../services/pdfService';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime } from '../../utils/date';
 
@@ -75,14 +77,28 @@ export const WebsiteBookingsAndOrdersPanel: React.FC<WebsiteBookingsAndOrdersPan
     label: string;
   } | null>(null);
 
-  const handleOpenOnlineOrderBill = (onlineOrder: OnlineOrder) => {
+  const buildOnlineBillPayload = (onlineOrder: OnlineOrder) => {
     const order = dbAdapter.buildOrderFromOnlineOrder(onlineOrder);
     const invoice = dbAdapter.ensureInvoiceForOrder(
       order,
       onlineOrder,
       currentProfile?.staff_id || currentProfile?.id
     );
-    setBillPreview({ invoice, order, onlineOrder });
+    return { invoice, order, onlineOrder };
+  };
+
+  const handleOpenOnlineOrderBill = (onlineOrder: OnlineOrder) => {
+    setBillPreview(buildOnlineBillPayload(onlineOrder));
+  };
+
+  const handlePrintOnlineOrderNow = (onlineOrder: OnlineOrder) => {
+    const { invoice, order } = buildOnlineBillPayload(onlineOrder);
+    PDFInvoiceService.printInvoice(invoice, restaurant, order, onlineOrder);
+  };
+
+  const handleDownloadOnlineOrderPdf = (onlineOrder: OnlineOrder) => {
+    const { invoice, order } = buildOnlineBillPayload(onlineOrder);
+    void PDFInvoiceService.generateInvoicePDF(invoice, restaurant, order, onlineOrder);
   };
 
   const handleCopyRef = (orderId: string, ref: string) => {
@@ -731,14 +747,31 @@ export const WebsiteBookingsAndOrdersPanel: React.FC<WebsiteBookingsAndOrdersPan
                         </Button>
                       )}
                       {order.status !== 'CANCELLED' && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          leftIcon={<Printer className="w-3.5 h-3.5 text-indigo-400" />}
-                          onClick={() => handleOpenOnlineOrderBill(order)}
-                        >
-                          Bill / Print
-                        </Button>
+                        <>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            leftIcon={<Printer className="w-3.5 h-3.5" />}
+                            onClick={() => handlePrintOnlineOrderNow(order)}
+                          >
+                            Print
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            leftIcon={<Download className="w-3.5 h-3.5" />}
+                            onClick={() => handleDownloadOnlineOrderPdf(order)}
+                          >
+                            PDF
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleOpenOnlineOrderBill(order)}
+                          >
+                            View Bill
+                          </Button>
+                        </>
                       )}
                       {order.status !== 'CANCELLED' && order.status !== 'COMPLETED' && (
                         <Button

@@ -8,8 +8,10 @@ import { PaymentStatusBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
+import { PDFInvoiceService } from '../../services/pdfService';
 import {
   CreditCard,
+  Download,
   Printer,
   FileText,
   ShieldCheck,
@@ -287,15 +289,47 @@ export const AdminPayments: React.FC = () => {
                         <td className="py-3 px-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">
                             {inv && (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                className="text-xs py-1"
-                                leftIcon={<Printer className="w-3.5 h-3.5" />}
-                                onClick={() => setSelectedInvoice(inv)}
-                              >
-                                Invoice
-                              </Button>
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  className="text-xs py-1 px-2"
+                                  title="1-Click Print Bill"
+                                  leftIcon={<Printer className="w-3.5 h-3.5" />}
+                                  onClick={() => {
+                                    const ord = dbAdapter
+                                      .getOrders()
+                                      .find((o) => (inv.order_id && o.id === inv.order_id) || o.table_session_id === inv.table_session_id);
+                                    PDFInvoiceService.printInvoice(inv, restaurant, ord);
+                                  }}
+                                >
+                                  Print
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  className="text-xs py-1 px-2"
+                                  title="Download Single Invoice PDF"
+                                  leftIcon={<Download className="w-3.5 h-3.5" />}
+                                  onClick={() => {
+                                    const ord = dbAdapter
+                                      .getOrders()
+                                      .find((o) => (inv.order_id && o.id === inv.order_id) || o.table_session_id === inv.table_session_id);
+                                    void PDFInvoiceService.generateInvoicePDF(inv, restaurant, ord);
+                                  }}
+                                >
+                                  PDF
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="text-xs py-1 px-2"
+                                  title="Preview Tax Invoice"
+                                  onClick={() => setSelectedInvoice(inv)}
+                                >
+                                  View
+                                </Button>
+                              </>
                             )}
                             <Button
                               size="sm"

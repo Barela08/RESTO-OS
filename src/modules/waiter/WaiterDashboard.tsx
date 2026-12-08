@@ -56,8 +56,10 @@ import {
   ShoppingBag,
   Send,
   Armchair,
+  History,
 } from 'lucide-react';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
+import { StaffProfilePanel } from '../../components/common/StaffProfilePanel';
 
 export const WaiterDashboard: React.FC = () => {
   const [tables, setTables] = useState<RestaurantTable[]>([]);
@@ -81,8 +83,10 @@ export const WaiterDashboard: React.FC = () => {
 
   // Navigation & Filtering State - Supervisors default to ALL tables and ALL calls
   const [activeTab, setActiveTab] = useState<
-    'ALL' | 'FOOD_TABLES' | 'TAKE_ORDER' | 'READY_AT_PASS' | 'COMPLETED_ORDERS' | 'SERVICE_CALLS' | 'REWARDS'
+    'ALL' | 'FOOD_TABLES' | 'TAKE_ORDER' | 'READY_AT_PASS' | 'COMPLETED_ORDERS' | 'SERVICE_CALLS' | 'REWARDS' | 'PROFILE'
   >('ALL');
+  const [historyFilter, setHistoryFilter] = useState<'ALL' | 'ORDERS' | 'CALLS'>('ALL');
+  const [historySearch, setHistorySearch] = useState<string>('');
   const [tableFilter, setTableFilter] = useState<'MY_ASSIGNED' | 'ALL'>(
     isAdminOrSupervisor ? 'ALL' : 'MY_ASSIGNED'
   );
@@ -310,8 +314,19 @@ export const WaiterDashboard: React.FC = () => {
   );
 
   const completedOrders = orders
-    .filter((o) => !isOnlineWebsiteOrderPayload(o) && (o.status === 'SERVED' || o.status === 'COMPLETED'))
+    .filter(
+      (o) =>
+        !isOnlineWebsiteOrderPayload(o) &&
+        (o.status === 'SERVED' || o.status === 'COMPLETED' || o.status === 'CANCELLED' || o.status === 'REJECTED')
+    )
     .sort((a, b) => new Date(b.updated_at || b.created_at).getTime() - new Date(a.updated_at || a.created_at).getTime());
+
+  const completedCallsHistory = waiterCalls
+    .filter((c) => {
+      const isMineOrAll = isAdminOrSupervisor || c.assigned_waiter_id === currentWaiterId || !c.assigned_waiter_id;
+      return isMineOrAll && (c.status === 'COMPLETED' || c.status === 'CANCELLED');
+    })
+    .sort((a, b) => new Date(b.completed_at || b.updated_at || b.created_at).getTime() - new Date(a.completed_at || a.updated_at || a.created_at).getTime());
 
   // Incoming unverified QR orders waiting for one-tap Waiter/Counter Accept/Reject (visible to all active waiters, assigned-to-me first)
   const pendingConfirmOrders = orders
@@ -768,6 +783,7 @@ export const WaiterDashboard: React.FC = () => {
           : "Floor Service, Table Assistance & Food Orders"
       }
       activeRole="waiter"
+      onProfileClick={() => setActiveTab('PROFILE')}
       actions={
         <div className="flex items-center gap-2 flex-wrap justify-end">
           {/* Live Waiter Availability Status Switcher */}
@@ -889,8 +905,8 @@ export const WaiterDashboard: React.FC = () => {
                 : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
             }`}
           >
-            <Check className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Completed Orders ({completedOrders.length})</span>
+            <History className="w-3.5 h-3.5 text-emerald-400" />
+            <span>History ({completedOrders.length + completedCallsHistory.length})</span>
           </button>
 
           <button
@@ -915,6 +931,18 @@ export const WaiterDashboard: React.FC = () => {
           >
             <Gift className="w-3.5 h-3.5 text-purple-400" />
             <span>Reward Verification</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('PROFILE')}
+            className={`px-3.5 py-2 rounded-xl transition-all whitespace-nowrap flex items-center gap-1.5 ${
+              activeTab === 'PROFILE'
+                ? 'bg-brand-purple text-white font-extrabold shadow-sm'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <User className="w-3.5 h-3.5 text-amber-300" />
+            <span>My Profile</span>
           </button>
         </div>
 
@@ -1435,106 +1463,270 @@ export const WaiterDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* 2B. COMPLETED / SERVED ORDERS TAB */}
-        {activeTab === 'COMPLETED_ORDERS' && (
-          <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-card space-y-4">
+        {/* 2B. WAITER STATION HISTORY (COMPLETED / SERVED / CANCELLED ORDERS + RESOLVED CALLS) */}
+        {activeTab === 'COMPLETED_ORDERS' && (() => {
+          const q = historySearch.trim().toLowerCase();
+          const filteredOrdersHistory = completedOrders.filter((ord) => {
+            if (!q) return true;
+            const tbl = (ord.table?.table_number || (ord as any).table_number || '').toLowerCase();
+            return (
+              ord.order_number.toLowerCase().includes(q) ||
+              tbl.includes(q) ||
+              (ord.customer_name || '').toLowerCase().includes(q)
+            );
+          });
+          const filteredCallsHistory = completedCallsHistory.filter((call) => {
+            if (!q) return true;
+            return (
+              call.table_number.toLowerCase().includes(q) ||
+              (call.customer_name || '').toLowerCase().includes(q) ||
+              (call.notes || '').toLowerCase().includes(q)
+            );
+          });
+
+          return (
+          <div className="bg-slate-900 rounded-2xl border border-slate-800 p-5 shadow-card space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                  <History className="w-5 h-5 text-emerald-400" />
                 </div>
                 <div>
                   <h3 className="font-extrabold text-sm uppercase tracking-wider text-emerald-300">
-                    Completed & Served Orders ({completedOrders.length})
+                    Waiter Service &amp; Order History ({filteredOrdersHistory.length + filteredCallsHistory.length})
                   </h3>
                   <p className="text-xs text-slate-400">
-                    All orders marked as Served or Completed move here automatically. Use Undo if clicked by mistake.
+                    Complete history of served/completed/cancelled table orders and resolved service calls.
                   </p>
                 </div>
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                className="text-xs border-slate-700 text-slate-200"
-                onClick={() => setActiveTab('ALL')}
-              >
-                Back to Live Feed
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    placeholder="Search table, order #..."
+                    className="pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 w-48"
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="text-xs border-slate-700 text-slate-200"
+                  onClick={() => setActiveTab('ALL')}
+                >
+                  Back to Live Feed
+                </Button>
+              </div>
             </div>
 
-            {completedOrders.length === 0 ? (
-              <div className="py-14 text-center text-slate-500 text-xs">
-                <CheckCircle2 className="w-10 h-10 mx-auto mb-2 opacity-30 text-emerald-400" />
-                <p className="font-bold text-slate-300 text-sm">No Completed Orders Yet</p>
-                <p className="mt-1">Served table orders will appear here with full items and quick undo options.</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {completedOrders.map((ord) => (
-                  <div
-                    key={ord.id}
-                    className="bg-[#161F30] border border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3"
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-extrabold text-xs">
-                            Table {ord.table?.table_number || (ord as any).table_number || '—'}
-                          </span>
-                          <span className="font-mono text-[11px] text-slate-400">{ord.order_number}</span>
-                        </div>
-                        <OrderStatusBadge status={ord.status} />
-                      </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {(
+                [
+                  { id: 'ALL', label: `All Activity (${filteredOrdersHistory.length + filteredCallsHistory.length})` },
+                  { id: 'ORDERS', label: `Table Orders (${filteredOrdersHistory.length})` },
+                  { id: 'CALLS', label: `Service Calls (${filteredCallsHistory.length})` },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setHistoryFilter(pill.id)}
+                  className={`px-3 py-1.5 rounded-xl font-bold transition-colors ${
+                    historyFilter === pill.id
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
 
-                      <div className="flex items-center justify-between text-[11px] text-slate-400">
-                        <span className="flex items-center gap-1">
-                          <Clock className="w-3 h-3" />
-                          {formatTime(ord.updated_at || ord.created_at)}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <PaymentStatusBadge status={ord.payment_status || 'UNPAID'} />
-                          <span className="font-mono font-bold text-white">{formatCurrency(ord.total_amount)}</span>
-                        </div>
-                      </div>
-
-                      <div className="divide-y divide-slate-800 border-y border-slate-800 py-1 text-xs">
-                        {ord.items.map((item) => (
-                          <div key={item.id} className="py-1 flex justify-between gap-2">
-                            <span className="text-slate-200 font-medium">
-                              <span className="text-emerald-400 font-bold mr-1">{item.quantity}x</span>
-                              {item.item_name}
-                            </span>
-                            <span className="font-mono text-slate-400">{formatCurrency(item.total_price)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 pt-1">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="flex-1 text-[11px] py-1 border-slate-700 text-slate-200 hover:bg-slate-800"
-                        disabled={busyActionId === ord.id}
-                        leftIcon={<RotateCcw className="w-3 h-3" />}
-                        onClick={() => handleFixOrderStatus(ord.id, 'READY_FOR_HANDOVER')}
-                      >
-                        Undo to Pass
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="text-[11px] py-1 px-2.5"
-                        onClick={() => setSelectedOrderForModal(ord)}
-                      >
-                        Details
-                      </Button>
-                    </div>
+            {(historyFilter === 'ALL' || historyFilter === 'ORDERS') && (
+              <div className="space-y-3">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                  Served &amp; Closed Table Orders ({filteredOrdersHistory.length})
+                </h4>
+                {filteredOrdersHistory.length === 0 ? (
+                  <div className="py-10 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-xl">
+                    No completed or closed orders found.
                   </div>
-                ))}
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                    {filteredOrdersHistory.map((ord) => (
+                      <div
+                        key={ord.id}
+                        className="bg-[#161F30] border border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-extrabold text-xs">
+                                Table {ord.table?.table_number || (ord as any).table_number || '—'}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-400">{ord.order_number}</span>
+                            </div>
+                            <OrderStatusBadge status={ord.status} />
+                          </div>
+
+                          <div className="flex items-center justify-between text-[11px] text-slate-400">
+                            <span className="flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              {formatDateTime(ord.updated_at || ord.created_at)}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <PaymentStatusBadge status={ord.payment_status || 'UNPAID'} />
+                              <span className="font-mono font-bold text-white">{formatCurrency(ord.total_amount)}</span>
+                            </div>
+                          </div>
+
+                          <div className="divide-y divide-slate-800 border-y border-slate-800 py-1 text-xs">
+                            {ord.items.map((item) => (
+                              <div key={item.id} className="py-1 flex justify-between gap-2">
+                                <span className="text-slate-200 font-medium">
+                                  <span className="text-emerald-400 font-bold mr-1">{item.quantity}x</span>
+                                  {item.item_name}
+                                </span>
+                                <span className="font-mono text-slate-400">{formatCurrency(item.total_price)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          {(ord.status === 'SERVED' || ord.status === 'COMPLETED') && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="flex-1 text-[11px] py-1 border-slate-700 text-slate-200 hover:bg-slate-800"
+                              disabled={busyActionId === ord.id}
+                              leftIcon={<RotateCcw className="w-3 h-3" />}
+                              onClick={() => handleFixOrderStatus(ord.id, 'READY_FOR_HANDOVER')}
+                            >
+                              Undo to Pass
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="text-[11px] py-1 px-2.5 flex-1"
+                            onClick={() => setSelectedOrderForModal(ord)}
+                          >
+                            Details
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(historyFilter === 'ALL' || historyFilter === 'CALLS') && (
+              <div className="space-y-3 pt-2 border-t border-slate-800">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                  Resolved Table Service Calls History ({filteredCallsHistory.length})
+                </h4>
+                {filteredCallsHistory.length === 0 ? (
+                  <div className="py-8 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-xl">
+                    No resolved waiter service calls logged yet.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {filteredCallsHistory.map((call) => (
+                      <div
+                        key={call.id}
+                        className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold">
+                            Table {call.table_number.replace(/^T-?/i, '')}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px] font-bold uppercase">
+                            {call.status}
+                          </span>
+                        </div>
+                        <p className="font-semibold text-slate-200">
+                          {call.request_type.replace(/_/g, ' ')} {call.customer_name ? `• ${call.customer_name}` : ''}
+                        </p>
+                        {call.notes && <p className="text-[11px] text-slate-400 italic">"{call.notes}"</p>}
+                        <p className="text-[10px] font-mono text-slate-500">
+                          Resolved: {formatDateTime(call.completed_at || call.updated_at || call.created_at)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
+          );
+        })()}
+
+        {/* STAFF PROFILE & DUTY INFORMATION TAB */}
+        {activeTab === 'PROFILE' && (
+          <StaffProfilePanel
+            role="waiter"
+            profile={currentProfile}
+            restaurant={dbAdapter.getRestaurant()}
+            stationLabel={`Waiter Station (${currentWaiterId})`}
+            stats={[
+              {
+                label: 'Assigned Tables',
+                value: tables.filter((t) => t.current_waiter_id === currentWaiterId).length,
+                sublabel: `${tables.length} total floor tables`,
+                accentClass: 'text-amber-400',
+              },
+              {
+                label: 'Orders Served',
+                value: completedOrders.filter((o) => o.status === 'SERVED' || o.status === 'COMPLETED').length,
+                sublabel: 'Completed & closed',
+                accentClass: 'text-emerald-400',
+              },
+              {
+                label: 'Calls Resolved',
+                value: completedCallsHistory.length,
+                sublabel: 'Service requests attended',
+                accentClass: 'text-brand-orange',
+              },
+              {
+                label: 'Duty Status',
+                value: waiterAvailability,
+                sublabel: 'QR order routing state',
+                accentClass:
+                  waiterAvailability === 'AVAILABLE'
+                    ? 'text-emerald-400'
+                    : waiterAvailability === 'BUSY'
+                    ? 'text-amber-400'
+                    : 'text-slate-400',
+              },
+            ]}
+            extraActions={
+              <div className="flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-xl p-1 text-xs font-bold">
+                {(['AVAILABLE', 'BUSY', 'OFFLINE'] as WaiterAvailabilityStatus[]).map((statusOption) => (
+                  <button
+                    key={statusOption}
+                    type="button"
+                    onClick={() => handleSetAvailability(statusOption)}
+                    className={`px-3 py-1.5 rounded-lg transition-all ${
+                      waiterAvailability === statusOption
+                        ? statusOption === 'AVAILABLE'
+                          ? 'bg-emerald-600 text-white'
+                          : statusOption === 'BUSY'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-slate-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {statusOption === 'AVAILABLE' ? 'Available' : statusOption === 'BUSY' ? 'Busy' : 'Offline'}
+                  </button>
+                ))}
+              </div>
+            }
+          />
         )}
 
         {/* 3. FOOD TABLES & FLOOR MANAGEMENT (PRIMARY TABLE ACTION SECTION) */}
