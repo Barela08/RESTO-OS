@@ -219,7 +219,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     { label: 'Home', path: '/home', icon: Home, aliases: ['/'] },
     { label: 'Menu', path: '/menu', icon: UtensilsCrossed, aliases: ['/order'] },
     { label: 'My Orders', path: '/orders', icon: Clock, aliases: ['/my-orders'] },
-    { label: 'My Bag', path: '/bag', icon: ShoppingBag, badge: itemCount, aliases: ['/cart'] },
+    { label: 'Order Now', path: '/bag', icon: ShoppingBag, badge: itemCount, aliases: ['/cart', '/order-now'] },
     { label: 'Profile', path: '/profile', icon: User, aliases: ['/account'] },
   ];
 
@@ -327,13 +327,13 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
             <Link
               to="/bag"
               className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap relative ${
-                isCurrentActive('/bag', ['/cart'])
+                isCurrentActive('/bag', ['/cart', '/order-now'])
                   ? 'bg-white text-brand-orange shadow-sm border border-orange-100'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
               <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-              <span>Bag</span>
+              <span>Order Now</span>
               {itemCount > 0 && (
                 <span className="bg-brand-orange text-white text-[10px] font-extrabold px-1.5 py-0.5 leading-none rounded-full min-w-[18px] text-center">
                   {itemCount}
@@ -514,11 +514,11 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
               <Award className="w-4 h-4" />
             </Link>
 
-            {/* Bag Icon with count badge */}
+            {/* Order Now Icon with count badge */}
             <Link
               to="/bag"
               className="p-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100 transition-colors relative"
-              title="Cart"
+              title="Order Now"
             >
               <ShoppingBag className="w-4 h-4" />
               {itemCount > 0 && (
@@ -715,11 +715,12 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {itemCount > 0 &&
         !location.pathname.includes('/bag') &&
         !location.pathname.includes('/cart') &&
+        !location.pathname.includes('/order-now') &&
         !location.pathname.includes('/order/payment') && (
           <div className="lg:hidden fixed bottom-20 left-0 right-0 z-40 px-4 max-w-md mx-auto">
             <Link
               to="/bag"
-              className="w-full bg-brand-orange hover:bg-brand-orange-dark text-white rounded-2xl p-3.5 shadow-elevated flex items-center justify-between transition-all transform active:scale-[0.99]"
+              className="w-full min-h-[44px] bg-brand-orange hover:bg-brand-orange-dark text-white rounded-2xl px-3.5 py-2.5 shadow-elevated flex items-center justify-between transition-all transform active:scale-[0.99]"
             >
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center font-bold">
@@ -737,8 +738,8 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-1 font-bold text-xs bg-white/20 px-3.5 py-2 rounded-xl">
-                <span>View Bag</span>
+              <div className="flex items-center gap-1 font-extrabold text-xs bg-white text-brand-orange px-3.5 py-2 rounded-xl shadow-sm">
+                <span>Order Now</span>
               </div>
             </Link>
           </div>
@@ -780,13 +781,14 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
         </div>
       </nav>
 
-      {/* Floating Back-to-Top Button (cleared above mobile bottom nav & cart bar) */}
+      {/* Floating Back-to-Top Button (cleared above mobile bottom nav & Order Now bar) */}
       <BackToTopButton
         accentColor="#F97316"
         className={
           itemCount > 0 &&
           !location.pathname.includes('/bag') &&
           !location.pathname.includes('/cart') &&
+          !location.pathname.includes('/order-now') &&
           !location.pathname.includes('/order/payment')
             ? 'bottom-40 lg:bottom-6'
             : 'bottom-20 lg:bottom-6'

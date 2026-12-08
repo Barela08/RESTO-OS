@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { dbAdapter } from '../../services/databaseAdapter';
 import {
   CustomStaffRole,
   Profile,
+  RestaurantTerminal,
   SecurityAuditEvent,
   Staff,
   StaffRoleType,
+  TerminalType,
 } from '../../types';
 import {
   STAFF_PERMISSIONS_CATALOG,
@@ -27,6 +30,9 @@ import {
   Pencil,
   Trash2,
   KeyRound,
+  Monitor,
+  Crown,
+  ExternalLink,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { formatDateTime } from '../../utils/date';
@@ -35,13 +41,30 @@ import { sendPasswordResetEmail } from 'firebase/auth';
 import { FirebaseAuthService } from '../../services/firebase/authService';
 import { AuditLogRepository } from '../../services/firebase/auditLogRepository';
 
-export const AdminStaff: React.FC = () => {
+export type AdminStaffTab = 'staff' | 'roles' | 'terminals' | 'audit';
+
+const TERMINAL_TYPE_META: Record<TerminalType, { label: string; badgeClass: string; defaultCodePrefix: string }> = {
+  KITCHEN_STATION: { label: 'Kitchen Station (KDS)', badgeClass: 'bg-orange-50 text-brand-orange border-orange-200', defaultCodePrefix: 'KDS' },
+  COUNTER_POS: { label: 'Cash Counter (POS)', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200', defaultCodePrefix: 'POS' },
+  WAITER_FLOOR: { label: 'Waiter Floor Terminal', badgeClass: 'bg-blue-50 text-blue-700 border-blue-200', defaultCodePrefix: 'WTR' },
+  OWNER_EXECUTIVE: { label: 'Owner Executive', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200', defaultCodePrefix: 'OWN' },
+  ADMIN_OPS: { label: 'Admin Operations', badgeClass: 'bg-purple-50 text-brand-purple border-purple-200', defaultCodePrefix: 'ADM' },
+};
+
+export const AdminStaff: React.FC<{ initialTab?: AdminStaffTab }> = ({ initialTab = 'staff' }) => {
   const { role: currentRole, currentProfile } = useAuthStore();
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [, setStaffList] = useState<Staff[]>([]);
   const [customRoles, setCustomRoles] = useState<CustomStaffRole[]>([]);
+  const [terminals, setTerminals] = useState<RestaurantTerminal[]>([]);
   const [auditLogs, setAuditLogs] = useState<SecurityAuditEvent[]>([]);
-  const [activeTab, setActiveTab] = useState<'staff' | 'roles' | 'audit'>('staff');
+  const [activeTab, setActiveTab] = useState<AdminStaffTab>(initialTab);
+  const [prevInitialTab, setPrevInitialTab] = useState<AdminStaffTab>(initialTab);
+
+  if (initialTab !== prevInitialTab) {
+    setPrevInitialTab(initialTab);
+    setActiveTab(initialTab);
+  }
 
   // Staff Modals
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -56,6 +79,7 @@ export const AdminStaff: React.FC = () => {
   const [password, setPassword] = useState('');
   const [selectedRole, setSelectedRole] = useState<StaffRoleType>('waiter');
   const [selectedCustomRoleId, setSelectedCustomRoleId] = useState<string>('');
+  const [selectedTerminalId, setSelectedTerminalId] = useState<string>('');
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>(() =>
     getCanonicalDefaultPermissions('waiter')
   );
@@ -65,6 +89,7 @@ export const AdminStaff: React.FC = () => {
   // Edit Role & Permissions Form
   const [newRoleSelection, setNewRoleSelection] = useState<StaffRoleType>('waiter');
   const [editCustomRoleId, setEditCustomRoleId] = useState<string>('');
+  const [editTerminalId, setEditTerminalId] = useState<string>('');
   const [editPermissions, setEditPermissions] = useState<string[]>([]);
 
   // Reset Password Form
@@ -76,10 +101,22 @@ export const AdminStaff: React.FC = () => {
   const [roleNameInput, setRoleNameInput] = useState('');
   const [roleDescInput, setRoleDescInput] = useState('');
   const [roleBaseInput, setRoleBaseInput] = useState<CustomStaffRole['base_role']>('waiter');
+  const [roleTerminalInput, setRoleTerminalInput] = useState<string>('');
   const [rolePermsInput, setRolePermsInput] = useState<string[]>(() =>
     getCanonicalDefaultPermissions('waiter')
   );
   const [deletingCustomRole, setDeletingCustomRole] = useState<CustomStaffRole | null>(null);
+
+  // Terminal Builder Modal
+  const [isTerminalBuilderOpen, setIsTerminalBuilderOpen] = useState(false);
+  const [editingTerminal, setEditingTerminal] = useState<RestaurantTerminal | null>(null);
+  const [terminalNameInput, setTerminalNameInput] = useState('');
+  const [terminalCodeInput, setTerminalCodeInput] = useState('');
+  const [terminalTypeInput, setTerminalTypeInput] = useState<TerminalType>('COUNTER_POS');
+  const [terminalFloorInput, setTerminalFloorInput] = useState('');
+  const [terminalDescInput, setTerminalDescInput] = useState('');
+  const [terminalActiveInput, setTerminalActiveInput] = useState(true);
+  const [deletingTerminal, setDeletingTerminal] = useState<RestaurantTerminal | null>(null);
 
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -93,6 +130,7 @@ export const AdminStaff: React.FC = () => {
       setProfiles([...dbAdapter.getProfiles()]);
       setStaffList([...dbAdapter.getStaff()]);
       setCustomRoles([...dbAdapter.getCustomRoles()]);
+      setTerminals([...dbAdapter.getTerminals()]);
       setAuditLogs([...dbAdapter.getSecurityAuditEvents(currentRole || undefined)]);
     };
     update();
@@ -125,10 +163,16 @@ export const AdminStaff: React.FC = () => {
     }
   };
 
+  const findDefaultTerminalForRole = (roleType: StaffRoleType): string => {
+    const match = terminals.find((t) => t.is_active && t.default_role === roleType);
+    return match?.id || '';
+  };
+
   const handleAddBaseRoleChange = (nextRole: StaffRoleType) => {
     setSelectedRole(nextRole);
     setSelectedCustomRoleId('');
     setSelectedPermissions(getCanonicalDefaultPermissions(nextRole));
+    setSelectedTerminalId(findDefaultTerminalForRole(nextRole));
   };
 
   const handleAddCustomRoleTemplateChange = (roleId: string) => {
@@ -138,6 +182,11 @@ export const AdminStaff: React.FC = () => {
     if (found) {
       setSelectedRole(found.base_role);
       setSelectedPermissions([...found.permissions]);
+      if (found.terminal_id) {
+        setSelectedTerminalId(found.terminal_id);
+      } else {
+        setSelectedTerminalId(findDefaultTerminalForRole(found.base_role));
+      }
       if (!designation.trim()) setDesignation(found.name);
     }
   };
@@ -146,6 +195,7 @@ export const AdminStaff: React.FC = () => {
     setNewRoleSelection(nextRole);
     setEditCustomRoleId('');
     setEditPermissions(getCanonicalDefaultPermissions(nextRole));
+    setEditTerminalId(findDefaultTerminalForRole(nextRole));
   };
 
   const handleEditCustomRoleTemplateChange = (roleId: string) => {
@@ -155,20 +205,24 @@ export const AdminStaff: React.FC = () => {
     if (found) {
       setNewRoleSelection(found.base_role);
       setEditPermissions([...found.permissions]);
+      if (found.terminal_id) {
+        setEditTerminalId(found.terminal_id);
+      }
     }
   };
 
-  const openAddStaffModal = () => {
+  const openAddStaffModal = (presetRole: StaffRoleType = 'waiter') => {
     setActionError(null);
     setFullName('');
     setUsername('');
     setEmail('');
     setPassword('');
-    setSelectedRole('waiter');
+    setSelectedRole(presetRole);
     setSelectedCustomRoleId('');
-    setSelectedPermissions(getCanonicalDefaultPermissions('waiter'));
+    setSelectedTerminalId(findDefaultTerminalForRole(presetRole));
+    setSelectedPermissions(getCanonicalDefaultPermissions(presetRole));
     setPhone('');
-    setDesignation('');
+    setDesignation(presetRole === 'owner' ? 'Restaurant Owner' : '');
     setIsAddModalOpen(true);
   };
 
@@ -177,6 +231,7 @@ export const AdminStaff: React.FC = () => {
     setSelectedProfile(prof);
     setNewRoleSelection(prof.role_id);
     setEditCustomRoleId(prof.custom_role_id || '');
+    setEditTerminalId(prof.assigned_terminal_id || findDefaultTerminalForRole(prof.role_id));
     setEditPermissions(
       prof.permissions && prof.permissions.length > 0
         ? [...prof.permissions]
@@ -199,6 +254,7 @@ export const AdminStaff: React.FC = () => {
 
     setIsSubmitting(true);
     const chosenCustom = customRoles.find((r) => r.id === selectedCustomRoleId);
+    const chosenTerminal = terminals.find((t) => t.id === selectedTerminalId);
     const finalPermissions =
       selectedPermissions.length > 0
         ? selectedPermissions
@@ -217,6 +273,8 @@ export const AdminStaff: React.FC = () => {
           designation: designation || chosenCustom?.name,
           customRoleId: chosenCustom?.id,
           customRoleName: chosenCustom?.name,
+          terminalId: chosenTerminal?.id,
+          terminalName: chosenTerminal?.name,
           permissions: finalPermissions,
         });
         await AuditLogRepository.recordEvent({
@@ -229,6 +287,8 @@ export const AdminStaff: React.FC = () => {
             createdUsername: username,
             createdRole: selectedRole,
             customRoleName: chosenCustom?.name || null,
+            terminalId: chosenTerminal?.id || null,
+            terminalName: chosenTerminal?.name || null,
             permissionCount: finalPermissions.length,
             email,
           },
@@ -244,12 +304,14 @@ export const AdminStaff: React.FC = () => {
           designation: designation || chosenCustom?.name,
           customRoleId: chosenCustom?.id,
           customRoleName: chosenCustom?.name,
+          assignedTerminalId: chosenTerminal?.id,
+          assignedTerminalName: chosenTerminal?.name,
           permissions: finalPermissions,
         });
       }
 
       setActionMessage(
-        `Staff account created for ${fullName} (${chosenCustom ? chosenCustom.name : selectedRole}) with ${finalPermissions.length} permissions.`
+        `${selectedRole === 'owner' ? 'Owner' : 'Staff'} account created for ${fullName} (${chosenCustom ? chosenCustom.name : selectedRole})${chosenTerminal ? ` • Terminal: ${chosenTerminal.name}` : ''}.`
       );
       setIsAddModalOpen(false);
     } catch (err: unknown) {
@@ -276,6 +338,7 @@ export const AdminStaff: React.FC = () => {
 
     setIsSubmitting(true);
     const chosenCustom = customRoles.find((r) => r.id === editCustomRoleId);
+    const chosenTerminal = terminals.find((t) => t.id === editTerminalId);
     const finalPermissions =
       editPermissions.length > 0
         ? editPermissions
@@ -289,6 +352,8 @@ export const AdminStaff: React.FC = () => {
           newRole: newRoleSelection,
           customRoleId: chosenCustom?.id || null,
           customRoleName: chosenCustom?.name || null,
+          terminalId: chosenTerminal?.id || null,
+          terminalName: chosenTerminal?.name || null,
           permissions: finalPermissions,
         });
         await AuditLogRepository.recordEvent({
@@ -301,6 +366,8 @@ export const AdminStaff: React.FC = () => {
             targetUserId: selectedProfile.id,
             newRole: newRoleSelection,
             customRoleName: chosenCustom?.name || null,
+            terminalId: chosenTerminal?.id || null,
+            terminalName: chosenTerminal?.name || null,
             permissionsCount: finalPermissions.length,
           },
         });
@@ -308,11 +375,13 @@ export const AdminStaff: React.FC = () => {
       dbAdapter.updateStaffRole(currentRole || 'admin', selectedProfile.id, newRoleSelection, '127.0.0.1', {
         customRoleId: chosenCustom?.id || null,
         customRoleName: chosenCustom?.name || null,
+        assignedTerminalId: chosenTerminal?.id || null,
+        assignedTerminalName: chosenTerminal?.name || null,
         permissions: finalPermissions,
       });
 
       setActionMessage(
-        `Role & ${finalPermissions.length} permissions updated for ${selectedProfile.full_name}.`
+        `Role, terminal & ${finalPermissions.length} permissions updated for ${selectedProfile.full_name}.`
       );
       setIsRoleModalOpen(false);
     } catch (err: unknown) {
@@ -396,6 +465,7 @@ export const AdminStaff: React.FC = () => {
     setRoleNameInput('');
     setRoleDescInput('');
     setRoleBaseInput('waiter');
+    setRoleTerminalInput(findDefaultTerminalForRole('waiter'));
     setRolePermsInput(getCanonicalDefaultPermissions('waiter'));
     setIsRoleBuilderOpen(true);
   };
@@ -405,6 +475,7 @@ export const AdminStaff: React.FC = () => {
     setRoleNameInput(roleObj.name);
     setRoleDescInput(roleObj.description || '');
     setRoleBaseInput(roleObj.base_role);
+    setRoleTerminalInput(roleObj.terminal_id || findDefaultTerminalForRole(roleObj.base_role));
     setRolePermsInput([...roleObj.permissions]);
     setIsRoleBuilderOpen(true);
   };
@@ -422,12 +493,15 @@ export const AdminStaff: React.FC = () => {
       return;
     }
     setIsSubmitting(true);
+    const chosenTerminal = terminals.find((t) => t.id === roleTerminalInput);
     try {
       const saved = await dbAdapter.saveCustomRoleAsync({
         id: editingCustomRole?.id,
         name: roleNameInput.trim(),
         description: roleDescInput.trim() || undefined,
         base_role: roleBaseInput,
+        terminal_id: chosenTerminal?.id || null,
+        terminal_name: chosenTerminal?.name || null,
         permissions: rolePermsInput,
         actorName: currentProfile?.full_name || 'Admin',
       });
@@ -456,46 +530,166 @@ export const AdminStaff: React.FC = () => {
     }
   };
 
+  // Terminal Builder Handlers
+  const openCreateTerminalModal = () => {
+    setActionError(null);
+    setEditingTerminal(null);
+    setTerminalNameInput('');
+    setTerminalCodeInput(`POS-${Math.floor(10 + Math.random() * 89)}`);
+    setTerminalTypeInput('COUNTER_POS');
+    setTerminalFloorInput('Main Floor');
+    setTerminalDescInput('');
+    setTerminalActiveInput(true);
+    setIsTerminalBuilderOpen(true);
+  };
+
+  const openEditTerminalModal = (terminal: RestaurantTerminal) => {
+    setActionError(null);
+    setEditingTerminal(terminal);
+    setTerminalNameInput(terminal.name);
+    setTerminalCodeInput(terminal.code);
+    setTerminalTypeInput(terminal.terminal_type);
+    setTerminalFloorInput(terminal.floor_area || '');
+    setTerminalDescInput(terminal.description || '');
+    setTerminalActiveInput(terminal.is_active);
+    setIsTerminalBuilderOpen(true);
+  };
+
+  const handleSaveTerminal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionError(null);
+    setActionMessage(null);
+    if (!terminalNameInput.trim()) {
+      setActionError('Terminal name is required.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const saved = await dbAdapter.saveTerminalAsync({
+        id: editingTerminal?.id,
+        name: terminalNameInput.trim(),
+        code: terminalCodeInput.trim() || undefined,
+        terminal_type: terminalTypeInput,
+        floor_area: terminalFloorInput.trim() || undefined,
+        description: terminalDescInput.trim() || undefined,
+        is_active: terminalActiveInput,
+        actorName: currentProfile?.full_name || 'Admin',
+      });
+      setActionMessage(
+        `Terminal "${saved.name}" (${saved.code}) saved and mapped to ${saved.route_path}.`
+      );
+      setIsTerminalBuilderOpen(false);
+    } catch (err: unknown) {
+      setActionError((err as Error).message || 'Failed to save terminal.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleToggleTerminalActive = async (terminal: RestaurantTerminal) => {
+    setActionError(null);
+    setIsSubmitting(true);
+    try {
+      const updated = await dbAdapter.saveTerminalAsync({
+        id: terminal.id,
+        name: terminal.name,
+        code: terminal.code,
+        terminal_type: terminal.terminal_type,
+        floor_area: terminal.floor_area,
+        description: terminal.description,
+        is_active: !terminal.is_active,
+        actorName: currentProfile?.full_name || 'Admin',
+      });
+      setActionMessage(
+        `Terminal "${updated.name}" is now ${updated.is_active ? 'ACTIVE' : 'PAUSED'}.`
+      );
+    } catch (err: unknown) {
+      setActionError((err as Error).message || 'Failed to update terminal status.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDeleteTerminal = async () => {
+    if (!deletingTerminal) return;
+    setIsSubmitting(true);
+    setActionError(null);
+    try {
+      const name = deletingTerminal.name;
+      await dbAdapter.deleteTerminalAsync(deletingTerminal.id);
+      setDeletingTerminal(null);
+      setActionMessage(`Terminal "${name}" removed.`);
+    } catch (err: unknown) {
+      setActionError((err as Error).message || 'Failed to delete terminal.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const renderPermissionPicker = (
     selected: string[],
     setter: React.Dispatch<React.SetStateAction<string[]>>
   ) => (
-    <div className="space-y-3 max-h-60 overflow-y-auto pr-1 border border-slate-200 rounded-xl p-3 bg-slate-50">
-      {Object.entries(permissionGroups).map(([groupName, perms]) => (
-        <div key={groupName} className="space-y-1.5">
-          <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-            {groupName}
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            {perms.map((perm) => {
-              const checked = selected.includes(perm.key);
-              return (
-                <label
-                  key={perm.key}
-                  className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition-colors ${
-                    checked
-                      ? 'bg-orange-50/80 border-brand-orange/40 text-slate-900'
-                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100/60'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => togglePermissionInList(selected, setter, perm.key)}
-                    className="mt-0.5 accent-brand-orange rounded"
-                  />
-                  <div>
-                    <span className="font-bold text-[11px] block leading-tight">{perm.label}</span>
-                    <span className="text-[10px] text-slate-500 block leading-tight mt-0.5">
-                      {perm.description}
-                    </span>
-                  </div>
-                </label>
-              );
-            })}
-          </div>
+    <div className="space-y-3 border border-slate-200 rounded-xl p-3 bg-slate-50">
+      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
+        <span className="text-[11px] font-bold text-slate-600 tabular-nums">
+          {selected.length} / {STAFF_PERMISSIONS_CATALOG.length} selected
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setter(STAFF_PERMISSIONS_CATALOG.map((p) => p.key))}
+            className="text-[11px] font-bold text-brand-purple hover:underline whitespace-nowrap shrink-0"
+          >
+            Select All
+          </button>
+          <span className="text-slate-300">|</span>
+          <button
+            type="button"
+            onClick={() => setter([])}
+            className="text-[11px] font-bold text-slate-500 hover:text-red-600 hover:underline whitespace-nowrap shrink-0"
+          >
+            Clear
+          </button>
         </div>
-      ))}
+      </div>
+      <div className="space-y-3 max-h-52 overflow-y-auto pr-1">
+        {Object.entries(permissionGroups).map(([groupName, perms]) => (
+          <div key={groupName} className="space-y-1.5">
+            <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+              {groupName}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {perms.map((perm) => {
+                const checked = selected.includes(perm.key);
+                return (
+                  <label
+                    key={perm.key}
+                    className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition-colors ${
+                      checked
+                        ? 'bg-orange-50/80 border-brand-orange/40 text-slate-900'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100/60'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => togglePermissionInList(selected, setter, perm.key)}
+                      className="mt-0.5 accent-brand-orange rounded"
+                    />
+                    <div>
+                      <span className="font-bold text-[11px] block leading-tight">{perm.label}</span>
+                      <span className="text-[10px] text-slate-500 block leading-tight mt-0.5">
+                        {perm.description}
+                      </span>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 
@@ -505,25 +699,45 @@ export const AdminStaff: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-              Staff, Custom Roles & Permissions
+              Staff, Roles, Terminals & Owners
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Provision staff accounts (Admin & Owner), create custom roles with granular permissions, and enforce Single Admin Lock
+              Create Owner and staff logins, build custom permission roles, and manage POS, Kitchen & Floor terminals
             </p>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {(currentRole === 'admin' || currentRole === 'owner' || currentRole === 'master_admin') && (
+              <Button
+                variant="outline"
+                className="whitespace-nowrap shrink-0 border-amber-300 text-amber-900 hover:bg-amber-50"
+                leftIcon={<Crown className="w-4 h-4 text-amber-600" />}
+                onClick={() => openAddStaffModal('owner')}
+              >
+                Create Owner
+              </Button>
+            )}
             <Button
               variant="outline"
+              className="whitespace-nowrap shrink-0"
               leftIcon={<Shield className="w-4 h-4 text-brand-purple" />}
               onClick={openCreateCustomRoleModal}
             >
               Add Custom Role
             </Button>
             <Button
+              variant="outline"
+              className="whitespace-nowrap shrink-0"
+              leftIcon={<Monitor className="w-4 h-4 text-slate-700" />}
+              onClick={openCreateTerminalModal}
+            >
+              Add Terminal
+            </Button>
+            <Button
               variant="orange"
+              className="whitespace-nowrap shrink-0"
               leftIcon={<Plus className="w-4 h-4" />}
-              onClick={openAddStaffModal}
+              onClick={() => openAddStaffModal('waiter')}
             >
               Add Staff Member
             </Button>
@@ -540,7 +754,7 @@ export const AdminStaff: React.FC = () => {
                 <strong>{existingAdminProfile.full_name}</strong> ({existingAdminProfile.username || existingAdminProfile.email}) is the sole Admin login. Duplicate Admin accounts are blocked automatically.
               </span>
             </div>
-            <span className="px-2.5 py-0.5 rounded-full bg-purple-100 text-brand-purple font-bold text-[10px] uppercase">
+            <span className="px-2.5 py-0.5 rounded-full bg-purple-100 text-brand-purple font-bold text-[10px] uppercase tabular-nums">
               1 / 1 Admin Occupied
             </span>
           </div>
@@ -575,31 +789,43 @@ export const AdminStaff: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
           <button
             onClick={() => setActiveTab('staff')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
               activeTab === 'staff'
                 ? 'bg-slate-900 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>Staff Directory ({profiles.length})</span>
+            <span>Staff & Owners ({profiles.length})</span>
           </button>
 
           <button
             onClick={() => setActiveTab('roles')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
               activeTab === 'roles'
                 ? 'bg-slate-900 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Custom Roles & Permissions ({customRoles.length})</span>
+            <span>Custom Roles ({customRoles.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('terminals')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
+              activeTab === 'terminals'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            <span>Terminals & Stations ({terminals.length})</span>
           </button>
 
           <button
             onClick={() => setActiveTab('audit')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${
               activeTab === 'audit'
                 ? 'bg-slate-900 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -662,9 +888,14 @@ export const AdminStaff: React.FC = () => {
                             {prof.role_id.replace('_', ' ')}
                           </span>
                           {prof.custom_role_name && (
-                            <span className="block text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md w-max">
+                            <p className="text-[11px] font-semibold text-indigo-700">
                               Custom: {prof.custom_role_name}
-                            </span>
+                            </p>
+                          )}
+                          {prof.assigned_terminal_name && (
+                            <p className="text-[11px] text-slate-600 font-medium">
+                              Terminal: {prof.assigned_terminal_name}
+                            </p>
                           )}
                         </td>
 
@@ -805,6 +1036,11 @@ export const AdminStaff: React.FC = () => {
                               <p className="text-[11px] text-slate-500">
                                 {roleObj.description || 'Custom operational role template'}
                               </p>
+                              {roleObj.terminal_name && (
+                                <p className="text-[11px] font-semibold text-slate-700 mt-1">
+                                  Default Terminal: {roleObj.terminal_name}
+                                </p>
+                              )}
                             </div>
                             <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold uppercase shrink-0">
                               Base: {roleObj.base_role}
@@ -824,21 +1060,148 @@ export const AdminStaff: React.FC = () => {
                         </div>
 
                         <div className="flex items-center justify-between pt-2.5 border-t border-slate-200 text-[11px]">
-                          <span className="text-slate-500 font-medium">
+                          <span className="text-slate-500 font-medium tabular-nums">
                             {assignedCount} staff {assignedCount === 1 ? 'member' : 'members'} assigned
                           </span>
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => openEditCustomRoleModal(roleObj)}
-                              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold inline-flex items-center gap-1"
+                              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               <Pencil className="w-3 h-3" /> Edit
                             </button>
                             <button
                               type="button"
                               onClick={() => setDeletingCustomRole(roleObj)}
-                              className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-bold inline-flex items-center gap-1"
+                              className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <Trash2 className="w-3 h-3" /> Delete
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: OPERATIONAL TERMINALS & KITCHEN STATIONS */}
+        {activeTab === 'terminals' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    Operational Terminals & Stations ({terminals.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Create dedicated Kitchen KDS, Cash Counter POS, Waiter Floor, Owner, and Admin terminals. Kitchen terminals sync directly to dish routing.
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="orange"
+                  className="whitespace-nowrap shrink-0"
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                  onClick={openCreateTerminalModal}
+                >
+                  Create Terminal
+                </Button>
+              </div>
+
+              {terminals.length === 0 ? (
+                <div className="py-12 text-center text-slate-400 text-xs">
+                  <Monitor className="w-10 h-10 mx-auto mb-2 opacity-40" />
+                  <p className="font-bold text-slate-700 text-sm">No Terminals Configured</p>
+                  <p className="mt-1">
+                    Click "Create Terminal" to add a POS Counter, Kitchen Station, or Waiter Floor terminal.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {terminals.map((term) => {
+                    const meta = TERMINAL_TYPE_META[term.terminal_type];
+                    const assignedStaffCount = profiles.filter((p) => p.assigned_terminal_id === term.id).length;
+                    return (
+                      <div
+                        key={term.id}
+                        className={`p-4 rounded-2xl border space-y-3 flex flex-col justify-between transition-colors ${
+                          term.is_active
+                            ? 'border-slate-200 bg-slate-50/70'
+                            : 'border-slate-200/70 bg-slate-100/70 opacity-80'
+                        }`}
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h4 className="font-extrabold text-sm text-slate-900 truncate">
+                                  {term.name}
+                                </h4>
+                                <span className="font-mono text-[11px] font-bold text-slate-500 tabular-nums">
+                                  {term.code}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                {term.description || 'Dedicated restaurant operational terminal'}
+                              </p>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase shrink-0 ${meta.badgeClass}`}
+                            >
+                              {meta.label}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600 pt-1">
+                            <span>
+                              Route: <code className="font-mono text-slate-800">{term.route_path}</code>
+                            </span>
+                            {term.floor_area && <span>Zone: {term.floor_area}</span>}
+                            {term.station_id && (
+                              <span className="text-brand-orange font-semibold">
+                                KDS Station: {term.station_id}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-200 text-[11px]">
+                          <div className="flex items-center gap-3 text-slate-500 font-medium tabular-nums">
+                            <span>{assignedStaffCount} assigned staff</span>
+                            <span className={term.is_active ? 'text-green-700 font-bold' : 'text-red-700 font-bold'}>
+                              {term.is_active ? 'Active' : 'Paused'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <Link
+                              to={term.route_path}
+                              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <ExternalLink className="w-3 h-3" /> Open
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTerminalActive(term)}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold whitespace-nowrap shrink-0"
+                            >
+                              {term.is_active ? 'Pause' : 'Enable'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditTerminalModal(term)}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <Pencil className="w-3 h-3" /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingTerminal(term)}
+                              className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               <Trash2 className="w-3 h-3" /> Delete
                             </button>
@@ -915,12 +1278,12 @@ export const AdminStaff: React.FC = () => {
           </div>
         )}
 
-        {/* MODAL 1: ADD STAFF ACCOUNT */}
+        {/* MODAL 1: ADD STAFF / OWNER ACCOUNT */}
         <Modal
           isOpen={isAddModalOpen}
           onClose={() => setIsAddModalOpen(false)}
-          title="Create New Staff Account"
-          description="Provision credentials with a base or custom role and granular permissions"
+          title={selectedRole === 'owner' ? 'Create Restaurant Owner Account' : 'Create New Staff Account'}
+          description="Provision credentials with a role, assigned terminal, and granular permissions"
         >
           <form onSubmit={handleCreateStaff} className="space-y-3.5 text-xs text-left">
             <div>
@@ -929,7 +1292,7 @@ export const AdminStaff: React.FC = () => {
                 type="text"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="e.g. Ramesh Patel"
+                placeholder={selectedRole === 'owner' ? 'e.g. Suresh Mehta' : 'e.g. Ramesh Patel'}
                 className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange"
                 required
               />
@@ -942,14 +1305,14 @@ export const AdminStaff: React.FC = () => {
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="e.g. waiter2"
+                  placeholder={selectedRole === 'owner' ? 'e.g. owner2' : 'e.g. waiter2'}
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange"
                   required
                 />
               </div>
 
               <div>
-                <label className="font-bold text-slate-700 block mb-1">Base Terminal Role *</label>
+                <label className="font-bold text-slate-700 block mb-1">Base Role *</label>
                 <select
                   value={selectedRole}
                   onChange={(e) => handleAddBaseRoleChange(e.target.value as StaffRoleType)}
@@ -965,7 +1328,7 @@ export const AdminStaff: React.FC = () => {
                       Administrator (Locked — 1 Admin Exists)
                     </option>
                   )}
-                  {(currentRole === 'owner' || currentRole === 'master_admin') && (
+                  {(currentRole === 'owner' || currentRole === 'admin' || currentRole === 'master_admin') && (
                     <option value="owner">Owner (Executive)</option>
                   )}
                   {currentRole === 'master_admin' && (
@@ -975,25 +1338,47 @@ export const AdminStaff: React.FC = () => {
               </div>
             </div>
 
-            {customRoles.length > 0 && (
-              <div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {customRoles.length > 0 && (
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">
+                    Custom Role Template (Optional)
+                  </label>
+                  <select
+                    value={selectedCustomRoleId}
+                    onChange={(e) => handleAddCustomRoleTemplateChange(e.target.value)}
+                    className="w-full px-3 py-2 border border-indigo-200 rounded-xl bg-indigo-50/40 font-semibold text-slate-800"
+                  >
+                    <option value="">None — use base role</option>
+                    {customRoles.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({r.permissions.length} perms)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className={customRoles.length === 0 ? 'sm:col-span-2' : ''}>
                 <label className="font-bold text-slate-700 block mb-1">
-                  Apply Custom Role Template (Optional):
+                  Assigned Terminal (Optional)
                 </label>
                 <select
-                  value={selectedCustomRoleId}
-                  onChange={(e) => handleAddCustomRoleTemplateChange(e.target.value)}
-                  className="w-full px-3 py-2 border border-indigo-200 rounded-xl bg-indigo-50/40 font-semibold text-slate-800"
+                  value={selectedTerminalId}
+                  onChange={(e) => setSelectedTerminalId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white font-semibold text-slate-800"
                 >
-                  <option value="">None — use base role permissions</option>
-                  {customRoles.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} ({r.permissions.length} permissions • Base: {r.base_role})
-                    </option>
-                  ))}
+                  <option value="">Default workspace for role</option>
+                  {terminals
+                    .filter((t) => t.is_active)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.code})
+                      </option>
+                    ))}
                 </select>
               </div>
-            )}
+            </div>
 
             <div className="grid grid-cols-2 gap-2">
               <div>
@@ -1002,7 +1387,7 @@ export const AdminStaff: React.FC = () => {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="ramesh@resto.os"
+                  placeholder="name@resto.os"
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange"
                   required
                 />
@@ -1039,37 +1424,35 @@ export const AdminStaff: React.FC = () => {
                   type="text"
                   value={designation}
                   onChange={(e) => setDesignation(e.target.value)}
-                  placeholder="e.g. Floor Captain"
+                  placeholder="e.g. Floor Captain or Co-Owner"
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange"
                 />
               </div>
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="font-bold text-slate-700">
-                  Permissions Granted ({selectedPermissions.length} selected)
-                </label>
-              </div>
+              <label className="font-bold text-slate-700 block mb-1">
+                Permissions Granted ({selectedPermissions.length} selected)
+              </label>
               {renderPermissionPicker(selectedPermissions, setSelectedPermissions)}
             </div>
 
             <Button type="submit" variant="orange" className="w-full mt-2 font-bold" isLoading={isSubmitting}>
-              Create Staff Account
+              {selectedRole === 'owner' ? 'Create Owner Account' : 'Create Staff Account'}
             </Button>
           </form>
         </Modal>
 
-        {/* MODAL 2: EDIT STAFF ROLE & PERMISSIONS */}
+        {/* MODAL 2: EDIT STAFF ROLE, TERMINAL & PERMISSIONS */}
         <Modal
           isOpen={isRoleModalOpen}
           onClose={() => setIsRoleModalOpen(false)}
-          title="Edit Staff Role & Permissions"
+          title="Edit Staff Role, Terminal & Permissions"
           description={`Control exact terminal access and permissions for ${selectedProfile?.full_name}`}
         >
           <div className="space-y-4 text-xs text-left">
             <div>
-              <label className="font-bold text-slate-700 block mb-1">Base Terminal Role:</label>
+              <label className="font-bold text-slate-700 block mb-1">Base Role:</label>
               <select
                 value={newRoleSelection}
                 onChange={(e) => handleEditBaseRoleChange(e.target.value as StaffRoleType)}
@@ -1085,7 +1468,7 @@ export const AdminStaff: React.FC = () => {
                     Administrator (Locked — 1 Admin Exists)
                   </option>
                 )}
-                {(currentRole === 'owner' || currentRole === 'master_admin') && (
+                {(currentRole === 'owner' || currentRole === 'admin' || currentRole === 'master_admin') && (
                   <option value="owner">Owner (Executive)</option>
                 )}
                 {currentRole === 'master_admin' && (
@@ -1094,23 +1477,43 @@ export const AdminStaff: React.FC = () => {
               </select>
             </div>
 
-            {customRoles.length > 0 && (
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Custom Role Template:</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {customRoles.length > 0 && (
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Custom Role Template:</label>
+                  <select
+                    value={editCustomRoleId}
+                    onChange={(e) => handleEditCustomRoleTemplateChange(e.target.value)}
+                    className="w-full px-3 py-2 border border-indigo-200 rounded-xl bg-indigo-50/40 font-semibold text-slate-800"
+                  >
+                    <option value="">Custom / Base Role Selection</option>
+                    {customRoles.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({r.permissions.length} perms)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className={customRoles.length === 0 ? 'sm:col-span-2' : ''}>
+                <label className="font-bold text-slate-700 block mb-1">Assigned Terminal:</label>
                 <select
-                  value={editCustomRoleId}
-                  onChange={(e) => handleEditCustomRoleTemplateChange(e.target.value)}
-                  className="w-full px-3 py-2 border border-indigo-200 rounded-xl bg-indigo-50/40 font-semibold text-slate-800"
+                  value={editTerminalId}
+                  onChange={(e) => setEditTerminalId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white font-semibold text-slate-800"
                 >
-                  <option value="">Custom / Base Role Selection</option>
-                  {customRoles.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} ({r.permissions.length} permissions)
-                    </option>
-                  ))}
+                  <option value="">Default workspace for role</option>
+                  {terminals
+                    .filter((t) => t.is_active)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.code})
+                      </option>
+                    ))}
                 </select>
               </div>
-            )}
+            </div>
 
             <div>
               <label className="font-bold text-slate-700 block mb-1">
@@ -1120,7 +1523,7 @@ export const AdminStaff: React.FC = () => {
             </div>
 
             <Button variant="orange" className="w-full font-bold" isLoading={isSubmitting} onClick={handleUpdateRole}>
-              Save Role & Permissions
+              Save Role, Terminal & Permissions
             </Button>
           </div>
         </Modal>
@@ -1169,7 +1572,7 @@ export const AdminStaff: React.FC = () => {
           isOpen={isRoleBuilderOpen}
           onClose={() => setIsRoleBuilderOpen(false)}
           title={editingCustomRole ? `Edit Custom Role: ${editingCustomRole.name}` : 'Create Custom Staff Role'}
-          description="Define a reusable role name and toggle exact permissions for staff assigned to it"
+          description="Define a reusable role, optional default terminal, and exact permissions"
         >
           <form onSubmit={handleSaveCustomRole} className="space-y-3.5 text-xs text-left">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1179,14 +1582,14 @@ export const AdminStaff: React.FC = () => {
                   type="text"
                   value={roleNameInput}
                   onChange={(e) => setRoleNameInput(e.target.value)}
-                  placeholder="e.g. Floor Captain, Shift Supervisor"
+                  placeholder="e.g. Floor Captain, Bar Lead, Co-Owner"
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange"
                   required
                 />
               </div>
 
               <div>
-                <label className="font-bold text-slate-700 block mb-1">Base Terminal *</label>
+                <label className="font-bold text-slate-700 block mb-1">Base Role / Workspace *</label>
                 <select
                   value={roleBaseInput}
                   onChange={(e) => {
@@ -1194,26 +1597,49 @@ export const AdminStaff: React.FC = () => {
                     setRoleBaseInput(next);
                     if (!editingCustomRole) {
                       setRolePermsInput(getCanonicalDefaultPermissions(next));
+                      setRoleTerminalInput(findDefaultTerminalForRole(next));
                     }
                   }}
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white font-bold text-slate-800"
                 >
-                  <option value="waiter">Waiter Terminal</option>
+                  <option value="waiter">Waiter Terminal (/waiter)</option>
                   <option value="kitchen">Kitchen Terminal (KDS)</option>
                   <option value="counter">Cash Counter Terminal (POS)</option>
+                  <option value="admin">Administrator Console (/admin)</option>
+                  <option value="owner">Owner Executive (/owner)</option>
                 </select>
               </div>
             </div>
 
-            <div>
-              <label className="font-bold text-slate-700 block mb-1">Description</label>
-              <input
-                type="text"
-                value={roleDescInput}
-                onChange={(e) => setRoleDescInput(e.target.value)}
-                placeholder="e.g. Can confirm orders, manage menu out-of-stock, and verify vouchers"
-                className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Default Terminal (Optional)</label>
+                <select
+                  value={roleTerminalInput}
+                  onChange={(e) => setRoleTerminalInput(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white font-semibold text-slate-800"
+                >
+                  <option value="">Any / role default workspace</option>
+                  {terminals
+                    .filter((t) => t.is_active)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.code})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Description</label>
+                <input
+                  type="text"
+                  value={roleDescInput}
+                  onChange={(e) => setRoleDescInput(e.target.value)}
+                  placeholder="e.g. Manages patio tables, bills & menu stock"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange"
+                />
+              </div>
             </div>
 
             <div>
@@ -1251,6 +1677,135 @@ export const AdminStaff: React.FC = () => {
               </Button>
               <Button size="sm" variant="danger" isLoading={isSubmitting} onClick={handleDeleteCustomRole}>
                 Delete Role
+              </Button>
+            </div>
+          </div>
+        </Modal>
+
+        {/* MODAL 6: CREATE / EDIT OPERATIONAL TERMINAL */}
+        <Modal
+          isOpen={isTerminalBuilderOpen}
+          onClose={() => setIsTerminalBuilderOpen(false)}
+          title={editingTerminal ? `Edit Terminal: ${editingTerminal.name}` : 'Create Operational Terminal'}
+          description="Register a new Kitchen KDS station, Cash Counter POS, Waiter Floor terminal, or Executive console"
+        >
+          <form onSubmit={handleSaveTerminal} className="space-y-3.5 text-xs text-left">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Terminal Name *</label>
+                <input
+                  type="text"
+                  value={terminalNameInput}
+                  onChange={(e) => setTerminalNameInput(e.target.value)}
+                  placeholder="e.g. Patio Counter POS, Tandoor Kitchen KDS"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Terminal Code *</label>
+                <input
+                  type="text"
+                  value={terminalCodeInput}
+                  onChange={(e) => setTerminalCodeInput(e.target.value.toUpperCase())}
+                  placeholder="e.g. POS-02, KDS-05"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange font-mono uppercase"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Terminal Type *</label>
+                <select
+                  value={terminalTypeInput}
+                  onChange={(e) => {
+                    const nextType = e.target.value as TerminalType;
+                    setTerminalTypeInput(nextType);
+                    if (!editingTerminal) {
+                      const prefix = TERMINAL_TYPE_META[nextType].defaultCodePrefix;
+                      setTerminalCodeInput(`${prefix}-${Math.floor(10 + Math.random() * 89)}`);
+                    }
+                  }}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white font-bold text-slate-800"
+                >
+                  <option value="KITCHEN_STATION">Kitchen Station (KDS)</option>
+                  <option value="COUNTER_POS">Cash Counter (POS)</option>
+                  <option value="WAITER_FLOOR">Waiter Floor Terminal</option>
+                  <option value="OWNER_EXECUTIVE">Owner Executive</option>
+                  <option value="ADMIN_OPS">Admin Operations</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Floor Area / Zone</label>
+                <input
+                  type="text"
+                  value={terminalFloorInput}
+                  onChange={(e) => setTerminalFloorInput(e.target.value)}
+                  placeholder="e.g. Main Dining, Garden Patio, Grill Line"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="font-bold text-slate-700 block mb-1">Description / Purpose</label>
+              <input
+                type="text"
+                value={terminalDescInput}
+                onChange={(e) => setTerminalDescInput(e.target.value)}
+                placeholder="e.g. Handles woodfired pizzas and rooftop bar drinks"
+                className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-brand-orange"
+              />
+            </div>
+
+            {terminalTypeInput === 'KITCHEN_STATION' && (
+              <div className="p-3 rounded-xl bg-orange-50 border border-orange-200 text-orange-900 text-[11px]">
+                Kitchen Station terminals automatically sync to Menu & Dishes so chefs can filter incoming KOT tickets by this station.
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={terminalActiveInput}
+                onChange={(e) => setTerminalActiveInput(e.target.checked)}
+                className="accent-brand-orange rounded"
+              />
+              <span>Terminal is Active and ready for staff assignment</span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setIsTerminalBuilderOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" variant="orange" isLoading={isSubmitting}>
+                {editingTerminal ? 'Save Terminal' : 'Create Terminal'}
+              </Button>
+            </div>
+          </form>
+        </Modal>
+
+        {/* MODAL 7: DELETE TERMINAL CONFIRMATION */}
+        <Modal
+          isOpen={Boolean(deletingTerminal)}
+          onClose={() => setDeletingTerminal(null)}
+          title="Delete Terminal"
+          description="Staff assigned to this terminal will fall back to their role's default workspace."
+        >
+          <div className="space-y-4 text-xs text-left">
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-900">
+              Remove terminal <strong>{deletingTerminal?.name}</strong> ({deletingTerminal?.code})?
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="outline" onClick={() => setDeletingTerminal(null)}>
+                Cancel
+              </Button>
+              <Button size="sm" variant="danger" isLoading={isSubmitting} onClick={handleDeleteTerminal}>
+                Delete Terminal
               </Button>
             </div>
           </div>

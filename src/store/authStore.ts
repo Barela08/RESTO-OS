@@ -89,6 +89,8 @@ function mapFirestoreUserToProfile(fsUser: FirestoreUser, staffId?: string): Pro
     role_id: fsUser.role as StaffRoleType,
     custom_role_id: fsUser.customRoleId,
     custom_role_name: fsUser.customRoleName,
+    assigned_terminal_id: fsUser.terminalId || null,
+    assigned_terminal_name: fsUser.terminalName || null,
     permissions: fsUser.permissions,
     employee_id: fsUser.employeeId,
     is_active: !isDeactivated,

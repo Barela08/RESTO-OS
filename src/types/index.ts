@@ -125,6 +125,30 @@ export interface RestaurantSettings {
   max_orders_per_device_window?: number;
 }
 
+export type TerminalType =
+  | 'KITCHEN_STATION'
+  | 'COUNTER_POS'
+  | 'WAITER_FLOOR'
+  | 'OWNER_EXECUTIVE'
+  | 'ADMIN_OPS';
+
+export interface RestaurantTerminal {
+  id: string;
+  restaurant_id: string;
+  code: string;
+  name: string;
+  terminal_type: TerminalType;
+  route_path: string;
+  floor_area?: string;
+  description?: string;
+  station_id?: string;
+  default_role?: StaffRoleType;
+  is_active: boolean;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Profile {
   id: string;
   restaurant_id: string;
@@ -136,6 +160,8 @@ export interface Profile {
   role_id: StaffRoleType;
   custom_role_id?: string | null;
   custom_role_name?: string | null;
+  assigned_terminal_id?: string | null;
+  assigned_terminal_name?: string | null;
   permissions?: string[];
   avatar_url?: string;
   employee_id?: string;
@@ -153,8 +179,10 @@ export interface CustomStaffRole {
   restaurant_id: string;
   name: string;
   description?: string;
-  base_role: Exclude<StaffRoleType, 'master_admin' | 'admin'>;
+  base_role: Exclude<StaffRoleType, 'master_admin'>;
   permissions: string[];
+  terminal_id?: string | null;
+  terminal_name?: string | null;
   created_by?: string;
   created_at: string;
   updated_at: string;
@@ -195,6 +223,8 @@ export interface SecurityAuditEvent {
     | 'ROLE_CHANGED'
     | 'CUSTOM_ROLE_SAVED'
     | 'CUSTOM_ROLE_DELETED'
+    | 'TERMINAL_SAVED'
+    | 'TERMINAL_DELETED'
     | 'SESSION_REVOKED'
     | 'RATE_LIMIT_TRIGGERED'
     | 'UNAUTHORIZED_ACCESS';
@@ -216,6 +246,8 @@ export interface StaffAccountCreateParams {
   shiftPreference?: string;
   customRoleId?: string;
   customRoleName?: string;
+  assignedTerminalId?: string;
+  assignedTerminalName?: string;
   permissions?: string[];
 }
 
@@ -227,6 +259,8 @@ export interface StaffAccountUpdateParams {
   role?: StaffRoleType;
   customRoleId?: string | null;
   customRoleName?: string | null;
+  assignedTerminalId?: string | null;
+  assignedTerminalName?: string | null;
   permissions?: string[];
   isActive?: boolean;
 }

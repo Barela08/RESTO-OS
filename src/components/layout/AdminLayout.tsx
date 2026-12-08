@@ -23,6 +23,7 @@ import {
   Globe,
   ShieldAlert,
   ShoppingBag,
+  Monitor,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
 import { audioService } from '../../services/audioService';
@@ -93,7 +94,8 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { label: 'Invoices & Payments', href: '/admin/payments', icon: FileText },
     { label: 'Loyalty & Rewards', href: '/admin/loyalty', icon: Award },
     { label: 'Inventory & Stock', href: '/admin/inventory', icon: Package },
-    { label: 'Staff & Custom Roles', href: '/admin/staff', icon: Users },
+    { label: 'Staff, Roles & Owners', href: '/admin/staff', icon: Users },
+    { label: 'Terminals & Stations', href: '/admin/terminals', icon: Monitor },
     { label: 'Owner Analytics', href: '/owner', icon: TrendingUp },
     { label: 'Public Website CMS', href: '/owner/website', icon: Globe },
     { label: 'Notifications & Sync', href: '/admin/notifications', icon: Bell },

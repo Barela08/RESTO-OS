@@ -8,6 +8,7 @@ import { Order, Payment, Invoice, PaymentSettings, PaymentVerificationRequest } 
 import { formatCurrency } from '../../utils/currency';
 import { Button } from '../../components/ui/Button';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
+import { PostOrderStampAndReviewCard } from '../../components/common/PostOrderStampAndReviewCard';
 import {
   Banknote,
   QrCode,
@@ -360,6 +361,17 @@ export const CustomerPaymentPage: React.FC = () => {
           </div>
 
           <PrintableInvoice invoice={resolvedPaidInvoice} restaurant={restaurant} order={order} />
+
+          <PostOrderStampAndReviewCard
+            orderId={order.id}
+            orderNumber={order.order_number}
+            restaurantId={order.restaurant_id || restaurant.id}
+            totalAmount={order.total_amount}
+            initialPhone={order.customer_phone}
+            initialName={order.customer_name}
+            tableId={order.table_id}
+            tableNumber={order.table?.table_number}
+          />
 
           <div className="text-center pt-2">
             <Link to="/my-rewards">

@@ -136,6 +136,22 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
               <span className="px-2 py-0.5 rounded-full bg-brand-purple/20 text-brand-purple text-[10px] font-bold uppercase tracking-wider shrink-0">
                 {activeRole}
               </span>
+              {(() => {
+                const terminalIdParam = new URLSearchParams(location.search).get('terminal');
+                const matchedTerminal = terminalIdParam
+                  ? dbAdapter.getTerminals().find((t) => t.id === terminalIdParam)
+                  : currentProfile?.assigned_terminal_id
+                  ? dbAdapter.getTerminals().find((t) => t.id === currentProfile.assigned_terminal_id)
+                  : null;
+                const terminalLabel = matchedTerminal
+                  ? `${matchedTerminal.name} (${matchedTerminal.code})`
+                  : currentProfile?.assigned_terminal_name || null;
+                return terminalLabel ? (
+                  <span className="hidden lg:inline text-[11px] font-semibold text-slate-300 border-l border-slate-700 pl-2 truncate max-w-[200px]">
+                    {terminalLabel}
+                  </span>
+                ) : null;
+              })()}
               <span
                 className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                   diag.firestoreConnected === 'CONNECTED'

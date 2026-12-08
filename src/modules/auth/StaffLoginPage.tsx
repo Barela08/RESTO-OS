@@ -30,9 +30,11 @@ export const StaffLoginPage: React.FC = () => {
   const fromLocation = (location.state as { from?: { pathname: string } })?.from?.pathname;
 
   const navigateForRole = (role: Parameters<typeof getDashboardForRole>[0]) => {
-    const targetDashboard = getDashboardForRole(role);
+    const profile = useAuthStore.getState().currentProfile;
+    const targetDashboard = getDashboardForRole(role, profile);
+    const targetBase = targetDashboard.split('?')[0];
     let destination = targetDashboard;
-    if (fromLocation && fromLocation.startsWith(targetDashboard)) {
+    if (fromLocation && fromLocation.startsWith(targetBase)) {
       destination = fromLocation;
     }
     navigate(destination, { replace: true });

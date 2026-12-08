@@ -160,6 +160,8 @@ export class FirebaseAuthService {
       fullName: resolvedName,
       displayName: rawUser.displayName || resolvedName,
       role: rawUser.role,
+      terminalId: rawUser.terminalId || undefined,
+      terminalName: rawUser.terminalName || undefined,
       isActive: !isDeactivated,
       status: isDeactivated ? 'deactivated' : 'active',
       permissions:
@@ -425,6 +427,8 @@ export class FirebaseAuthService {
     shiftPreference?: 'morning' | 'evening' | 'night';
     customRoleId?: string;
     customRoleName?: string;
+    terminalId?: string;
+    terminalName?: string;
     permissions?: string[];
   }): Promise<{ userId: string; staffId: string }> {
     if (!db || !isFirebaseConfigured()) {
@@ -476,6 +480,8 @@ export class FirebaseAuthService {
         role: params.role,
         ...(params.customRoleId ? { customRoleId: params.customRoleId } : {}),
         ...(params.customRoleName ? { customRoleName: params.customRoleName } : {}),
+        ...(params.terminalId ? { terminalId: params.terminalId } : {}),
+        ...(params.terminalName ? { terminalName: params.terminalName } : {}),
         ...(params.role !== 'customer' ? { employeeId: employeeCode } : {}),
         isActive: true,
         status: 'active',
@@ -533,6 +539,8 @@ export class FirebaseAuthService {
     newRole: StaffRoleType;
     customRoleId?: string | null;
     customRoleName?: string | null;
+    terminalId?: string | null;
+    terminalName?: string | null;
     permissions?: string[];
   }): Promise<void> {
     if (!db) return;
@@ -557,6 +565,8 @@ export class FirebaseAuthService {
         role: params.newRole,
         customRoleId: params.customRoleId ?? null,
         customRoleName: params.customRoleName ?? null,
+        ...(params.terminalId !== undefined ? { terminalId: params.terminalId } : {}),
+        ...(params.terminalName !== undefined ? { terminalName: params.terminalName } : {}),
         permissions: resolvedPermissions,
         updatedAt: serverTimestamp(),
       });

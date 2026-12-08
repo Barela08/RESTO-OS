@@ -36,10 +36,13 @@ export const AdminLoginPage: React.FC = () => {
         return;
       }
 
-      // Role-Based Automatic Redirection:
-      const destination = from && from.startsWith(getDashboardForRole(res.role))
+      // Role-Based & Terminal-Aware Automatic Redirection:
+      const profile = useAuthStore.getState().currentProfile;
+      const targetDashboard = getDashboardForRole(res.role, profile);
+      const targetBase = targetDashboard.split('?')[0];
+      const destination = from && from.startsWith(targetBase)
         ? from
-        : getDashboardForRole(res.role);
+        : targetDashboard;
 
       navigate(destination, { replace: true });
     } catch (err: any) {

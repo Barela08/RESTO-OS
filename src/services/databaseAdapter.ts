@@ -59,6 +59,8 @@ import {
   AbuseAuditEntry,
   OrderReassignmentRecord,
   CustomStaffRole,
+  RestaurantTerminal,
+  TerminalType,
 } from '../types';
 import type { OnlineOrder, OnlineOrderStatus } from '../types/website';
 import {
@@ -275,6 +277,125 @@ class DatabaseAdapter {
     { id: 'stn-2', restaurant_id: 'rest-001-main', code: 'BEVERAGE_BAR', name: 'Beverage & Mocktail Bar', description: 'Fresh juices, craft sodas & coolers', display_order: 2, is_active: true },
     { id: 'stn-3', restaurant_id: 'rest-001-main', code: 'DESSERT_STATION', name: 'Artisan Dessert Station', description: 'Warm puddings, cakes & gelato', display_order: 3, is_active: true },
     { id: 'stn-4', restaurant_id: 'rest-001-main', code: 'FAST_FOOD_OVEN', name: 'Stone Oven & Fast Bites', description: 'Woodfired pizzas, burgers & starters', display_order: 4, is_active: true },
+  ];
+
+  private terminals: RestaurantTerminal[] = [
+    {
+      id: 'term-kds-1',
+      restaurant_id: 'rest-001-main',
+      code: 'KDS-01',
+      name: 'Main Kitchen KDS',
+      terminal_type: 'KITCHEN_STATION',
+      route_path: '/kitchen?station=stn-1&terminal=term-kds-1',
+      floor_area: 'Back of House',
+      description: 'Tandoori breads, curries & hot line display',
+      station_id: 'stn-1',
+      default_role: 'kitchen',
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    {
+      id: 'term-kds-2',
+      restaurant_id: 'rest-001-main',
+      code: 'KDS-02',
+      name: 'Beverage & Mocktail Bar KDS',
+      terminal_type: 'KITCHEN_STATION',
+      route_path: '/kitchen?station=stn-2&terminal=term-kds-2',
+      floor_area: 'Bar Counter',
+      description: 'Fresh juices, craft sodas & coolers display',
+      station_id: 'stn-2',
+      default_role: 'kitchen',
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    {
+      id: 'term-kds-3',
+      restaurant_id: 'rest-001-main',
+      code: 'KDS-03',
+      name: 'Dessert Station KDS',
+      terminal_type: 'KITCHEN_STATION',
+      route_path: '/kitchen?station=stn-3&terminal=term-kds-3',
+      floor_area: 'Pastry Wing',
+      description: 'Warm puddings, cakes & gelato display',
+      station_id: 'stn-3',
+      default_role: 'kitchen',
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    {
+      id: 'term-kds-4',
+      restaurant_id: 'rest-001-main',
+      code: 'KDS-04',
+      name: 'Stone Oven & Fast Bites KDS',
+      terminal_type: 'KITCHEN_STATION',
+      route_path: '/kitchen?station=stn-4&terminal=term-kds-4',
+      floor_area: 'Pizza Line',
+      description: 'Woodfired pizzas, burgers & starters display',
+      station_id: 'stn-4',
+      default_role: 'kitchen',
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    {
+      id: 'term-ctr-1',
+      restaurant_id: 'rest-001-main',
+      code: 'POS-01',
+      name: 'Main Cash Counter POS',
+      terminal_type: 'COUNTER_POS',
+      route_path: '/counter?terminal=term-ctr-1',
+      floor_area: 'Front Desk',
+      description: 'Bill settlement, UPI verification & thermal receipt counter',
+      default_role: 'counter',
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    {
+      id: 'term-wtr-1',
+      restaurant_id: 'rest-001-main',
+      code: 'WTR-01',
+      name: 'Main Floor Waiter Terminal',
+      terminal_type: 'WAITER_FLOOR',
+      route_path: '/waiter?terminal=term-wtr-1',
+      floor_area: 'Main Dining',
+      description: 'Table service calls, QR confirmation & floor ordering',
+      default_role: 'waiter',
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    {
+      id: 'term-own-1',
+      restaurant_id: 'rest-001-main',
+      code: 'OWN-01',
+      name: 'Owner Executive Terminal',
+      terminal_type: 'OWNER_EXECUTIVE',
+      route_path: '/owner?terminal=term-own-1',
+      floor_area: 'Executive Office',
+      description: 'Revenue analytics, website CMS & cross-store oversight',
+      default_role: 'owner',
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+    {
+      id: 'term-adm-1',
+      restaurant_id: 'rest-001-main',
+      code: 'ADM-01',
+      name: 'Admin Operations Terminal',
+      terminal_type: 'ADMIN_OPS',
+      route_path: '/admin?terminal=term-adm-1',
+      floor_area: 'Back Office',
+      description: 'Staff provisioning, roles, terminals & QR management',
+      default_role: 'admin',
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
   ];
 
   private tables: RestaurantTable[] = [
@@ -1684,6 +1805,8 @@ class DatabaseAdapter {
                   role_id: (ud.role || 'waiter') as StaffRoleType,
                   custom_role_id: ud.customRoleId || null,
                   custom_role_name: ud.customRoleName || null,
+                  assigned_terminal_id: ud.terminalId || null,
+                  assigned_terminal_name: ud.terminalName || null,
                   permissions: Array.isArray(ud.permissions)
                     ? ud.permissions
                     : getCanonicalDefaultPermissions(ud.role || 'waiter'),
@@ -1748,10 +1871,44 @@ class DatabaseAdapter {
                   name: rd.name || 'Custom Role',
                   description: rd.description || '',
                   base_role: (rd.baseRole || 'waiter') as CustomStaffRole['base_role'],
+                  terminal_id: rd.terminalId || null,
+                  terminal_name: rd.terminalName || null,
                   permissions: Array.isArray(rd.permissions) ? rd.permissions : [],
                   created_by: rd.createdBy || undefined,
                   created_at: this.parseFirestoreTimestamp(rd.createdAt),
                   updated_at: this.parseFirestoreTimestamp(rd.updatedAt),
+                };
+              });
+              this.notify(false);
+            },
+            () => {}
+          )
+        );
+
+        pushUnsub(
+          'terminals',
+          onSnapshot(
+            query(collection(db, 'terminals'), where('restaurantId', '==', restId), limit(100)),
+            (snap) => {
+              if (snap.empty) return;
+              this.terminals = snap.docs.map((d) => {
+                const td = d.data() as any;
+                const tType = (td.terminalType || 'COUNTER_POS') as TerminalType;
+                return {
+                  id: td.terminalId || d.id,
+                  restaurant_id: td.restaurantId || restId,
+                  code: td.code || 'TERM-01',
+                  name: td.name || 'Operational Terminal',
+                  terminal_type: tType,
+                  route_path: td.routePath || this.getDefaultRouteForTerminalType(tType, td.stationId, td.terminalId || d.id),
+                  floor_area: td.floorArea || undefined,
+                  description: td.description || undefined,
+                  station_id: td.stationId || undefined,
+                  default_role: (td.defaultRole || this.getDefaultRoleForTerminalType(tType)) as StaffRoleType,
+                  is_active: td.isActive !== false,
+                  created_by: td.createdBy || undefined,
+                  created_at: this.parseFirestoreTimestamp(td.createdAt),
+                  updated_at: this.parseFirestoreTimestamp(td.updatedAt),
                 };
               });
               this.notify(false);
@@ -1936,6 +2093,8 @@ class DatabaseAdapter {
         if (parsed.tableBookings) this.tableBookings = parsed.tableBookings;
         if (parsed.inventoryItems) this.inventoryItems = parsed.inventoryItems;
         if (parsed.customRoles) this.customRoles = parsed.customRoles;
+        if (parsed.terminals) this.terminals = parsed.terminals;
+        if (parsed.kitchenStations) this.kitchenStations = parsed.kitchenStations;
       }
     } catch {
       // Use defaults
@@ -1956,35 +2115,43 @@ class DatabaseAdapter {
         );
         return;
       }
+      const cap = 400;
+      const isHeavyDataset =
+        this.orders.length > cap ||
+        this.customers.length > cap ||
+        this.loyaltyAccounts.length > cap ||
+        this.customerFeedback.length > cap;
       const payload = {
         tables: this.tables,
-        qrTokens: this.qrTokens,
-        sessions: this.sessions,
-        orders: this.orders,
-        kitchenTickets: this.kitchenTickets,
-        payments: this.payments,
-        invoices: this.invoices,
-        repeatScanRequests: this.repeatScanRequests,
-        waiterCalls: this.waiterCalls,
-        customers: this.customers,
-        loyaltyAccounts: this.loyaltyAccounts,
-        loyaltyRewards: this.loyaltyRewards,
-        notifications: this.notifications,
+        qrTokens: this.qrTokens.slice(0, cap),
+        sessions: isHeavyDataset ? this.sessions.slice(0, cap) : this.sessions,
+        orders: isHeavyDataset ? this.orders.slice(0, cap) : this.orders,
+        kitchenTickets: isHeavyDataset ? this.kitchenTickets.slice(0, cap) : this.kitchenTickets,
+        payments: isHeavyDataset ? this.payments.slice(0, cap) : this.payments,
+        invoices: isHeavyDataset ? this.invoices.slice(0, cap) : this.invoices,
+        repeatScanRequests: this.repeatScanRequests.slice(0, cap),
+        waiterCalls: this.waiterCalls.slice(0, cap),
+        customers: isHeavyDataset ? this.customers.slice(0, cap) : this.customers,
+        loyaltyAccounts: isHeavyDataset ? this.loyaltyAccounts.slice(0, cap) : this.loyaltyAccounts,
+        loyaltyRewards: isHeavyDataset ? this.loyaltyRewards.slice(0, cap) : this.loyaltyRewards,
+        notifications: this.notifications.slice(0, 200),
         voiceSettings: this.voiceSettings,
         paymentSettings: this.paymentSettings,
-        notificationEvents: this.notificationEvents,
-        paymentVerificationRequests: this.paymentVerificationRequests,
-        customerOtpCodes: this.customerOtpCodes,
-        rewardRedemptions: this.rewardRedemptions,
-        serviceRequests: this.serviceRequests,
-        billRequests: this.billRequests,
-        customerVisits: this.customerVisits,
-        customerFeedback: this.customerFeedback,
+        notificationEvents: this.notificationEvents.slice(0, 200),
+        paymentVerificationRequests: this.paymentVerificationRequests.slice(0, cap),
+        customerOtpCodes: this.customerOtpCodes.slice(0, cap),
+        rewardRedemptions: this.rewardRedemptions.slice(0, cap),
+        serviceRequests: this.serviceRequests.slice(0, cap),
+        billRequests: this.billRequests.slice(0, cap),
+        customerVisits: this.customerVisits.slice(0, cap),
+        customerFeedback: isHeavyDataset ? this.customerFeedback.slice(0, cap) : this.customerFeedback,
         shifts: this.shifts,
-        attendance: this.attendance,
-        tableBookings: this.tableBookings,
+        attendance: this.attendance.slice(0, cap),
+        tableBookings: this.tableBookings.slice(0, cap),
         inventoryItems: this.inventoryItems,
         customRoles: this.customRoles,
+        terminals: this.terminals,
+        kitchenStations: this.kitchenStations,
       };
       localStorage.setItem('resto_os_db_v2', JSON.stringify(payload));
     } catch {
@@ -1992,11 +2159,22 @@ class DatabaseAdapter {
     }
   }
 
+  private heavySaveCounter = 0;
+
   private scheduleSaveToStorage() {
     const isTestMode =
       (typeof process !== 'undefined' && Boolean(process.env?.VITEST)) ||
       (import.meta as any).env?.MODE === 'test';
     if (isTestMode || typeof window === 'undefined') {
+      const isHeavy =
+        this.orders.length > 500 ||
+        this.customers.length > 500 ||
+        this.loyaltyAccounts.length > 500 ||
+        this.customerFeedback.length > 500;
+      if (isHeavy) {
+        this.heavySaveCounter += 1;
+        if (this.heavySaveCounter % 250 !== 0) return;
+      }
       this.saveToStorage();
       return;
     }
@@ -6974,7 +7152,61 @@ class DatabaseAdapter {
   public getLoyaltyRewards() { return this.loyaltyRewards; }
   public getInventoryItems() { return this.inventoryItems; }
   public getCustomRoles() { return this.customRoles; }
+  public getTerminals() { return this.terminals; }
   public getSuppliers() { return this.suppliers; }
+
+  public getDefaultRoleForTerminalType(type: TerminalType): StaffRoleType {
+    switch (type) {
+      case 'KITCHEN_STATION':
+        return 'kitchen';
+      case 'COUNTER_POS':
+        return 'counter';
+      case 'WAITER_FLOOR':
+        return 'waiter';
+      case 'OWNER_EXECUTIVE':
+        return 'owner';
+      case 'ADMIN_OPS':
+        return 'admin';
+      default:
+        return 'counter';
+    }
+  }
+
+  public getDefaultRouteForTerminalType(
+    type: TerminalType,
+    stationId?: string | null,
+    terminalId?: string | null
+  ): string {
+    const tQuery = terminalId ? `terminal=${encodeURIComponent(terminalId)}` : '';
+    switch (type) {
+      case 'KITCHEN_STATION': {
+        const params: string[] = [];
+        if (stationId) params.push(`station=${encodeURIComponent(stationId)}`);
+        if (tQuery) params.push(tQuery);
+        return params.length > 0 ? `/kitchen?${params.join('&')}` : '/kitchen';
+      }
+      case 'COUNTER_POS':
+        return tQuery ? `/counter?${tQuery}` : '/counter';
+      case 'WAITER_FLOOR':
+        return tQuery ? `/waiter?${tQuery}` : '/waiter';
+      case 'OWNER_EXECUTIVE':
+        return tQuery ? `/owner?${tQuery}` : '/owner';
+      case 'ADMIN_OPS':
+        return tQuery ? `/admin?${tQuery}` : '/admin';
+      default:
+        return '/counter';
+    }
+  }
+
+  public getTerminalRoute(terminalId?: string | null): string | null {
+    if (!terminalId) return null;
+    const found = this.terminals.find((t) => t.id === terminalId && t.is_active);
+    if (!found) return null;
+    return (
+      found.route_path ||
+      this.getDefaultRouteForTerminalType(found.terminal_type, found.station_id, found.id)
+    );
+  }
 
   // ------------------------------------------------------------------
   // 7B. INVENTORY CRUD (ADD, EDIT, STOCK IN/OUT, DELETE)
@@ -7092,13 +7324,15 @@ class DatabaseAdapter {
   }
 
   // ------------------------------------------------------------------
-  // 7C. CUSTOM ROLES & PERMISSIONS + MANUAL LOYALTY STAMP ISSUANCE
+  // 7C. CUSTOM ROLES, OPERATIONAL TERMINALS & PERMISSIONS
   // ------------------------------------------------------------------
   public async saveCustomRoleAsync(input: {
     id?: string;
     name: string;
     description?: string;
     base_role: CustomStaffRole['base_role'];
+    terminal_id?: string | null;
+    terminal_name?: string | null;
     permissions: string[];
     actorName?: string;
   }): Promise<CustomStaffRole> {
@@ -7107,6 +7341,10 @@ class DatabaseAdapter {
     if (!Array.isArray(input.permissions) || input.permissions.length === 0) {
       throw new Error('Select at least one permission for this role.');
     }
+
+    const linkedTerminal = input.terminal_id
+      ? this.terminals.find((t) => t.id === input.terminal_id)
+      : null;
 
     const now = new Date().toISOString();
     const id = input.id || `crole-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -7117,6 +7355,8 @@ class DatabaseAdapter {
       name: cleanName,
       description: (input.description || '').trim(),
       base_role: input.base_role,
+      terminal_id: linkedTerminal?.id || input.terminal_id || null,
+      terminal_name: linkedTerminal?.name || input.terminal_name || null,
       permissions: Array.from(new Set(input.permissions)).slice(0, 50),
       created_by: existing?.created_by || input.actorName || 'Management',
       created_at: existing?.created_at || now,
@@ -7127,7 +7367,13 @@ class DatabaseAdapter {
     this.recordSecurityEvent({
       event_type: 'CUSTOM_ROLE_SAVED',
       result: 'SUCCESS',
-      metadata: { roleId: id, roleName: cleanName, permissionsCount: roleDoc.permissions.length },
+      metadata: {
+        roleId: id,
+        roleName: cleanName,
+        baseRole: roleDoc.base_role,
+        terminalId: roleDoc.terminal_id || null,
+        permissionsCount: roleDoc.permissions.length,
+      },
     });
     this.notify();
 
@@ -7140,6 +7386,8 @@ class DatabaseAdapter {
           name: roleDoc.name,
           description: roleDoc.description || '',
           baseRole: roleDoc.base_role,
+          terminalId: roleDoc.terminal_id || null,
+          terminalName: roleDoc.terminal_name || null,
           permissions: roleDoc.permissions,
           createdBy: roleDoc.created_by || 'Management',
           createdAt: existing ? existing.created_at : serverTimestamp(),
@@ -7162,6 +7410,162 @@ class DatabaseAdapter {
     this.notify();
     if (this.isFirebaseMode() && db) {
       await deleteDoc(doc(db, 'staffRoles', roleId));
+    }
+  }
+
+  public async saveTerminalAsync(input: {
+    id?: string;
+    name: string;
+    code?: string;
+    terminal_type: TerminalType;
+    floor_area?: string;
+    description?: string;
+    is_active?: boolean;
+    actorName?: string;
+  }): Promise<RestaurantTerminal> {
+    const cleanName = input.name.trim();
+    if (!cleanName) throw new Error('Terminal name is required.');
+
+    const now = new Date().toISOString();
+    const id = input.id || `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const existing = this.terminals.find((t) => t.id === id);
+
+    const normalizedCode = (
+      input.code ||
+      existing?.code ||
+      `${input.terminal_type.slice(0, 3)}-${Math.floor(10 + Math.random() * 90)}`
+    )
+      .trim()
+      .toUpperCase();
+
+    const isKitchen = input.terminal_type === 'KITCHEN_STATION';
+    const stationId = isKitchen
+      ? existing?.station_id || `stn-${id.replace(/^term-/, '')}`
+      : undefined;
+
+    const terminalDoc: RestaurantTerminal = {
+      id,
+      restaurant_id: this.restaurant.id,
+      code: normalizedCode,
+      name: cleanName,
+      terminal_type: input.terminal_type,
+      route_path: this.getDefaultRouteForTerminalType(input.terminal_type, stationId, id),
+      floor_area: (input.floor_area || '').trim() || undefined,
+      description: (input.description || '').trim() || undefined,
+      station_id: stationId,
+      default_role: this.getDefaultRoleForTerminalType(input.terminal_type),
+      is_active: input.is_active !== undefined ? input.is_active : existing?.is_active ?? true,
+      created_by: existing?.created_by || input.actorName || 'Management',
+      created_at: existing?.created_at || now,
+      updated_at: now,
+    };
+
+    this.terminals = [terminalDoc, ...this.terminals.filter((t) => t.id !== id)];
+
+    // Automatically keep KitchenStation directory in sync for KITCHEN_STATION terminals
+    let syncedStation: KitchenStation | null = null;
+    if (isKitchen && stationId) {
+      const existingStation = this.kitchenStations.find((s) => s.id === stationId);
+      syncedStation = {
+        id: stationId,
+        restaurant_id: this.restaurant.id,
+        code: normalizedCode,
+        name: cleanName,
+        description: terminalDoc.description || existingStation?.description || '',
+        display_order: existingStation?.display_order ?? this.kitchenStations.length + 1,
+        is_active: terminalDoc.is_active,
+      };
+      this.kitchenStations = [
+        ...this.kitchenStations.filter((s) => s.id !== stationId),
+        syncedStation,
+      ].sort((a, b) => a.display_order - b.display_order);
+    }
+
+    this.recordSecurityEvent({
+      event_type: 'TERMINAL_SAVED',
+      result: 'SUCCESS',
+      metadata: {
+        terminalId: id,
+        terminalName: cleanName,
+        terminalCode: normalizedCode,
+        terminalType: input.terminal_type,
+        stationId: stationId || null,
+      },
+    });
+    this.notify();
+
+    if (this.isFirebaseMode() && db) {
+      await setDoc(
+        doc(db, 'terminals', id),
+        {
+          terminalId: terminalDoc.id,
+          restaurantId: terminalDoc.restaurant_id,
+          code: terminalDoc.code,
+          name: terminalDoc.name,
+          terminalType: terminalDoc.terminal_type,
+          routePath: terminalDoc.route_path,
+          floorArea: terminalDoc.floor_area || '',
+          description: terminalDoc.description || '',
+          stationId: terminalDoc.station_id || '',
+          defaultRole: terminalDoc.default_role || 'counter',
+          isActive: terminalDoc.is_active,
+          createdBy: terminalDoc.created_by || 'Management',
+          createdAt: existing ? existing.created_at : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      if (syncedStation) {
+        await setDoc(
+          doc(db, 'kitchenStations', syncedStation.id),
+          {
+            stationId: syncedStation.id,
+            restaurantId: syncedStation.restaurant_id,
+            code: syncedStation.code,
+            name: syncedStation.name,
+            description: syncedStation.description || '',
+            displayOrder: syncedStation.display_order,
+            isActive: syncedStation.is_active,
+          },
+          { merge: true }
+        );
+      }
+    }
+
+    return terminalDoc;
+  }
+
+  public async deleteTerminalAsync(terminalId: string): Promise<void> {
+    const existing = this.terminals.find((t) => t.id === terminalId);
+    this.terminals = this.terminals.filter((t) => t.id !== terminalId);
+
+    if (existing?.station_id) {
+      this.kitchenStations = this.kitchenStations.filter((s) => s.id !== existing.station_id);
+    }
+
+    // Clear terminal binding on profiles & custom roles referencing this terminal
+    this.profiles = this.profiles.map((p) =>
+      p.assigned_terminal_id === terminalId
+        ? { ...p, assigned_terminal_id: null, assigned_terminal_name: null }
+        : p
+    );
+    this.customRoles = this.customRoles.map((r) =>
+      r.terminal_id === terminalId ? { ...r, terminal_id: null, terminal_name: null } : r
+    );
+
+    this.recordSecurityEvent({
+      event_type: 'TERMINAL_DELETED',
+      result: 'SUCCESS',
+      metadata: { terminalId, terminalName: existing?.name || terminalId },
+    });
+    this.notify();
+
+    if (this.isFirebaseMode() && db) {
+      await deleteDoc(doc(db, 'terminals', terminalId));
+      if (existing?.station_id) {
+        await deleteDoc(doc(db, 'kitchenStations', existing.station_id)).catch(() => {});
+      }
     }
   }
 
@@ -7327,6 +7731,93 @@ class DatabaseAdapter {
     return { awarded: true, customer, account: loyalty };
   }
 
+  /**
+   * Post-order customer stamp claim (works for both completed/served dine-in QR orders
+   * and completed/verified online orders). Strictly deduplicated by orderId so a single
+   * order can never be stamped more than once.
+   */
+  public async claimPostOrderStampAsync(params: {
+    orderId: string;
+    customerPhone: string;
+    customerName?: string;
+    totalAmount?: number;
+  }): Promise<{
+    awarded: boolean;
+    alreadyClaimed: boolean;
+    customer: Customer;
+    account: LoyaltyAccount;
+    rewardUnlocked?: LoyaltyReward;
+    requiredStamps: number;
+  }> {
+    const rawPhone = (params.customerPhone || '').trim();
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 8) {
+      throw new Error('Please enter a valid 10-digit mobile number to claim your loyalty stamp.');
+    }
+    const normalized = this.normalizePhoneNumber(rawPhone);
+    const requiredStamps = Math.max(1, Number(this.settings.loyalty_stamps_for_reward || 8));
+
+    // Hydrate cross-device loyalty state from Firestore if customer not in local memory yet
+    if (this.isFirebaseMode() && db) {
+      const hasLocal = this.customers.some(
+        (c) => this.normalizePhoneNumber(c.phone) === normalized
+      );
+      if (!hasLocal) {
+        await this.fetchCustomerLoyaltyByPhoneAsync(normalized).catch(() => null);
+      }
+    }
+
+    const existingCust = this.customers.find(
+      (c) => c.phone === normalized || this.normalizePhoneNumber(c.phone) === normalized
+    );
+    const existingLoy = existingCust
+      ? this.loyaltyAccounts.find((l) => l.customer_id === existingCust.id)
+      : undefined;
+
+    if (
+      existingCust &&
+      existingLoy &&
+      params.orderId &&
+      (existingLoy.stamped_order_ids || []).includes(params.orderId)
+    ) {
+      return {
+        awarded: false,
+        alreadyClaimed: true,
+        customer: existingCust,
+        account: existingLoy,
+        requiredStamps,
+      };
+    }
+
+    const res = this.awardStampForConfirmedOrder({
+      orderId: params.orderId,
+      customerId: existingCust?.id,
+      customerPhone: normalized,
+      customerName: params.customerName,
+      totalAmount: params.totalAmount,
+    });
+
+    if (!res.customer || !res.account) {
+      throw new Error('Unable to register loyalty account for this mobile number.');
+    }
+
+    const localOrder = this.orders.find((o) => o.id === params.orderId);
+    if (localOrder) {
+      if (!localOrder.customer_phone) localOrder.customer_phone = res.customer.phone;
+      if (!localOrder.customer_name) localOrder.customer_name = res.customer.full_name;
+      localOrder.loyalty_stamp_awarded = true;
+    }
+
+    return {
+      awarded: res.awarded,
+      alreadyClaimed: !res.awarded,
+      customer: res.customer,
+      account: res.account,
+      rewardUnlocked: res.rewardUnlocked,
+      requiredStamps,
+    };
+  }
+
   public async fetchCustomerLoyaltyByPhoneAsync(phone: string): Promise<{
     customer: Customer | null;
     loyalty: LoyaltyAccount | null;
@@ -7479,7 +7970,7 @@ class DatabaseAdapter {
       const code = `RWD-${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
       const validityDays = this.settings.loyalty_reward_validity_days || 30;
       unlockedReward = {
-        id: `rew-${Date.now()}`,
+        id: `rew-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         restaurant_id: this.restaurant.id,
         loyalty_account_id: loyalty.id,
         voucher_code: code,
@@ -8368,7 +8859,7 @@ class DatabaseAdapter {
       expiryDate.setDate(expiryDate.getDate() + (this.settings.loyalty_reward_validity_days || 30));
 
       reward = {
-        id: `rw-${Date.now()}`,
+        id: `rw-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         restaurant_id: this.restaurant.id,
         loyalty_account_id: loyalty.id,
         voucher_code: `RW-${Math.random().toString(36).substring(2, 10).toUpperCase()}`,
@@ -8397,7 +8888,7 @@ class DatabaseAdapter {
     let redemption = this.rewardRedemptions.find(r => r.reward_id === reward.id);
     if (!redemption) {
       const newRedemption: RewardRedemption = {
-        id: `rdm-${Date.now()}`,
+        id: `rdm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         restaurant_id: this.restaurant.id,
         reward_id: reward.id,
         customer_id: customer.id,
@@ -8731,7 +9222,7 @@ class DatabaseAdapter {
 
   public submitCustomerFeedback(feedback: Omit<CustomerFeedback, 'id' | 'restaurant_id' | 'created_at'>): CustomerFeedback {
     const newFeedback: CustomerFeedback = {
-      id: `fb-${Date.now()}`,
+      id: `fb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       restaurant_id: this.restaurant.id,
       created_at: new Date().toISOString(),
       ...feedback,
@@ -9080,10 +9571,7 @@ class DatabaseAdapter {
       });
       throw new Error('Unauthorized: Only Owner or Admin can create staff accounts.');
     }
-    if (creatorRole === 'admin' && (params.role === 'owner' || params.role === 'master_admin')) {
-      throw new Error('Forbidden: Admins cannot create Owner or Master Admin accounts.');
-    }
-    if (creatorRole === 'owner' && params.role === 'master_admin') {
+    if (params.role === 'master_admin' && creatorRole !== 'master_admin') {
       throw new Error('Forbidden: Only Master Admin can create Master Admin accounts.');
     }
     if (params.role === 'admin' && this.hasExistingAdmin()) {
@@ -9106,6 +9594,10 @@ class DatabaseAdapter {
         ? Array.from(new Set(params.permissions))
         : getCanonicalDefaultPermissions(params.role);
 
+    const linkedTerminal = params.assignedTerminalId
+      ? this.terminals.find((t) => t.id === params.assignedTerminalId)
+      : null;
+
     const profileId = `p-${params.role.slice(0, 3)}-${Date.now()}`;
     const newProfile: Profile = {
       id: profileId,
@@ -9118,6 +9610,8 @@ class DatabaseAdapter {
       role_id: params.role,
       custom_role_id: params.customRoleId || null,
       custom_role_name: params.customRoleName || null,
+      assigned_terminal_id: linkedTerminal?.id || params.assignedTerminalId || null,
+      assigned_terminal_name: linkedTerminal?.name || params.assignedTerminalName || null,
       permissions: resolvedPermissions,
       employee_id: params.employeeCode || `EMP-${params.role.toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`,
       is_active: true,
@@ -9131,6 +9625,8 @@ class DatabaseAdapter {
       id: staffId,
       restaurant_id: this.restaurant.id,
       profile_id: profileId,
+      name: params.fullName.trim(),
+      role: params.role,
       employee_code: newProfile.employee_id!,
       designation: params.customRoleName || params.designation || params.role.toUpperCase(),
       shift_preference: params.shiftPreference || 'morning',
@@ -9149,6 +9645,7 @@ class DatabaseAdapter {
       metadata: {
         created_by: creatorRole,
         custom_role: params.customRoleName || null,
+        terminal_id: newProfile.assigned_terminal_id || null,
         permissions_count: resolvedPermissions.length,
       },
     });
@@ -9200,16 +9697,15 @@ class DatabaseAdapter {
     options?: {
       customRoleId?: string | null;
       customRoleName?: string | null;
+      assignedTerminalId?: string | null;
+      assignedTerminalName?: string | null;
       permissions?: string[];
     }
   ): Profile {
     if (updaterRole !== 'owner' && updaterRole !== 'admin' && updaterRole !== 'master_admin') {
       throw new Error('Unauthorized: Only Owner or Admin can change staff roles.');
     }
-    if (updaterRole === 'admin' && (newRole === 'owner' || newRole === 'master_admin')) {
-      throw new Error('Forbidden: Admins cannot promote users to Owner or Master Admin.');
-    }
-    if (updaterRole === 'owner' && newRole === 'master_admin') {
+    if (newRole === 'master_admin' && updaterRole !== 'master_admin') {
       throw new Error('Forbidden: Only Master Admin can promote users to Master Admin.');
     }
     if (newRole === 'admin' && this.hasExistingAdmin(targetProfileId)) {
@@ -9221,9 +9717,17 @@ class DatabaseAdapter {
     if (!profile) throw new Error('Staff profile not found.');
 
     const oldRole = profile.role_id;
+    const linkedTerminal = options?.assignedTerminalId
+      ? this.terminals.find((t) => t.id === options.assignedTerminalId)
+      : null;
+
     profile.role_id = newRole;
     profile.custom_role_id = options?.customRoleId ?? null;
     profile.custom_role_name = options?.customRoleName ?? null;
+    if (options && 'assignedTerminalId' in options) {
+      profile.assigned_terminal_id = linkedTerminal?.id || options.assignedTerminalId || null;
+      profile.assigned_terminal_name = linkedTerminal?.name || options.assignedTerminalName || null;
+    }
     profile.permissions =
       Array.isArray(options?.permissions) && options.permissions.length > 0
         ? Array.from(new Set(options.permissions))
@@ -9249,6 +9753,7 @@ class DatabaseAdapter {
         previous_role: oldRole,
         new_role: newRole,
         custom_role: options?.customRoleName || null,
+        terminal_id: profile.assigned_terminal_id || null,
         permissions_count: profile.permissions.length,
       },
     });

@@ -512,7 +512,7 @@ export const MenuPage: React.FC = () => {
                         </span>
                         {inCart ? (
                           <span className="text-[10px] text-slate-500 font-semibold">
-                            {inCart.quantity} in bag
+                            {inCart.quantity} selected
                           </span>
                         ) : (
                           item.variants &&
@@ -594,7 +594,7 @@ export const MenuPage: React.FC = () => {
                   <ShoppingBag className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-slate-900 text-base leading-tight">My Dining Bag</h3>
+                  <h3 className="font-extrabold text-slate-900 text-base leading-tight">Order Now</h3>
                   <p className="text-[11px] text-slate-500 font-medium">
                     {table ? `Table ${table.table_number}` : 'Select table to order'}
                   </p>
@@ -608,9 +608,9 @@ export const MenuPage: React.FC = () => {
             {cartItems.length === 0 ? (
               <div className="py-8 text-center">
                 <ShoppingBag className="w-12 h-12 text-slate-300 mx-auto mb-2.5" />
-                <p className="font-bold text-slate-700 text-sm">Your Bag is Empty</p>
+                <p className="font-bold text-slate-700 text-sm">Ready to Order</p>
                 <p className="text-xs text-slate-400 mt-1 max-w-[200px] mx-auto">
-                  Click 'Add' on any dish to begin building your meal.
+                  Tap 'Add' on any dish to build your order and send it to the kitchen.
                 </p>
               </div>
             ) : (
@@ -778,13 +778,13 @@ export const MenuPage: React.FC = () => {
       <Modal
         isOpen={isCartOpen}
         onClose={() => setSearchParams({})}
-        title="Your Dining Bag"
+        title="Order Now"
         description={table ? `Ordering for Table ${table.table_number}` : 'Dining Order'}
       >
         {cartItems.length === 0 ? (
           <div className="text-center py-8">
             <ShoppingBag className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-            <h4 className="font-bold text-slate-900 text-sm">Your Bag is Empty</h4>
+            <h4 className="font-bold text-slate-900 text-sm">No Dishes Selected Yet</h4>
             <p className="text-xs text-slate-500 mt-1">Add items from the menu to place your dining order.</p>
           </div>
         ) : (
@@ -1061,7 +1061,7 @@ export const MenuPage: React.FC = () => {
                 className="flex-1 flex items-center justify-between"
                 onClick={handleAddCustomizedToCart}
               >
-                <span>Add to Bag</span>
+                <span>Add to Order</span>
                 <AnimatedPrice amount={calculateCustomTotal()} className="font-extrabold" />
               </Button>
             </div>

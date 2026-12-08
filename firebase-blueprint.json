@@ -567,13 +567,36 @@
           "restaurantId": { "type": "string" },
           "name": { "type": "string" },
           "description": { "type": "string" },
-          "baseRole": { "type": "string", "enum": ["waiter", "kitchen", "counter", "admin"] },
+          "baseRole": { "type": "string", "enum": ["waiter", "kitchen", "counter", "admin", "owner"] },
           "permissions": { "type": "array" },
+          "terminalId": { "type": "string" },
+          "terminalName": { "type": "string" },
           "createdBy": { "type": "string" }
         },
         "required": ["roleId", "restaurantId", "name", "baseRole", "permissions"]
       },
       "description": "Custom staff role templates and granular permission sets"
+    },
+    "terminals": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "terminalId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "code": { "type": "string" },
+          "name": { "type": "string" },
+          "terminalType": { "type": "string", "enum": ["KITCHEN_STATION", "COUNTER_POS", "WAITER_FLOOR", "OWNER_EXECUTIVE", "ADMIN_OPS"] },
+          "routePath": { "type": "string" },
+          "floorArea": { "type": "string" },
+          "description": { "type": "string" },
+          "stationId": { "type": "string" },
+          "defaultRole": { "type": "string", "enum": ["waiter", "kitchen", "counter", "admin", "owner"] },
+          "isActive": { "type": "boolean" },
+          "createdBy": { "type": "string" }
+        },
+        "required": ["terminalId", "restaurantId", "code", "name", "terminalType", "routePath", "isActive"]
+      },
+      "description": "Operational POS, Waiter, Kitchen Display, Admin, and Owner terminals configured per restaurant"
     },
     "loyaltyAccounts": {
       "schema": {
@@ -672,6 +695,7 @@
     "/inventoryItems/{itemId}": { "schema": "inventoryItems", "description": "Kitchen ingredient inventory and stock thresholds" },
     "/qrScanLogs/{scanId}": { "schema": "qrScanLogs", "description": "Table QR scan counts, floor locations, and device audit logs" },
     "/staffRoles/{roleId}": { "schema": "staffRoles", "description": "Custom staff role definitions and permission matrices" },
+    "/terminals/{terminalId}": { "schema": "terminals", "description": "Operational staff, kitchen display, POS, and owner terminals" },
     "/loyaltyAccounts/{accountId}": { "schema": "loyaltyAccounts", "description": "Customer loyalty stamp accounts synced across devices" },
     "/loyaltyRewards/{rewardId}": { "schema": "loyaltyRewards", "description": "Unlocked loyalty vouchers redeemable at counter" },
     "/coupons/{couponId}": { "schema": "coupons", "description": "Promo coupon codes with max usage limits and expiry dates" }

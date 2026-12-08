@@ -1271,6 +1271,78 @@ class WebsiteRepositoryService {
     return approvedOnly ? list.filter((r) => r.isApproved) : list;
   }
 
+  public async submitCustomerReview(
+    restaurantId: string,
+    input: {
+      orderId?: string;
+      displayName: string;
+      rating: number;
+      reviewText: string;
+      customerId?: string;
+      tableId?: string;
+      tableNumber?: string;
+    }
+  ): Promise<PublicCustomerReview> {
+    const cleanRestId = (restaurantId || dbAdapter.getRestaurant().id || 'rest-001').trim().slice(0, 50);
+    const cleanName = (input.displayName || '').trim().slice(0, 80);
+    const cleanText = (input.reviewText || '').trim().slice(0, 1000);
+    const numericRating = Math.max(1, Math.min(5, Math.round(Number(input.rating) || 5)));
+
+    if (cleanName.length < 2) {
+      throw new Error('Please enter your name (at least 2 characters) to submit a review.');
+    }
+    if (cleanText.length < 4) {
+      throw new Error('Please share a brief review (at least 4 characters).');
+    }
+
+    const cleanOrderSuffix = (input.orderId || '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(-36);
+    const reviewId = (
+      cleanOrderSuffix
+        ? `rev-${cleanOrderSuffix}`
+        : `rev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    ).slice(0, 60);
+
+    const review: PublicCustomerReview = {
+      reviewId,
+      restaurantId: cleanRestId,
+      displayName: cleanName,
+      rating: numericRating,
+      reviewText: cleanText,
+      isApproved: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    const local = readLocal<PublicCustomerReview[]>(STORAGE_KEYS.reviews, []);
+    const nextLocal = [review, ...local.filter((r) => r.reviewId !== review.reviewId)].slice(0, 300);
+    writeLocal(STORAGE_KEYS.reviews, nextLocal);
+
+    // Also record in internal customer feedback analytics store
+    dbAdapter.submitCustomerFeedback({
+      customer_id: input.customerId,
+      customer_name: cleanName,
+      table_id: input.tableId,
+      table_number: input.tableNumber,
+      food_rating: numericRating,
+      service_rating: numericRating,
+      ambience_rating: numericRating,
+      comments: cleanText,
+    });
+
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await setDoc(doc(db, 'customerReviews', review.reviewId), review);
+      } catch (err) {
+        console.warn('[WebsiteRepository] Failed to sync customer review:', err);
+      }
+    }
+
+    return review;
+  }
+
   public async setReviewApproval(
     restaurantId: string,
     review: PublicCustomerReview,
@@ -1278,10 +1350,10 @@ class WebsiteRepositoryService {
   ): Promise<PublicCustomerReview> {
     const updated: PublicCustomerReview = { ...review, restaurantId, isApproved };
     const local = readLocal<PublicCustomerReview[]>(STORAGE_KEYS.reviews, []);
-    writeLocal(STORAGE_KEYS.reviews, [
-      updated,
-      ...local.filter((r) => r.reviewId !== updated.reviewId),
-    ]);
+    writeLocal(
+      STORAGE_KEYS.reviews,
+      [updated, ...local.filter((r) => r.reviewId !== updated.reviewId)].slice(0, 300)
+    );
     this.notify();
 
     if (isFirebaseConfigured() && db) {

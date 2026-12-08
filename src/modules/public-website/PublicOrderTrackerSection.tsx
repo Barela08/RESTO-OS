@@ -17,6 +17,7 @@ import { OnlineOrder, OnlineOrderStatus } from '../../types/website';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime } from '../../utils/date';
+import { PostOrderStampAndReviewCard } from '../../components/common/PostOrderStampAndReviewCard';
 
 interface PublicOrderTrackerSectionProps {
   restaurantId: string;
@@ -443,6 +444,24 @@ export const PublicOrderTrackerSection: React.FC<PublicOrderTrackerSectionProps>
                     <strong>Counter / Kitchen Update:</strong> {trackedOrder.staffNote}
                   </span>
                 </div>
+              )}
+
+              {(trackedOrder.status === 'COMPLETED' ||
+                trackedOrder.paymentStatus === 'VERIFIED_PAID') && (
+                <PostOrderStampAndReviewCard
+                  orderId={trackedOrder.orderId}
+                  orderNumber={trackedOrder.orderCode}
+                  restaurantId={trackedOrder.restaurantId || restaurantId}
+                  totalAmount={trackedOrder.totalAmount}
+                  initialPhone={trackedOrder.mobileNumber}
+                  initialName={trackedOrder.customerName}
+                  isDark={isDark}
+                  primaryColor={primaryColor}
+                  surfaceColor={surfaceColor}
+                  borderColor={borderColor}
+                  textColor={textColor}
+                  mutedTextColor={mutedTextColor}
+                />
               )}
             </div>
           )}

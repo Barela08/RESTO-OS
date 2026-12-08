@@ -94,13 +94,26 @@ export const CustomerProfilePage: React.FC = () => {
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
   const [profileFeedback, setProfileFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Load customer orders and payments
+  // Load customer orders and payments (normalized phone matching across +91/10-digit formats)
   const allOrders = dbAdapter.getOrders();
-  const customerOrders = customer
-    ? allOrders.filter((o) => o.customer_phone === customer.phone)
+  const normalizedCustomerPhone = customer?.phone
+    ? dbAdapter.normalizePhoneNumber(customer.phone)
+    : '';
+  const customerOrders = normalizedCustomerPhone
+    ? allOrders.filter(
+        (o) =>
+          o.customer_phone &&
+          dbAdapter.normalizePhoneNumber(o.customer_phone) === normalizedCustomerPhone
+      )
     : [];
-  const customerInvoices = customer
-    ? dbAdapter.getInvoices().filter((i) => i.customer_phone === customer.phone)
+  const customerInvoices = normalizedCustomerPhone
+    ? dbAdapter
+        .getInvoices()
+        .filter(
+          (i) =>
+            i.customer_phone &&
+            dbAdapter.normalizePhoneNumber(i.customer_phone) === normalizedCustomerPhone
+        )
     : [];
 
   const totalSpent = customerOrders.reduce((sum, o) => sum + o.total_amount, 0);
@@ -761,7 +774,7 @@ export const CustomerProfilePage: React.FC = () => {
                             <Gift className="w-5 h-5" />
                           </div>
                           <div>
-                            <p className="font-extrabold text-slate-900">{r.reward_name}</p>
+                            <p className="font-extrabold text-slate-900">{r.reward_name || r.title}</p>
                             <p className="text-[11px] text-slate-500">Valid until {formatDate(r.expires_at)}</p>
                           </div>
                         </div>
@@ -1071,7 +1084,7 @@ export const CustomerProfilePage: React.FC = () => {
 
             <div>
               <h4 className="font-extrabold text-slate-900 text-base">
-                {selectedRewardToClaim.reward_name}
+                {selectedRewardToClaim.reward_name || selectedRewardToClaim.title}
               </h4>
               <p className="text-xs text-slate-500 mt-1">
                 Complimentary gourmet perk from the executive chef.

@@ -9,6 +9,7 @@ import { formatDateTime } from '../../utils/date';
 import { Button } from '../../components/ui/Button';
 import { OrderStatusBadge, PaymentStatusBadge } from '../../components/ui/Badge';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
+import { PostOrderStampAndReviewCard } from '../../components/common/PostOrderStampAndReviewCard';
 import {
   CheckCircle2,
   ChefHat,
@@ -428,6 +429,21 @@ export const OrderTrackingPage: React.FC = () => {
           <p>Kitchen preparation did not start for this order. You have not been charged.</p>
         </div>
       )}
+
+      {/* Post-Order Stamp Claim & Review Flow when order is Completed / Served / Paid */}
+      {!isTerminated &&
+        (['SERVED', 'COMPLETED'].includes(order.status) || displayPaymentStatus === 'PAID') && (
+          <PostOrderStampAndReviewCard
+            orderId={order.id}
+            orderNumber={order.order_number}
+            restaurantId={order.restaurant_id || restaurant.id}
+            totalAmount={order.total_amount}
+            initialPhone={order.customer_phone}
+            initialName={order.customer_name}
+            tableId={order.table_id}
+            tableNumber={order.table?.table_number}
+          />
+        )}
 
       {/* Items Summary Card */}
       <div className="bg-white rounded-3xl border border-slate-100 shadow-card p-6">

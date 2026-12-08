@@ -251,15 +251,15 @@ export const CustomerBagPage: React.FC = () => {
           <ShoppingBag className="w-10 h-10" />
         </div>
         <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mb-2">
-          Your Dining Bag is Empty
+          No Dishes Selected Yet
         </h2>
         <p className="text-xs sm:text-sm text-slate-500 max-w-sm mx-auto mb-6">
-          Looks like you haven't added any dishes yet. Browse our chef-curated menu to start your feast!
+          Looks like you haven&apos;t added any dishes yet. Browse our menu and tap Add to start your order!
         </p>
         <Link to="/menu">
           <Button variant="orange" size="md" className="inline-flex items-center gap-2">
             <UtensilsCrossed className="w-4 h-4" />
-            <span>Explore Menu & Add Food</span>
+            <span>Explore Menu &amp; Order Now</span>
           </Button>
         </Link>
       </div>
@@ -268,11 +268,11 @@ export const CustomerBagPage: React.FC = () => {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      {/* Top Bag Title */}
+      {/* Top Order Now Title */}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-            Review Your Dining Bag
+            Order Now
           </h1>
           <p className="text-xs text-slate-500">
             {itemCount} {itemCount === 1 ? 'item' : 'items'} selected for Table {table?.table_number || 'Session'}
@@ -624,8 +624,8 @@ export const CustomerBagPage: React.FC = () => {
               {isSubmitting
                 ? 'Sending Order...'
                 : paymentMethods.requireAdvancePayment
-                ? `Verify & Place Order • ${formatCurrency(finalTotal)}`
-                : `Place Order (Pay Later) • ${formatCurrency(finalTotal)}`}
+                ? `Verify & Order Now • ${formatCurrency(finalTotal)}`
+                : `Order Now • ${formatCurrency(finalTotal)}`}
             </Button>
 
             <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-[11px] text-slate-500 space-y-1">

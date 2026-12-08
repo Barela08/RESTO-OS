@@ -141,6 +141,7 @@ export const AppRouter: React.FC = () => {
             <Route path="/order" element={withCustomerRoute(<MenuPage />)} />
             <Route path="/bag" element={withCustomerRoute(<CustomerBagPage />)} />
             <Route path="/cart" element={withCustomerRoute(<CustomerBagPage />)} />
+            <Route path="/order-now" element={withCustomerRoute(<CustomerBagPage />)} />
             <Route path="/orders" element={withCustomerRoute(<CustomerOrdersPage />)} />
             <Route path="/my-orders" element={withCustomerRoute(<CustomerOrdersPage />)} />
             <Route path="/profile" element={withCustomerRoute(<CustomerProfilePage />)} />
@@ -232,6 +233,14 @@ export const AppRouter: React.FC = () => {
               element={
                 <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
                   <AdminStaff />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/admin/terminals"
+              element={
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
+                  <AdminStaff initialTab="terminals" />
                 </RoleBasedGuard>
               }
             />

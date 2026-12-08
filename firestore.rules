@@ -324,6 +324,8 @@ service cloud.firestore {
              (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 50)) &&
              isValidOptionalString('customRoleId', 0, 80) &&
              isValidOptionalString('customRoleName', 0, 100) &&
+             isValidOptionalString('terminalId', 0, 80) &&
+             isValidOptionalString('terminalName', 0, 120) &&
              isValidOptionalString('username', 0, 60) &&
              isValidOptionalString('phone', 0, 30) &&
              isValidOptionalString('employeeId', 0, 60);
@@ -334,9 +336,27 @@ service cloud.firestore {
              data.roleId is string && data.roleId.size() > 0 && data.roleId.size() <= 80 &&
              data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 80 &&
              data.name is string && data.name.size() > 0 && data.name.size() <= 80 &&
-             data.baseRole in ['waiter', 'kitchen', 'counter', 'admin'] &&
+             data.baseRole in ['waiter', 'kitchen', 'counter', 'admin', 'owner'] &&
              data.permissions is list && data.permissions.size() > 0 && data.permissions.size() <= 50 &&
+             isValidOptionalString('terminalId', 0, 80) &&
+             isValidOptionalString('terminalName', 0, 120) &&
              isValidOptionalString('description', 0, 240) &&
+             isValidOptionalString('createdBy', 0, 100);
+    }
+
+    function isValidTerminal(data) {
+      return hasRequiredFields(['terminalId', 'restaurantId', 'code', 'name', 'terminalType', 'routePath', 'isActive']) &&
+             data.terminalId is string && data.terminalId.size() > 0 && data.terminalId.size() <= 80 &&
+             data.restaurantId is string && data.restaurantId.size() > 0 && data.restaurantId.size() <= 80 &&
+             data.code is string && data.code.size() >= 2 && data.code.size() <= 40 &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+             data.terminalType in ['KITCHEN_STATION', 'COUNTER_POS', 'WAITER_FLOOR', 'OWNER_EXECUTIVE', 'ADMIN_OPS'] &&
+             data.routePath is string && data.routePath.size() >= 2 && data.routePath.size() <= 160 &&
+             data.isActive is bool &&
+             isValidOptionalString('floorArea', 0, 80) &&
+             isValidOptionalString('description', 0, 240) &&
+             isValidOptionalString('stationId', 0, 80) &&
+             isValidOptionalString('defaultRole', 0, 30) &&
              isValidOptionalString('createdBy', 0, 100);
     }
 
@@ -912,6 +932,17 @@ service cloud.firestore {
     match /rolePermissions/{permissionId} {
       allow read: if isStaff();
       allow write: if isOwnerOrAdmin();
+    }
+
+    match /terminals/{terminalId} {
+      allow read: if isStaff() && (!('restaurantId' in resource.data) || isStaffOf(resource.data.restaurantId));
+      allow create: if isOwnerOrAdminOf(request.resource.data.restaurantId) &&
+                       isValidTerminal(request.resource.data) &&
+                       request.resource.data.terminalId == terminalId;
+      allow update: if isOwnerOrAdminOf(resource.data.restaurantId) &&
+                       isValidTerminal(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['terminalId', 'restaurantId']);
+      allow delete: if isOwnerOrAdminOf(resource.data.restaurantId);
     }
 
     // 5. Restaurant Floor Tables

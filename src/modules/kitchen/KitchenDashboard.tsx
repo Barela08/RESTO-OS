@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { useAuthStore } from '../../store/authStore';
 import { KitchenStation, KitchenTicket, Order } from '../../types';
@@ -29,15 +30,38 @@ type TicketStatus = KitchenTicket['status'];
 
 export const KitchenDashboard: React.FC = () => {
   const { currentProfile } = useAuthStore();
+  const [searchParams] = useSearchParams();
   const [tickets, setTickets] = useState<KitchenTicket[]>([]);
   const [allTickets, setAllTickets] = useState<KitchenTicket[]>([]);
   const [ordersById, setOrdersById] = useState<Record<string, Order>>({});
   const [stations, setStations] = useState<KitchenStation[]>(() => dbAdapter.getKitchenStations());
-  const [selectedStationId, setSelectedStationId] = useState<string>('all');
+  const [selectedStationId, setSelectedStationId] = useState<string>(() => {
+    const fromUrl = searchParams.get('station');
+    if (fromUrl) return fromUrl;
+    const termId = searchParams.get('terminal') || currentProfile?.assigned_terminal_id;
+    if (termId) {
+      const matchedTerm = dbAdapter.getTerminals().find((t) => t.id === termId);
+      if (matchedTerm?.station_id) return matchedTerm.station_id;
+    }
+    return 'all';
+  });
   const [kitchenTab, setKitchenTab] = useState<'ACTIVE' | 'COMPLETED'>('ACTIVE');
   const [mobileColumn, setMobileColumn] = useState<'ALL' | 'NEW' | 'PREPARING' | 'READY'>('ALL');
   const restaurant = dbAdapter.getRestaurant();
   const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
+
+  useEffect(() => {
+    const paramStation = searchParams.get('station');
+    const paramTerminal = searchParams.get('terminal');
+    if (paramStation) {
+      setSelectedStationId(paramStation);
+    } else if (paramTerminal) {
+      const matchedTerm = dbAdapter.getTerminals().find((t) => t.id === paramTerminal);
+      if (matchedTerm?.station_id) {
+        setSelectedStationId(matchedTerm.station_id);
+      }
+    }
+  }, [searchParams]);
 
   // Rejection modal state & action feedback
   const [rejectingTicketId, setRejectingTicketId] = useState<string | null>(null);

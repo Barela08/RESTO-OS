@@ -4,6 +4,7 @@ import { useSessionStore } from '../../store/sessionStore';
 import { useCartStore } from '../../store/cartStore';
 import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { dbAdapter } from '../../services/databaseAdapter';
+import { abuseProtectionService } from '../../services/abuseProtectionService';
 import { Invoice, Order } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { formatDate, formatTime } from '../../utils/date';
@@ -11,6 +12,7 @@ import { OrderStatusBadge, PaymentStatusBadge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
+import { PostOrderStampAndReviewCard } from '../../components/common/PostOrderStampAndReviewCard';
 import {
   Clock,
   UtensilsCrossed,
@@ -41,15 +43,23 @@ export const CustomerOrdersPage: React.FC = () => {
   useEffect(() => {
     const fetchOrders = () => {
       let list = dbAdapter.getOrders();
-      // If customer has a logged-in account, show all orders for this customer phone or current session
-      if (customer?.phone) {
+      const normalizedCustPhone = customer?.phone
+        ? dbAdapter.normalizePhoneNumber(customer.phone)
+        : '';
+      const deviceId = abuseProtectionService.getOrCreateAppDeviceId();
+
+      // Strictly scope orders to the signed-in phone, active table session, or this device
+      if (normalizedCustPhone) {
         list = list.filter(
           (o) =>
-            o.customer_phone === customer.phone ||
+            (o.customer_phone &&
+              dbAdapter.normalizePhoneNumber(o.customer_phone) === normalizedCustPhone) ||
             (currentSession && o.table_session_id === currentSession.id)
         );
       } else if (currentSession) {
         list = list.filter((o) => o.table_session_id === currentSession.id);
+      } else {
+        list = list.filter((o) => o.device_id === deviceId);
       }
       setOrders([...list]);
     };
@@ -109,7 +119,7 @@ export const CustomerOrdersPage: React.FC = () => {
     }
 
     setIsReorderModalOpen(false);
-    setReorderSuccessMsg(`Added ${addedCount} available dishes to your dining bag!`);
+    setReorderSuccessMsg(`Added ${addedCount} available dishes to Order Now!`);
     setTimeout(() => {
       setReorderSuccessMsg(null);
       navigate('/bag');
@@ -152,7 +162,7 @@ export const CustomerOrdersPage: React.FC = () => {
       {activeOrders.length > 0 && (
         <div className="space-y-3">
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-green-500 animate-ping" />
+            <span className="w-2.5 h-2.5 rounded-full bg-green-500" />
             <h2 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider">
               Active Orders In Progress ({activeOrders.length})
             </h2>
@@ -551,6 +561,22 @@ export const CustomerOrdersPage: React.FC = () => {
                     <span>Reorder Items</span>
                   </Button>
                 </div>
+
+                {(['SERVED', 'COMPLETED'].includes(selectedOrder.status) ||
+                  selectedPayStatus === 'PAID') && (
+                  <div className="pt-2 border-t border-slate-100">
+                    <PostOrderStampAndReviewCard
+                      orderId={selectedOrder.id}
+                      orderNumber={selectedOrder.order_number}
+                      restaurantId={selectedOrder.restaurant_id || restaurant.id}
+                      totalAmount={selectedOrder.total_amount}
+                      initialPhone={selectedOrder.customer_phone}
+                      initialName={selectedOrder.customer_name}
+                      tableId={selectedOrder.table_id}
+                      tableNumber={selectedOrder.table?.table_number}
+                    />
+                  </div>
+                )}
               </div>
             )}
           </Modal>
@@ -565,11 +591,11 @@ export const CustomerOrdersPage: React.FC = () => {
           isOpen={isReorderModalOpen}
           onClose={() => setIsReorderModalOpen(false)}
           title="Confirm Reorder"
-          description={`Add dishes from ${selectedOrder.order_number} to your current dining bag?`}
+          description={`Add dishes from ${selectedOrder.order_number} to Order Now?`}
         >
           <div className="space-y-4">
             <p className="text-xs text-slate-600">
-              The dishes from this past order will be verified against the current kitchen stock and added to your bag. You can review and adjust quantities before placing.
+              The dishes from this past order will be verified against current kitchen availability and added to Order Now. You can review and adjust quantities before placing.
             </p>
 
             <div className="p-3 bg-orange-50 border border-orange-200 rounded-2xl text-xs space-y-1">
@@ -596,7 +622,7 @@ export const CustomerOrdersPage: React.FC = () => {
                 className="flex-1"
                 onClick={handleConfirmReorder}
               >
-                Confirm & Add to Bag
+                Confirm &amp; Order Now
               </Button>
             </div>
           </div>

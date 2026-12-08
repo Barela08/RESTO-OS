@@ -117,6 +117,8 @@ export interface FirestoreUser {
   permissions?: string[];
   customRoleId?: string;
   customRoleName?: string;
+  terminalId?: string;
+  terminalName?: string;
   lastLoginAt?: Timestamp | FieldValue | string;
   createdAt: Timestamp | FieldValue | string;
   updatedAt?: Timestamp | FieldValue | string;

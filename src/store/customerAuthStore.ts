@@ -37,6 +37,7 @@ interface CustomerAuthState {
   };
   completeRegistration: (phone: string, fullName: string) => Customer;
   updateProfileName: (name: string) => void;
+  syncAuthenticatedCustomer: (customer: Customer) => void;
   logout: () => void;
   refreshLoyaltyData: () => void;
 }
@@ -262,6 +263,29 @@ export const useCustomerAuthStore = create<CustomerAuthState>((set, get) => {
       if (currentSession) {
         useSessionStore.getState().setCustomerInfo(name, current.phone);
       }
+    },
+
+    syncAuthenticatedCustomer: (cust: Customer) => {
+      safeStorage.set('resto_customer_auth', JSON.stringify(cust));
+      const loyalty = dbAdapter.getLoyaltyAccounts().find((a) => a.customer_id === cust.id) || null;
+      const rewards = loyalty
+        ? dbAdapter.getLoyaltyRewards().filter((r) => r.loyalty_account_id === loyalty.id)
+        : [];
+      const currentSession = useSessionStore.getState().currentSession;
+      if (currentSession) {
+        dbAdapter.linkSessionToCustomer(currentSession.id, cust.id);
+        useSessionStore.getState().setCustomerInfo(cust.full_name, cust.phone);
+      }
+      set({
+        customer: cust,
+        loyaltyAccount: loyalty,
+        rewards,
+        isLoggedIn: true,
+        isOtpSent: false,
+        otpPhone: '',
+        activeOtpCode: undefined,
+        loginError: null,
+      });
     },
 
     logout: () => {

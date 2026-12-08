@@ -8,6 +8,7 @@ import { Modal } from '../../components/ui/Modal';
 import { formatDate, formatDateTime } from '../../utils/date';
 import { formatCurrency } from '../../utils/currency';
 import { useSessionStore } from '../../store/sessionStore';
+import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import {
   Award,
   Sparkles,
@@ -192,6 +193,9 @@ export const CustomerLoyaltyPage: React.FC = () => {
     setOtpInput('');
     setSimulatedSmsOtp(null);
 
+    // Sync unified customer auth store so navbar & profile update immediately
+    useCustomerAuthStore.getState().syncAuthenticatedCustomer(cust);
+
     // Auto sync with active session store
     setCustomerInfo(cust.full_name, cust.phone);
 
@@ -206,6 +210,7 @@ export const CustomerLoyaltyPage: React.FC = () => {
 
   const handleLogout = () => {
     localStorage.removeItem('resto_customer_auth');
+    useCustomerAuthStore.getState().logout();
     setCustomer(null);
     setLoyalty(null);
     setRewards([]);

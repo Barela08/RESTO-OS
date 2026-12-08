@@ -13,6 +13,7 @@ import { DishImage } from '../../components/ui/DishImage';
 import { RevealOnScroll } from '../../components/ui/RevealOnScroll';
 import { AnimatedPrice } from '../../components/ui/AnimatedPrice';
 import { InstantServiceBar } from '../../components/common/InstantServiceBar';
+import restaurantHeroImg from '../../assets/images/restaurant_hero_1796449275002.jpg';
 import {
   Sparkles,
   Flame,
@@ -129,7 +130,7 @@ export const CustomerHomePage: React.FC = () => {
         {/* Hero Background Image */}
         <div className="absolute inset-0 z-0">
           <img
-            src="https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=1200&q=75"
+            src={restaurantHeroImg}
             alt={restaurant.name}
             decoding="async"
             fetchPriority="high"
@@ -142,7 +143,7 @@ export const CustomerHomePage: React.FC = () => {
         <div className="relative z-10 p-6 sm:p-8 lg:p-12 max-w-4xl">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 backdrop-blur-md text-amber-300 text-xs font-bold mb-4 border border-white/10">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>RESTO OS by HackifyPro • Smart Dining</span>
+            <span>Tableside Dining &amp; Instant Ordering</span>
           </div>
 
           <h1 className="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight leading-tight text-white mb-2">
@@ -274,7 +275,7 @@ export const CustomerHomePage: React.FC = () => {
                     {sessionBreakdown && sessionBreakdown.balanceDue > 0
                       ? `Billed ${formatCurrency(sessionBreakdown.balanceDue)}`
                       : 'No unpaid bills'}
-                    {bagItemCount > 0 ? ` + ${bagItemCount} item(s) in bag` : ''}
+                    {bagItemCount > 0 ? ` + ${bagItemCount} item(s) selected` : ''}
                   </span>
                 </div>
               </div>
@@ -284,7 +285,7 @@ export const CustomerHomePage: React.FC = () => {
               {bagItemCount > 0 ? (
                 <Link to="/bag">
                   <Button variant="orange" size="sm">
-                    Review Bag
+                    Order Now
                   </Button>
                 </Link>
               ) : sessionBreakdown && sessionBreakdown.balanceDue > 0 ? (
@@ -484,7 +485,7 @@ export const CustomerHomePage: React.FC = () => {
                       className="px-3.5 py-1.5 rounded-xl bg-orange-50 hover:bg-brand-orange text-brand-orange hover:text-white border border-orange-200 text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Add to Bag</span>
+                      <span>Add to Order</span>
                     </button>
                   </div>
                 </div>
@@ -702,7 +703,7 @@ export const CustomerHomePage: React.FC = () => {
                 className="flex-1 flex items-center justify-between"
                 onClick={handleAddCustomizedToCart}
               >
-                <span>Add to Bag</span>
+                <span>Add to Order</span>
                 <AnimatedPrice amount={calculateCustomTotal()} className="font-extrabold" />
               </Button>
             </div>

@@ -1,7 +1,8 @@
 import React from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
-import { StaffRoleType } from '../../types';
+import { Profile, StaffRoleType } from '../../types';
+import { dbAdapter } from '../../services/databaseAdapter';
 import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
 
 interface RoleBasedGuardProps {
@@ -9,7 +10,16 @@ interface RoleBasedGuardProps {
   children: React.ReactNode;
 }
 
-export const getDashboardForRole = (role?: StaffRoleType | null): string => {
+export const getDashboardForRole = (
+  role?: StaffRoleType | null,
+  profile?: Profile | null
+): string => {
+  if (profile?.assigned_terminal_id) {
+    const terminalRoute = dbAdapter.getTerminalRoute(profile.assigned_terminal_id);
+    if (terminalRoute) {
+      return terminalRoute;
+    }
+  }
   switch (role) {
     case 'master_admin':
       return '/admin';
