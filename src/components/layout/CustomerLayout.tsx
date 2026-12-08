@@ -26,6 +26,8 @@ import {
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { DeviceBlockedScreen } from '../common/DeviceBlockedScreen';
+import { QRWelcomeOverlay } from '../common/QRWelcomeOverlay';
+import { AnimatedPrice } from '../ui/AnimatedPrice';
 import { abuseProtectionService } from '../../services/abuseProtectionService';
 import { BackToTopButton } from '../ui/BackToTopButton';
 
@@ -38,6 +40,8 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   const { customer, isLoggedIn, logout } = useCustomerAuthStore();
   const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
   const [qrScanError, setQrScanError] = useState<string | null>(null);
+  const [isWelcomeOpen, setIsWelcomeOpen] = useState(false);
+  const [, setLiveSyncTick] = useState(0);
   const [deviceRestriction, setDeviceRestriction] = useState(() =>
     abuseProtectionService.getActiveRestriction(
       dbAdapter.getRestaurant().id,
@@ -45,10 +49,11 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     )
   );
 
-  // Keep restaurant info reactive when synced from a scanned Restaurant / Menu QR link
+  // Keep restaurant info & live totals reactive when synced from a scanned Restaurant / Menu QR link
   useEffect(() => {
     return dbAdapter.subscribe(() => {
       setRestaurant({ ...dbAdapter.getRestaurant() });
+      setLiveSyncTick((t) => t + 1);
     });
   }, []);
 
@@ -61,6 +66,22 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       setDeviceRestriction(next);
     });
   }, [restaurant?.id]);
+
+  // Helper to show welcome animation once per scanned QR key in this browser session
+  const triggerWelcomeForScanKey = (scanKey: string) => {
+    const storageKey = `resto_qr_welcome_shown_${scanKey}`;
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        if (window.sessionStorage.getItem(storageKey) === '1') {
+          return;
+        }
+        window.sessionStorage.setItem(storageKey, '1');
+      }
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
+    setIsWelcomeOpen(true);
+  };
 
   // Detect and verify Restaurant QR, Menu QR, or Table QR query params on any customer page
   useEffect(() => {
@@ -81,6 +102,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
             );
           } else {
             setQrScanError(null);
+            triggerWelcomeForScanKey(`token:${token}`);
           }
         })
         .catch(() => {
@@ -97,7 +119,10 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           role: 'customer',
           restaurantId,
         });
+        triggerWelcomeForScanKey(`restaurant:${restaurantId}:${tableId || 'menu'}`);
       }
+    } else if (tableId) {
+      triggerWelcomeForScanKey(`table:${tableId}`);
     }
 
     return () => {
@@ -142,6 +167,16 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const itemCount = getItemCount();
   const cartTotal = getTotal();
+  const availableDishes = dbAdapter.getMenuItems().filter((i) => i.is_available);
+  const dishPrices = availableDishes
+    .map((i) => Number(i.base_price) || 0)
+    .filter((price) => price > 0);
+  const lowestDishPrice = dishPrices.length > 0 ? Math.min(...dishPrices) : 0;
+  const sessionBreakdown = currentSession
+    ? dbAdapter.getOrderPaymentBreakdown(currentSession.id)
+    : null;
+  const liveSessionTotal =
+    Math.round(((sessionBreakdown?.balanceDue || 0) + cartTotal) * 100) / 100;
 
   const handleSendAssistance = async () => {
     if (!currentSession) {
@@ -693,8 +728,13 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
                 <div>
                   <p className="text-[11px] font-semibold text-orange-100">
                     {itemCount} {itemCount === 1 ? 'Item' : 'Items'} selected
+                    {sessionBreakdown && sessionBreakdown.balanceDue > 0
+                      ? ` · Table Bill ${formatCurrency(sessionBreakdown.balanceDue)}`
+                      : ''}
                   </p>
-                  <p className="text-base font-extrabold">{formatCurrency(cartTotal)}</p>
+                  <p className="text-base font-extrabold">
+                    <AnimatedPrice amount={cartTotal} />
+                  </p>
                 </div>
               </div>
               <div className="flex items-center gap-1 font-bold text-xs bg-white/20 px-3.5 py-2 rounded-xl">
@@ -951,6 +991,31 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           </div>
         )}
       </Modal>
+
+      {/* ============================================================== */}
+      {/* 8. QR SCAN WELCOME ANIMATION OVERLAY                           */}
+      {/* ============================================================== */}
+      <QRWelcomeOverlay
+        isOpen={isWelcomeOpen}
+        restaurant={restaurant}
+        table={table}
+        isTableVerified={isVerified}
+        availableDishCount={availableDishes.length}
+        lowestDishPrice={lowestDishPrice}
+        liveSessionTotal={liveSessionTotal}
+        onDismiss={() => setIsWelcomeOpen(false)}
+        onInstantRequest={
+          currentSession
+            ? async (requestType) => {
+                await dbAdapter.createServiceRequestAsync({
+                  tableSessionId: currentSession.id,
+                  requestType,
+                  notes: requestType === 'WATER' ? 'Drinking water refill' : undefined,
+                });
+              }
+            : undefined
+        }
+      />
     </div>
   );
 };

@@ -11,6 +11,8 @@ import { VegNonVegBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { DishImage } from '../../components/ui/DishImage';
+import { AnimatedPrice } from '../../components/ui/AnimatedPrice';
+import { InstantServiceBar } from '../../components/common/InstantServiceBar';
 import {
   Search,
   Plus,
@@ -23,7 +25,6 @@ import {
   AlertCircle,
   Check,
   UtensilsCrossed,
-  PhoneCall,
   X,
 } from 'lucide-react';
 
@@ -72,7 +73,6 @@ export const MenuPage: React.FC = () => {
   const [customerName, setCustomerName] = useState(customer?.full_name || currentSession?.customer_name || '');
   const [customerPhone, setCustomerPhone] = useState(customer?.phone || currentSession?.customer_phone || '');
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
-  const [isCallingWaiter, setIsCallingWaiter] = useState(false);
   const [paymentMethods, setPaymentMethods] = useState(() =>
     dbAdapter.getActivePaymentMethodsForCustomer()
   );
@@ -123,25 +123,6 @@ export const MenuPage: React.FC = () => {
       unsubAbuse();
     };
   }, [currentSession]);
-
-  const handleCallWaiter = async () => {
-    setPageError(null);
-    if (!currentSession) {
-      setPageError('Please select or scan a dining table QR first.');
-      return;
-    }
-    setIsCallingWaiter(true);
-    try {
-      await dbAdapter.requestServiceAsync({
-        tableSessionId: currentSession.id,
-        requestType: 'CALL_WAITER',
-      });
-    } catch (err: unknown) {
-      setPageError((err as Error).message || 'Failed to call waiter. Please try again.');
-    } finally {
-      setIsCallingWaiter(false);
-    }
-  };
 
   // Sync category param from URL
   useEffect(() => {
@@ -304,38 +285,13 @@ export const MenuPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="w-full sm:w-auto flex items-center gap-2">
-            {activeWaiterCall ? (
-              <div className={`w-full sm:w-auto flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-extrabold border ${
-                ['ARRIVED'].includes(activeWaiterCall.status)
-                  ? 'bg-emerald-600 text-white border-emerald-700'
-                  : ['ON_THE_WAY', 'IN_PROGRESS'].includes(activeWaiterCall.status)
-                  ? 'bg-purple-600 text-white border-purple-700 animate-pulse'
-                  : ['ACCEPTED', 'ACKNOWLEDGED'].includes(activeWaiterCall.status)
-                  ? 'bg-blue-600 text-white border-blue-700'
-                  : 'bg-amber-500 text-white border-amber-600 animate-pulse'
-              }`}>
-                <PhoneCall className="w-3.5 h-3.5 flex-shrink-0" />
-                <span>
-                  {['ARRIVED'].includes(activeWaiterCall.status)
-                    ? 'Waiter Arrived at Table'
-                    : ['ON_THE_WAY', 'IN_PROGRESS'].includes(activeWaiterCall.status)
-                    ? 'Waiter On The Way'
-                    : ['ACCEPTED', 'ACKNOWLEDGED'].includes(activeWaiterCall.status)
-                    ? 'Call Accepted'
-                    : 'Waiter Called'}
-                </span>
-              </div>
-            ) : (
-              <button
-                onClick={handleCallWaiter}
-                disabled={isCallingWaiter}
-                className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-brand-orange hover:bg-orange-600 active:scale-95 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm transition-all"
-              >
-                <PhoneCall className="w-3.5 h-3.5" />
-                <span>{isCallingWaiter ? 'Calling Floor Staff...' : 'Call Waiter'}</span>
-              </button>
-            )}
+          <div className="w-full sm:w-auto">
+            <InstantServiceBar
+              variant="compact"
+              tableSessionId={currentSession?.id}
+              tableNumber={table.table_number}
+              activeCall={activeWaiterCall}
+            />
           </div>
         </div>
       )}
@@ -548,10 +504,21 @@ export const MenuPage: React.FC = () => {
                       {/* Mobile Price Row (< md) */}
                       <div className="md:hidden flex items-center gap-2 pt-1">
                         <span className="text-sm font-black text-slate-900">
-                          {formatCurrency(item.base_price)}
+                          {inCart ? (
+                            <AnimatedPrice amount={inCart.total_price} className="text-brand-orange" />
+                          ) : (
+                            formatCurrency(item.base_price)
+                          )}
                         </span>
-                        {item.variants && item.variants.length > 0 && (
-                          <span className="text-[10px] text-slate-400 font-medium">Customizable</span>
+                        {inCart ? (
+                          <span className="text-[10px] text-slate-500 font-semibold">
+                            {inCart.quantity} in bag
+                          </span>
+                        ) : (
+                          item.variants &&
+                          item.variants.length > 0 && (
+                            <span className="text-[10px] text-slate-400 font-medium">Customizable</span>
+                          )
                         )}
                       </div>
 
@@ -559,10 +526,21 @@ export const MenuPage: React.FC = () => {
                       <div className="hidden md:flex items-center justify-between pt-2.5 border-t border-slate-100">
                         <div>
                           <span className="text-base font-black text-slate-900">
-                            {formatCurrency(item.base_price)}
+                            {inCart ? (
+                              <AnimatedPrice amount={inCart.total_price} className="text-brand-orange" />
+                            ) : (
+                              formatCurrency(item.base_price)
+                            )}
                           </span>
-                          {item.variants && item.variants.length > 0 && (
-                            <p className="text-[10px] text-slate-400">Customizable</p>
+                          {inCart ? (
+                            <p className="text-[10px] text-slate-500 font-semibold">
+                              Live line total ({inCart.quantity}x)
+                            </p>
+                          ) : (
+                            item.variants &&
+                            item.variants.length > 0 && (
+                              <p className="text-[10px] text-slate-400">Customizable</p>
+                            )
                           )}
                         </div>
 
@@ -656,7 +634,7 @@ export const MenuPage: React.FC = () => {
                           )}
                         </div>
                         <span className="font-extrabold text-slate-900">
-                          {formatCurrency(item.total_price)}
+                          <AnimatedPrice amount={item.total_price} />
                         </span>
                       </div>
 
@@ -709,19 +687,23 @@ export const MenuPage: React.FC = () => {
                 <div className="space-y-1.5 pt-3 border-t border-slate-100 text-xs">
                   <div className="flex justify-between text-slate-600">
                     <span>Items Subtotal</span>
-                    <span className="font-semibold text-slate-900">{formatCurrency(subtotal)}</span>
+                    <span className="font-semibold text-slate-900">
+                      <AnimatedPrice amount={subtotal} />
+                    </span>
                   </div>
                   <div className="flex justify-between text-slate-500 text-[11px]">
                     <span>CGST ({cgstRate}%)</span>
-                    <span>{formatCurrency(cgst)}</span>
+                    <AnimatedPrice amount={cgst} />
                   </div>
                   <div className="flex justify-between text-slate-500 text-[11px]">
                     <span>SGST ({sgstRate}%)</span>
-                    <span>{formatCurrency(sgst)}</span>
+                    <AnimatedPrice amount={sgst} />
                   </div>
                   <div className="flex justify-between text-slate-900 font-extrabold text-sm pt-2 border-t border-slate-200">
                     <span>Final Total</span>
-                    <span className="text-brand-orange">{formatCurrency(total)}</span>
+                    <span className="text-brand-orange">
+                      <AnimatedPrice amount={total} />
+                    </span>
                   </div>
                 </div>
 
@@ -822,7 +804,9 @@ export const MenuPage: React.FC = () => {
                         </p>
                       )}
                     </div>
-                    <span className="font-extrabold text-slate-900">{formatCurrency(item.total_price)}</span>
+                    <span className="font-extrabold text-slate-900">
+                      <AnimatedPrice amount={item.total_price} />
+                    </span>
                   </div>
 
                   <div className="flex items-center justify-between mt-2 pt-1 border-t border-slate-200">
@@ -871,15 +855,19 @@ export const MenuPage: React.FC = () => {
             <div className="space-y-1.5 pt-2 border-t border-slate-100 text-xs">
               <div className="flex justify-between text-slate-600">
                 <span>Subtotal</span>
-                <span className="font-semibold text-slate-900">{formatCurrency(subtotal)}</span>
+                <span className="font-semibold text-slate-900">
+                  <AnimatedPrice amount={subtotal} />
+                </span>
               </div>
               <div className="flex justify-between text-slate-500 text-[11px]">
                 <span>Taxes (CGST {cgstRate}% + SGST {sgstRate}%)</span>
-                <span>{formatCurrency(cgst + sgst)}</span>
+                <AnimatedPrice amount={cgst + sgst} />
               </div>
               <div className="flex justify-between text-slate-900 font-extrabold text-sm pt-2 border-t border-slate-200">
                 <span>Final Total</span>
-                <span className="text-brand-orange">{formatCurrency(total)}</span>
+                <span className="text-brand-orange">
+                  <AnimatedPrice amount={total} />
+                </span>
               </div>
             </div>
 
@@ -1074,7 +1062,7 @@ export const MenuPage: React.FC = () => {
                 onClick={handleAddCustomizedToCart}
               >
                 <span>Add to Bag</span>
-                <span className="font-extrabold">{formatCurrency(calculateCustomTotal())}</span>
+                <AnimatedPrice amount={calculateCustomTotal()} className="font-extrabold" />
               </Button>
             </div>
           </div>

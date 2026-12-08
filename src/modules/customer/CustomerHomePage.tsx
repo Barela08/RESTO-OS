@@ -11,6 +11,8 @@ import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { DishImage } from '../../components/ui/DishImage';
 import { RevealOnScroll } from '../../components/ui/RevealOnScroll';
+import { AnimatedPrice } from '../../components/ui/AnimatedPrice';
+import { InstantServiceBar } from '../../components/common/InstantServiceBar';
 import {
   Sparkles,
   Flame,
@@ -28,7 +30,7 @@ import {
 
 export const CustomerHomePage: React.FC = () => {
   const { table, currentSession, isVerified } = useSessionStore();
-  const { addItem } = useCartStore();
+  const { addItem, getTotal, getItemCount } = useCartStore();
   const { customer, isLoggedIn } = useCustomerAuthStore();
   const [, setSyncTick] = useState(0);
 
@@ -44,7 +46,7 @@ export const CustomerHomePage: React.FC = () => {
   const loyaltyProgram = loyaltyPrograms.find((p) => p.is_active) || loyaltyPrograms[0];
   const availableDishCount = allMenuItems.filter((i) => i.is_available).length;
 
-  // Find active order for this table/session if any
+  // Find active order & live running total for this table/session if any
   const activeOrder = useMemo(
     () =>
       currentSession
@@ -56,6 +58,17 @@ export const CustomerHomePage: React.FC = () => {
         : null,
     [currentSession, orders]
   );
+
+  const activeCall = currentSession
+    ? dbAdapter.getActiveWaiterCallForSession(currentSession.id)
+    : undefined;
+  const sessionBreakdown = currentSession
+    ? dbAdapter.getOrderPaymentBreakdown(currentSession.id)
+    : null;
+  const cartTotal = getTotal();
+  const bagItemCount = getItemCount();
+  const liveTableTotal =
+    Math.round(((sessionBreakdown?.balanceDue || 0) + cartTotal) * 100) / 100;
 
   // Customization modal state
   const [customizingItem, setCustomizingItem] = useState<MenuItem | null>(null);
@@ -201,7 +214,7 @@ export const CustomerHomePage: React.FC = () => {
                 </span>
               </div>
               <p className="font-black text-lg text-white">
-                {activeOrder.order_number} • {formatCurrency(activeOrder.total_amount)}
+                {activeOrder.order_number} • <AnimatedPrice amount={activeOrder.total_amount} />
               </p>
               <p className="text-xs text-orange-100 mt-0.5">
                 {activeOrder.items.length} items being prepared for your table
@@ -237,6 +250,66 @@ export const CustomerHomePage: React.FC = () => {
             </Link>
           </div>
         )}
+      </section>
+
+      {/* ============================================================== */}
+      {/* 2B. DYNAMIC LIVE TABLE TOTAL & 1-TAP INSTANT SERVICE REQUESTS  */}
+      {/* ============================================================== */}
+      <section className="space-y-4">
+        {(liveTableTotal > 0 || isVerified) && (
+          <div className="bg-white rounded-3xl p-4 sm:p-5 border border-orange-100 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-orange-50 text-brand-orange flex items-center justify-center shrink-0">
+                <Receipt className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-500">
+                  Live Table Running Total
+                </p>
+                <div className="flex items-baseline gap-2 flex-wrap">
+                  <span className="text-xl sm:text-2xl font-black text-slate-900">
+                    <AnimatedPrice amount={liveTableTotal} />
+                  </span>
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    {sessionBreakdown && sessionBreakdown.balanceDue > 0
+                      ? `Billed ${formatCurrency(sessionBreakdown.balanceDue)}`
+                      : 'No unpaid bills'}
+                    {bagItemCount > 0 ? ` + ${bagItemCount} item(s) in bag` : ''}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {bagItemCount > 0 ? (
+                <Link to="/bag">
+                  <Button variant="orange" size="sm">
+                    Review Bag
+                  </Button>
+                </Link>
+              ) : sessionBreakdown && sessionBreakdown.balanceDue > 0 ? (
+                <Link to="/order/payment">
+                  <Button variant="orange" size="sm">
+                    Pay Table Bill
+                  </Button>
+                </Link>
+              ) : (
+                <Link to="/menu">
+                  <Button variant="outline" size="sm">
+                    Add Dishes
+                  </Button>
+                </Link>
+              )}
+            </div>
+          </div>
+        )}
+
+        <InstantServiceBar
+          tableSessionId={currentSession?.id}
+          tableNumber={table?.table_number}
+          activeCall={activeCall}
+          variant="card"
+        />
       </section>
 
       {/* ============================================================== */}
@@ -630,7 +703,7 @@ export const CustomerHomePage: React.FC = () => {
                 onClick={handleAddCustomizedToCart}
               >
                 <span>Add to Bag</span>
-                <span className="font-extrabold">{formatCurrency(calculateCustomTotal())}</span>
+                <AnimatedPrice amount={calculateCustomTotal()} className="font-extrabold" />
               </Button>
             </div>
           </div>

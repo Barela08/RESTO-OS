@@ -8302,8 +8302,8 @@ class DatabaseAdapter {
     this.serviceRequests.unshift(req);
     this.requestService({
       tableSessionId: params.tableSessionId,
-      requestType: params.requestType as any,
-      notes: params.notes,
+      requestType: params.requestType === 'CUTLERY' ? 'ASSISTANCE' : params.requestType,
+      notes: params.notes || (params.requestType === 'CUTLERY' ? 'Extra cutlery & napkins' : undefined),
     });
     this.notify();
     return req;
@@ -8332,8 +8332,8 @@ class DatabaseAdapter {
     this.serviceRequests.unshift(req);
     await this.requestServiceAsync({
       tableSessionId: params.tableSessionId,
-      requestType: params.requestType as any,
-      notes: params.notes,
+      requestType: params.requestType === 'CUTLERY' ? 'ASSISTANCE' : params.requestType,
+      notes: params.notes || (params.requestType === 'CUTLERY' ? 'Extra cutlery & napkins' : undefined),
     });
     this.notify();
     return req;

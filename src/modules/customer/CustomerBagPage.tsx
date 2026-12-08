@@ -10,6 +10,7 @@ import { PromoCoupon } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { Button } from '../../components/ui/Button';
 import { DishImage } from '../../components/ui/DishImage';
+import { AnimatedPrice } from '../../components/ui/AnimatedPrice';
 import {
   ShoppingBag,
   Plus,
@@ -352,7 +353,7 @@ export const CustomerBagPage: React.FC = () => {
                     </div>
 
                     <span className="font-black text-sm text-slate-900 sm:w-20 text-right">
-                      {formatCurrency(item.total_price)}
+                      <AnimatedPrice amount={item.total_price} />
                     </span>
 
                     <button
@@ -468,27 +469,33 @@ export const CustomerBagPage: React.FC = () => {
             <div className="space-y-2 pt-2 border-t border-slate-100 text-xs">
               <div className="flex justify-between text-slate-600">
                 <span>Items Subtotal</span>
-                <span className="font-bold text-slate-900">{formatCurrency(subtotal)}</span>
+                <span className="font-bold text-slate-900">
+                  <AnimatedPrice amount={subtotal} />
+                </span>
               </div>
               <div className="flex justify-between text-slate-500 text-[11px]">
                 <span>CGST ({cgstRate}%)</span>
-                <span>{formatCurrency(cgst)}</span>
+                <AnimatedPrice amount={cgst} />
               </div>
               <div className="flex justify-between text-slate-500 text-[11px]">
                 <span>SGST ({sgstRate}%)</span>
-                <span>{formatCurrency(sgst)}</span>
+                <AnimatedPrice amount={sgst} />
               </div>
 
               {appliedDiscount > 0 && (
                 <div className="flex justify-between text-green-600 font-bold">
                   <span>Special Offer Discount</span>
-                  <span>-{formatCurrency(appliedDiscount)}</span>
+                  <span>
+                    -<AnimatedPrice amount={appliedDiscount} />
+                  </span>
                 </div>
               )}
 
               <div className="flex justify-between text-slate-900 font-black text-base pt-3 border-t border-slate-200">
                 <span>Total Amount</span>
-                <span className="text-brand-orange">{formatCurrency(finalTotal)}</span>
+                <span className="text-brand-orange">
+                  <AnimatedPrice amount={finalTotal} />
+                </span>
               </div>
             </div>
 
