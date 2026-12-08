@@ -8,6 +8,8 @@ import { useAuthStore } from '../../store/authStore';
 import { fcmService } from '../../services/firebase/fcmService';
 import { notificationEventService, NotificationDiagnosticsSnapshot } from '../../services/firebase/notificationEventService';
 import { BackToTopButton } from '../ui/BackToTopButton';
+import { RestoLogo } from '../common/RestoLogo';
+import { PWAInstallControl } from '../common/PWAInstallControl';
 
 interface StaffLayoutProps {
   title: string;
@@ -112,7 +114,7 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
 
       {/* Top Bar for Staff Operations */}
       <header className="min-h-16 bg-[#111827] border-b border-slate-800 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 z-30 shadow-md">
-        <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
+        <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1">
           {(currentProfile?.role_id === 'admin' || currentProfile?.role_id === 'owner') ? (
             <Link
               to={currentProfile.role_id === 'owner' ? '/owner' : '/admin'}
@@ -130,6 +132,7 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
               <ArrowLeft className="w-4 h-4" />
             </button>
           )}
+          <RestoLogo size="md" className="border border-slate-700/80 shadow-sm" />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
               <h1 className="text-sm sm:text-base font-extrabold text-white tracking-wide truncate max-w-[190px] sm:max-w-none">{title}</h1>
@@ -181,6 +184,8 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
 
         <div className="flex items-center gap-1.5 sm:gap-2.5 flex-wrap justify-end">
           {actions}
+
+          <PWAInstallControl role={activeRole} variant="dark" />
 
           <Link
             to={location.pathname === '/staff/menu' ? `/${activeRole}` : '/staff/menu'}
@@ -281,8 +286,11 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
         {children}
       </main>
 
-      <footer className="border-t border-slate-800/80 bg-[#0F172A] px-6 py-2.5 text-center text-[11px] text-slate-400">
-        RESTO OS Staff Terminal • A product of <span className="font-bold text-slate-200">HackifyPro</span>
+      <footer className="border-t border-slate-800/80 bg-[#0F172A] px-6 py-2.5 flex items-center justify-center gap-2 text-[11px] text-slate-400">
+        <RestoLogo size="xs" />
+        <span>
+          RESTO OS Staff Terminal • A product of <span className="font-bold text-slate-200">HackifyPro</span>
+        </span>
       </footer>
       <BackToTopButton accentColor="#7047EB" />
     </div>

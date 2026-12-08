@@ -4,6 +4,9 @@ import { QRService } from '../../services/qrService';
 import { voiceAnnouncementService } from '../../services/voiceAnnouncementService';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { FirestoreSetupCard } from '../../components/common/FirestoreSetupCard';
+import { RestoLogo } from '../../components/common/RestoLogo';
+import { PWAInstallControl } from '../../components/common/PWAInstallControl';
+import { InstallableAppRole, ROLE_PWA_APPS } from '../../services/pwaInstallService';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import {
@@ -22,6 +25,11 @@ import {
   AlertCircle,
   ShieldAlert,
   UserCheck,
+  Download,
+  ExternalLink,
+  Copy,
+  Check,
+  Smartphone,
 } from 'lucide-react';
 import { VoiceLanguage, VoiceEventType } from '../../types';
 
@@ -38,7 +46,20 @@ export const AdminSettings: React.FC = () => {
     });
   }, []);
 
-  const [activeTab, setActiveTab] = useState<'GENERAL' | 'VOICE' | 'PAYMENT' | 'ROUTING_ABUSE'>('GENERAL');
+  const [activeTab, setActiveTab] = useState<'GENERAL' | 'VOICE' | 'PAYMENT' | 'ROUTING_ABUSE' | 'APP_DOWNLOAD'>('GENERAL');
+  const [copiedRoleUrl, setCopiedRoleUrl] = useState<InstallableAppRole | null>(null);
+
+  const handleCopyStationUrl = async (roleKey: InstallableAppRole) => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const url = `${origin}${ROLE_PWA_APPS[roleKey].startUrl}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedRoleUrl(roleKey);
+      setTimeout(() => setCopiedRoleUrl(null), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
 
   // General Settings State
   const [name, setName] = useState(restaurant.name);
@@ -364,6 +385,19 @@ export const AdminSettings: React.FC = () => {
             <ShieldAlert className="w-4 h-4" />
             <span>QR Confirmation & Protection</span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('APP_DOWNLOAD')}
+            data-testid="settings-tab-app-download"
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all whitespace-nowrap ${
+              activeTab === 'APP_DOWNLOAD'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Download className="w-4 h-4" />
+            <span>App &amp; PWA Download</span>
+          </button>
         </div>
 
         {/* ============================================================== */}
@@ -455,6 +489,29 @@ export const AdminSettings: React.FC = () => {
               </Button>
             </div>
           </form>
+          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <RestoLogo size="lg" className="border border-slate-200 shadow-sm" />
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900">
+                  RESTO OS Web App Downloads (Staff &amp; Management)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Install dedicated Admin, Owner, Counter POS, Kitchen KDS, or Waiter apps directly onto desktop, Android, or iOS tablets.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallControl role="admin" variant="light" compactOnMobile={false} showWhenInstalled={true} />
+              <button
+                type="button"
+                onClick={() => setActiveTab('APP_DOWNLOAD')}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                All Station Apps →
+              </button>
+            </div>
+          </div>
           <FirestoreSetupCard alwaysShow={true} />
           </div>
         )}
@@ -1165,6 +1222,113 @@ export const AdminSettings: React.FC = () => {
               </Button>
             </div>
           </form>
+        )}
+
+        {/* ============================================================== */}
+        {/* TAB 5: ROLE-SPECIFIC WEB APP & PWA DOWNLOADS                   */}
+        {/* ============================================================== */}
+        {activeTab === 'APP_DOWNLOAD' && (
+          <div className="space-y-6">
+            <div className="bg-slate-950 text-white rounded-2xl border border-slate-800 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4 min-w-0">
+                <RestoLogo size="xl" className="border border-slate-700/70 shadow-lg" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-brand-orange">
+                    Installable Station Launchers
+                  </p>
+                  <h2 className="text-lg font-extrabold text-white mt-0.5">
+                    RESTO OS Web App Downloads
+                  </h2>
+                  <p className="text-xs text-slate-300 mt-1 max-w-xl leading-relaxed">
+                    Every staff and management role installs its own dedicated workspace app — Customer QR pages stay browser-only with zero staff app clutter.
+                  </p>
+                </div>
+              </div>
+              <PWAInstallControl
+                role="admin"
+                variant="dark"
+                compactOnMobile={false}
+                showWhenInstalled={true}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {(['admin', 'owner', 'counter', 'kitchen', 'waiter'] as InstallableAppRole[]).map(
+                (roleKey) => {
+                  const meta = ROLE_PWA_APPS[roleKey];
+                  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                  const launchUrl = `${origin}${meta.startUrl}`;
+                  const isCopied = copiedRoleUrl === roleKey;
+                  return (
+                    <div
+                      key={roleKey}
+                      className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between gap-4 shadow-sm"
+                    >
+                      <div className="flex items-start gap-3.5">
+                        <RestoLogo size="lg" className="border border-slate-200 shadow-sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-sm font-bold text-slate-900 truncate">
+                              {meta.shortName}
+                            </h3>
+                            <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
+                              {meta.accentLabel}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                            {meta.description}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500 mt-1.5">
+                            Start route: {meta.startUrl}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                        <PWAInstallControl
+                          role={roleKey}
+                          variant="light"
+                          compactOnMobile={false}
+                          showWhenInstalled={true}
+                        />
+                        <a
+                          href={launchUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Open Station</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyStationUrl(roleKey)}
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ml-auto"
+                        >
+                          {isCopied ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isCopied ? 'Copied' : 'Copy Link'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+              )}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 text-xs text-slate-600 space-y-2">
+              <p className="font-bold text-slate-900 flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-brand-purple" />
+                <span>How to install on dedicated restaurant tablets &amp; phones</span>
+              </p>
+              <p className="leading-relaxed">
+                Open a station link above (for example <span className="font-mono">/kitchen</span> on the kitchen tablet or <span className="font-mono">/waiter</span> on a server&apos;s mobile) in Chrome, Edge, or iOS Safari, then tap <strong>Download App</strong> or <strong>Add to Home Screen</strong>. Each terminal opens directly into its assigned console.
+              </p>
+            </div>
+          </div>
         )}
       </div>
     </AdminLayout>

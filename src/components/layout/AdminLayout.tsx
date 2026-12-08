@@ -26,16 +26,79 @@ import {
   Monitor,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/authStore';
+import { StaffRoleType } from '../../types';
 import { audioService } from '../../services/audioService';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
 import { BackToTopButton } from '../ui/BackToTopButton';
+import { RestoLogo } from '../common/RestoLogo';
+import { PWAInstallControl } from '../common/PWAInstallControl';
 
-interface NavItem {
+export interface NavItem {
   label: string;
   href: string;
   icon: React.ElementType;
   badge?: number;
+}
+
+export function getSidebarNavItemsForRole(
+  role: StaffRoleType | null | undefined,
+  counts: { activeRequestsCount?: number; pendingWebsiteCount?: number } = {}
+): NavItem[] {
+  const activeRequestsCount = counts.activeRequestsCount || 0;
+  const pendingWebsiteCount = counts.pendingWebsiteCount || 0;
+
+  // Owner workspace is strictly isolated from Admin Console routes and controls
+  if (role === 'owner') {
+    return [
+      { label: 'Owner Analytics', href: '/owner', icon: TrendingUp },
+      { label: 'Public Website CMS', href: '/owner/website', icon: Globe },
+      {
+        label: 'Website Bookings & Orders',
+        href: '/owner/website-orders',
+        icon: ShoppingBag,
+        badge: pendingWebsiteCount > 0 ? pendingWebsiteCount : undefined,
+      },
+      { label: 'Menu & Dishes', href: '/owner/menu', icon: Menu },
+      { label: 'Invoices & Payments', href: '/owner/payments', icon: FileText },
+      { label: 'Loyalty & Rewards', href: '/owner/loyalty', icon: Award },
+      { label: 'Inventory & Stock', href: '/owner/inventory', icon: Package },
+      { label: 'Kitchen Display (KDS)', href: '/kitchen', icon: ChefHat },
+      { label: 'Waiter Station', href: '/waiter', icon: UserCheck },
+      { label: 'Cash Counter / POS', href: '/counter', icon: CreditCard },
+    ];
+  }
+
+  return [
+    { label: 'Overview', href: '/admin', icon: LayoutDashboard },
+    { label: 'Live Floor & Tables', href: '/admin/tables', icon: UtensilsCrossed },
+    {
+      label: 'Daily QR Manager',
+      href: '/admin/qr',
+      icon: QrCode,
+      badge: activeRequestsCount > 0 ? activeRequestsCount : undefined,
+    },
+    { label: 'QR Scans & Device Block', href: '/admin/qr-security', icon: ShieldAlert },
+    {
+      label: 'Website Bookings & Orders',
+      href: '/admin/website-orders',
+      icon: ShoppingBag,
+      badge: pendingWebsiteCount > 0 ? pendingWebsiteCount : undefined,
+    },
+    { label: 'Menu & Dishes', href: '/admin/menu', icon: Menu },
+    { label: 'Kitchen Display (KDS)', href: '/kitchen', icon: ChefHat },
+    { label: 'Waiter Station', href: '/waiter', icon: UserCheck },
+    { label: 'Cash Counter / POS', href: '/counter', icon: CreditCard },
+    { label: 'Invoices & Payments', href: '/admin/payments', icon: FileText },
+    { label: 'Loyalty & Rewards', href: '/admin/loyalty', icon: Award },
+    { label: 'Inventory & Stock', href: '/admin/inventory', icon: Package },
+    { label: 'Staff, Roles & Owners', href: '/admin/staff', icon: Users },
+    { label: 'Terminals & Stations', href: '/admin/terminals', icon: Monitor },
+    { label: 'Owner Analytics', href: '/owner', icon: TrendingUp },
+    { label: 'Public Website CMS', href: '/owner/website', icon: Globe },
+    { label: 'Notifications & Sync', href: '/admin/notifications', icon: Bell },
+    { label: 'Settings', href: '/admin/settings', icon: Settings },
+  ];
 }
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -47,11 +110,18 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeRequestsCount, setActiveRequestsCount] = useState(0);
   const [pendingWebsiteCount, setPendingWebsiteCount] = useState(0);
 
+  const isOwnerConsole = role === 'owner';
+
   useEffect(() => {
-    const restaurantId = currentProfile?.restaurant_id || dbAdapter.getRestaurant()?.id || 'rest-001-main';
+    const restaurantId =
+      currentProfile?.restaurant_id || dbAdapter.getRestaurant()?.id || 'rest-001-main';
     const updateCounts = () => {
-      const pendingScans = dbAdapter.getRepeatScanRequests().filter(r => r.status === 'PENDING').length;
-      const pendingCalls = dbAdapter.getWaiterCalls().filter(c => c.status === 'PENDING').length;
+      const pendingScans = dbAdapter
+        .getRepeatScanRequests()
+        .filter((r) => r.status === 'PENDING').length;
+      const pendingCalls = dbAdapter
+        .getWaiterCalls()
+        .filter((c) => c.status === 'PENDING').length;
       setActiveRequestsCount(pendingScans + pendingCalls);
     };
     const updateWebsiteCounts = async () => {
@@ -61,7 +131,10 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
           websiteRepository.getReservationsForRestaurant(restaurantId),
         ]);
         const pendingOrders = onlineOrders.filter(
-          (o) => o.status === 'PENDING_VERIFICATION' || o.status === 'CONFIRMED' || o.status === 'PREPARING'
+          (o) =>
+            o.status === 'PENDING_VERIFICATION' ||
+            o.status === 'CONFIRMED' ||
+            o.status === 'PREPARING'
         ).length;
         const pendingRes = reservations.filter((r) => r.status === 'PENDING').length;
         setPendingWebsiteCount(pendingOrders + pendingRes);
@@ -81,26 +154,10 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [currentProfile?.restaurant_id]);
 
-  const navItems: NavItem[] = [
-    { label: 'Overview', href: '/admin', icon: LayoutDashboard },
-    { label: 'Live Floor & Tables', href: '/admin/tables', icon: UtensilsCrossed },
-    { label: 'Daily QR Manager', href: '/admin/qr', icon: QrCode, badge: activeRequestsCount > 0 ? activeRequestsCount : undefined },
-    { label: 'QR Scans & Device Block', href: '/admin/qr-security', icon: ShieldAlert },
-    { label: 'Website Bookings & Orders', href: '/admin/website-orders', icon: ShoppingBag, badge: pendingWebsiteCount > 0 ? pendingWebsiteCount : undefined },
-    { label: 'Menu & Dishes', href: '/admin/menu', icon: Menu },
-    { label: 'Kitchen Display (KDS)', href: '/kitchen', icon: ChefHat },
-    { label: 'Waiter Station', href: '/waiter', icon: UserCheck },
-    { label: 'Cash Counter / POS', href: '/counter', icon: CreditCard },
-    { label: 'Invoices & Payments', href: '/admin/payments', icon: FileText },
-    { label: 'Loyalty & Rewards', href: '/admin/loyalty', icon: Award },
-    { label: 'Inventory & Stock', href: '/admin/inventory', icon: Package },
-    { label: 'Staff, Roles & Owners', href: '/admin/staff', icon: Users },
-    { label: 'Terminals & Stations', href: '/admin/terminals', icon: Monitor },
-    { label: 'Owner Analytics', href: '/owner', icon: TrendingUp },
-    { label: 'Public Website CMS', href: '/owner/website', icon: Globe },
-    { label: 'Notifications & Sync', href: '/admin/notifications', icon: Bell },
-    { label: 'Settings', href: '/admin/settings', icon: Settings },
-  ];
+  const navItems = getSidebarNavItemsForRole(role, {
+    activeRequestsCount,
+    pendingWebsiteCount,
+  });
 
   const toggleSound = () => {
     const next = !isMuted;
@@ -110,6 +167,16 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setIsMuted(next);
   };
+
+  const breadcrumbLabel = isOwnerConsole
+    ? location.pathname
+        .replace('/owner', 'Owner')
+        .replace(/^\//, '')
+        .replace(/\//g, ' · ') || 'Owner'
+    : location.pathname
+        .replace('/admin', 'Admin')
+        .replace(/^\//, '')
+        .replace(/\//g, ' · ') || 'Admin';
 
   return (
     <div className="min-h-[100dvh] bg-[#F7F8FC] flex text-slate-900 font-sans">
@@ -129,20 +196,21 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
       >
         {/* Brand Header */}
         <div className="h-16 flex items-center justify-between px-6 border-b border-slate-800">
-          <Link to="/admin" className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-purple to-purple-500 flex items-center justify-center text-white font-extrabold shadow-md">
-              R
-            </div>
+          <Link to={isOwnerConsole ? '/owner' : '/admin'} className="flex items-center gap-2.5">
+            <RestoLogo size="md" className="border border-slate-700/70 shadow-md" />
             <div>
               <h1 className="font-bold text-white text-base tracking-wide flex items-center gap-1.5">
                 RESTO <span className="text-brand-purple">OS</span>
               </h1>
-              <span className="text-[10px] text-slate-400 uppercase tracking-widest font-mono">By HackifyPro</span>
+              <span className="text-[10px] text-slate-400 uppercase tracking-widest font-mono">
+                By HackifyPro
+              </span>
             </div>
           </Link>
           <button
             onClick={() => setIsSidebarOpen(false)}
             className="lg:hidden text-slate-400 hover:text-white"
+            aria-label="Close navigation menu"
           >
             <X className="w-5 h-5" />
           </button>
@@ -158,7 +226,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               {role || 'STAFF'}
             </span>
           </div>
-          <p className="text-[10px] text-slate-500 font-mono">
+          <p className="text-[10px] text-slate-500 font-mono truncate">
             {currentProfile?.employee_id || currentProfile?.email}
           </p>
         </div>
@@ -184,7 +252,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
                   <span>{item.label}</span>
                 </div>
                 {item.badge !== undefined && (
-                  <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-brand-orange text-white font-bold animate-pulse">
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-brand-orange text-white font-bold tabular-nums">
                     {item.badge}
                   </span>
                 )}
@@ -200,14 +268,18 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               {currentProfile?.full_name?.charAt(0) || 'U'}
             </div>
             <div className="truncate max-w-[110px]">
-              <p className="font-semibold text-white truncate">{currentProfile?.full_name || 'Staff'}</p>
-              <p className="text-[10px] text-slate-400 truncate">{currentProfile?.email || 'Logged in'}</p>
+              <p className="font-semibold text-white truncate">
+                {currentProfile?.full_name || 'Staff'}
+              </p>
+              <p className="text-[10px] text-slate-400 truncate">
+                {currentProfile?.email || 'Logged in'}
+              </p>
             </div>
           </div>
           <button
             onClick={() => {
               logout();
-              navigate('/admin/login');
+              navigate(isOwnerConsole ? '/staff/login' : '/admin/login');
             }}
             title="Sign Out"
             className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-colors"
@@ -233,27 +305,36 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               <Menu className="w-5 h-5" />
             </button>
             <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 font-medium truncate">
+              <RestoLogo size="xs" className="hidden md:block" />
               <span>Resto OS</span>
               <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
               <span className="font-semibold text-slate-900 capitalize truncate">
-                {location.pathname.replace('/admin', 'Admin').replace('/', ' • ') || 'Admin'}
+                {breadcrumbLabel}
               </span>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+            {/* Role-Tailored PWA Web App Install */}
+            <PWAInstallControl
+              role={isOwnerConsole ? 'owner' : 'admin'}
+              variant="light"
+            />
+
             {/* Audio Synth Mute Toggle */}
             <button
               onClick={toggleSound}
               title={isMuted ? 'Unmute Real-Time Chimes' : 'Mute Real-Time Chimes'}
-              className={`p-2 rounded-xl border text-xs flex items-center gap-1.5 transition-colors ${
+              className={`p-2 rounded-xl border text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                 isMuted
                   ? 'border-red-200 bg-red-50 text-red-600'
                   : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
               }`}
             >
               {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              <span className="hidden md:inline font-semibold">{isMuted ? 'Muted' : 'Sound Active'}</span>
+              <span className="hidden md:inline font-semibold">
+                {isMuted ? 'Muted' : 'Sound Active'}
+              </span>
             </button>
 
             {/* Quick Public Website & QR Menu preview links */}
@@ -261,7 +342,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               to="/"
               target="_blank"
               rel="noopener noreferrer"
-              className="hidden sm:flex px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-200/70 transition-colors items-center gap-1.5"
+              className="hidden sm:flex px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-200/70 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Globe className="w-3.5 h-3.5" />
               <span>Live Website</span>
@@ -270,20 +351,20 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               to="/order"
               target="_blank"
               rel="noopener noreferrer"
-              className="px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200 text-brand-orange text-xs font-semibold hover:bg-orange-100 transition-colors flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200 text-brand-orange text-xs font-semibold hover:bg-orange-100 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <span>QR Menu</span>
             </Link>
 
             {/* Bell Alert Drawer Indicator */}
             <button
-              onClick={() => navigate('/admin/qr')}
+              onClick={() => navigate(isOwnerConsole ? '/owner' : '/admin/qr')}
               className="relative p-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-100 transition-colors"
-              title="Notifications & Repeat Scans"
+              title={isOwnerConsole ? 'Owner Live Alerts' : 'Notifications & Repeat Scans'}
             >
               <Bell className="w-4 h-4" />
               {activeRequestsCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center animate-bounce">
+                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                   {activeRequestsCount}
                 </span>
               )}

@@ -12,6 +12,8 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import { getDashboardForRole } from '../../app/guards/RoleBasedGuard';
+import { RestoLogo } from '../../components/common/RestoLogo';
+import { PWAInstallControl } from '../../components/common/PWAInstallControl';
 
 export const StaffLoginPage: React.FC = () => {
   const navigate = useNavigate();
@@ -77,9 +79,10 @@ export const StaffLoginPage: React.FC = () => {
       <div className="max-w-md w-full bg-[#111827] border border-slate-800 rounded-3xl p-8 shadow-2xl relative">
         {/* Brand Header */}
         <div className="text-center mb-6">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-brand-orange via-amber-500 to-brand-purple flex items-center justify-center text-white font-black text-xl mx-auto mb-3 shadow-lg ring-4 ring-slate-800/80">
-            R
-          </div>
+          <RestoLogo
+            size="xl"
+            className="mx-auto mb-3 shadow-lg ring-4 ring-slate-800/80"
+          />
           <h1 className="text-2xl font-black tracking-wide text-white">RESTO OS</h1>
           <p className="text-[11px] font-bold uppercase tracking-widest text-brand-orange mt-0.5">
             A product of HackifyPro
@@ -188,6 +191,9 @@ export const StaffLoginPage: React.FC = () => {
 
         {/* Security Assurance Badge & Navigation */}
         <div className="mt-5 pt-4 border-t border-slate-800/80 space-y-3">
+          <div className="flex justify-center">
+            <PWAInstallControl role="waiter" variant="dark" compactOnMobile={false} />
+          </div>
           <div className="flex items-center justify-between text-[11px] text-slate-400">
             <span className="flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-green-500" />

@@ -1,0 +1,32 @@
+{
+  "id": "/kitchen",
+  "name": "RESTO OS — Kitchen Display (KDS)",
+  "short_name": "Kitchen KDS",
+  "description": "Real-time Kitchen Display System for ticket preparation and station dispatch.",
+  "start_url": "/kitchen",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "landscape",
+  "theme_color": "#0B1220",
+  "background_color": "#0B1220",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

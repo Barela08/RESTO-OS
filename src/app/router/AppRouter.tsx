@@ -194,12 +194,12 @@ export const AppRouter: React.FC = () => {
             />
 
             {/* ============================================================== */}
-            {/* ADMIN MANAGEMENT ROUTES (MASTER ADMIN, ADMIN & OWNER ACCESS)   */}
+            {/* ADMIN MANAGEMENT ROUTES (MASTER ADMIN & ADMIN ONLY)            */}
             {/* ============================================================== */}
             <Route
               path="/admin"
               element={
-                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin']}>
                   <AdminDashboard />
                 </RoleBasedGuard>
               }
@@ -207,7 +207,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/tables"
               element={
-                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin']}>
                   <AdminTables />
                 </RoleBasedGuard>
               }
@@ -215,7 +215,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/qr"
               element={
-                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin']}>
                   <AdminDailyQR />
                 </RoleBasedGuard>
               }
@@ -231,7 +231,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/staff"
               element={
-                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin']}>
                   <AdminStaff />
                 </RoleBasedGuard>
               }
@@ -239,7 +239,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/terminals"
               element={
-                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin']}>
                   <AdminStaff initialTab="terminals" />
                 </RoleBasedGuard>
               }
@@ -271,7 +271,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/settings"
               element={
-                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin']}>
                   <AdminSettings />
                 </RoleBasedGuard>
               }
@@ -279,7 +279,7 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/notifications"
               element={
-                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin']}>
                   <AdminNotificationsDiagnostics />
                 </RoleBasedGuard>
               }
@@ -295,14 +295,14 @@ export const AppRouter: React.FC = () => {
             <Route
               path="/admin/qr-security"
               element={
-                <RoleBasedGuard allowedRoles={['master_admin', 'admin', 'owner']}>
+                <RoleBasedGuard allowedRoles={['master_admin', 'admin']}>
                   <AdminQRSecurity />
                 </RoleBasedGuard>
               }
             />
 
             {/* ============================================================== */}
-            {/* OWNER EXECUTIVE ANALYTICS & PUBLIC WEBSITE CMS                 */}
+            {/* OWNER EXECUTIVE ANALYTICS, WORKSPACE & PUBLIC WEBSITE CMS      */}
             {/* ============================================================== */}
             <Route
               path="/owner"
@@ -317,6 +317,46 @@ export const AppRouter: React.FC = () => {
               element={
                 <RoleBasedGuard allowedRoles={['master_admin', 'owner', 'admin']}>
                   <OwnerWebsiteManager />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/owner/website-orders"
+              element={
+                <RoleBasedGuard allowedRoles={['master_admin', 'owner', 'admin']}>
+                  <AdminWebsiteOrders />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/owner/menu"
+              element={
+                <RoleBasedGuard allowedRoles={['master_admin', 'owner', 'admin']}>
+                  <AdminMenu />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/owner/payments"
+              element={
+                <RoleBasedGuard allowedRoles={['master_admin', 'owner', 'admin']}>
+                  <AdminPayments />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/owner/loyalty"
+              element={
+                <RoleBasedGuard allowedRoles={['master_admin', 'owner', 'admin']}>
+                  <AdminLoyalty />
+                </RoleBasedGuard>
+              }
+            />
+            <Route
+              path="/owner/inventory"
+              element={
+                <RoleBasedGuard allowedRoles={['master_admin', 'owner', 'admin']}>
+                  <AdminInventory />
                 </RoleBasedGuard>
               }
             />

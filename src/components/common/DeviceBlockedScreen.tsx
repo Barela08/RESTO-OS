@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ShieldBan, Clock, RefreshCw, PhoneCall } from 'lucide-react';
 import { abuseProtectionService } from '../../services/abuseProtectionService';
 import { CustomerAbuseRecord } from '../../types';
+import { RestoLogo } from './RestoLogo';
 
 interface DeviceBlockedScreenProps {
   restaurantId: string;
@@ -149,9 +150,10 @@ export const DeviceBlockedScreen: React.FC<DeviceBlockedScreenProps> = ({
           )}
         </div>
 
-        <p className="text-[10px] text-slate-500 pt-1">
-          Protected by RESTO OS — a product of HackifyPro
-        </p>
+        <div className="flex items-center justify-center gap-2 text-[10px] text-slate-500 pt-1">
+          <RestoLogo size="xs" />
+          <span>Protected by RESTO OS — a product of HackifyPro</span>
+        </div>
       </div>
     </div>
   );

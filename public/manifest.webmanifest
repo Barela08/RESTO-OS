@@ -1,0 +1,32 @@
+{
+  "id": "/staff/login",
+  "name": "RESTO OS — Smart Restaurant Operating System",
+  "short_name": "RESTO OS",
+  "description": "Multi-device restaurant operations, POS, Kitchen Display, Waiter Terminal, and Owner Console by HackifyPro.",
+  "start_url": "/staff/login",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#0B1220",
+  "background_color": "#0B1220",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

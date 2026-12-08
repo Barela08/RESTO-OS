@@ -1,0 +1,32 @@
+{
+  "id": "/waiter",
+  "name": "RESTO OS — Waiter Terminal",
+  "short_name": "RESTO Waiter",
+  "description": "Floor table ordering, waiter calls, and instant service station app by HackifyPro.",
+  "start_url": "/waiter",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#0B1220",
+  "background_color": "#0B1220",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { RestoLogo } from './RestoLogo';
 
 interface RouteErrorBoundaryState {
   hasError: boolean;
@@ -69,7 +70,8 @@ export const RouteLoadingFallback: React.FC<{ label?: string }> = ({
   label = 'Loading workspace...',
 }) => (
   <div className="min-h-[60vh] flex flex-col items-center justify-center p-8 text-center">
-    <div className="w-10 h-10 rounded-full border-4 border-slate-200 border-t-[#7047EB] animate-spin mb-3" />
+    <RestoLogo size="lg" className="mb-3 shadow-md border border-slate-200" />
+    <div className="w-8 h-8 rounded-full border-4 border-slate-200 border-t-[#7047EB] animate-spin mb-2.5" />
     <p className="text-xs font-semibold text-slate-500 tracking-wide">{label}</p>
   </div>
 );

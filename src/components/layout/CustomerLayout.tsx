@@ -30,6 +30,7 @@ import { QRWelcomeOverlay } from '../common/QRWelcomeOverlay';
 import { AnimatedPrice } from '../ui/AnimatedPrice';
 import { abuseProtectionService } from '../../services/abuseProtectionService';
 import { BackToTopButton } from '../ui/BackToTopButton';
+import { RestoLogo } from '../common/RestoLogo';
 
 export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
@@ -261,9 +262,11 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
         <div className="max-w-7xl mx-auto px-6 h-[72px] flex items-center justify-between gap-4">
           {/* Brand Logo & Name */}
           <Link to="/home" className="flex items-center gap-3 group min-w-0 shrink">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white shadow-md shrink-0 group-hover:scale-105 transition-transform">
-              <Sparkles className="w-5 h-5" />
-            </div>
+            <RestoLogo
+              size="md"
+              alt={restaurant.name}
+              className="w-10 h-10 shadow-md border border-slate-200/80 group-hover:scale-105 transition-transform"
+            />
             <div className="min-w-0">
               <span className="block font-extrabold text-slate-900 text-sm xl:text-base tracking-tight truncate max-w-[180px] xl:max-w-[235px]">
                 {restaurant.name}
@@ -479,9 +482,11 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       <header className="lg:hidden bg-white border-b border-orange-100/90 sticky top-0 z-30 shadow-sm">
         <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
           <Link to="/home" className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white font-extrabold shadow-sm shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
+            <RestoLogo
+              size="sm"
+              alt={restaurant.name}
+              className="shadow-sm border border-slate-200/80"
+            />
             <div className="min-w-0">
               <h1 className="font-extrabold text-slate-900 text-sm tracking-tight leading-tight truncate max-w-[165px] sm:max-w-[220px]">
                 {restaurant.name}
@@ -685,6 +690,7 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       <footer className="mt-10 border-t border-orange-100/90 bg-white/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+            <RestoLogo size="xs" />
             <span className="font-bold text-slate-800">{restaurant.name}</span>
             <span className="text-slate-300">•</span>
             <span>

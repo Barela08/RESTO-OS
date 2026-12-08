@@ -9,6 +9,7 @@ import {
 } from '../../services/ownerAnalytics';
 import { useAuthStore } from '../../store/authStore';
 import { AdminLayout } from '../../components/layout/AdminLayout';
+import { RestoLogo } from '../../components/common/RestoLogo';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { OrderStatusBadge, PaymentStatusBadge } from '../../components/ui/Badge';
@@ -78,6 +79,7 @@ export const OwnerDashboard: React.FC = () => {
   const { currentProfile, role } = useAuthStore();
   const restaurant = dbAdapter.getRestaurant();
   const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
+  const isOwnerRole = role === 'owner';
   const ownerActor = {
     staffId: currentProfile?.staff_id || currentProfile?.id || 'owner-1',
     name: currentProfile?.full_name || 'Restaurant Owner',
@@ -480,17 +482,20 @@ export const OwnerDashboard: React.FC = () => {
       <div className="space-y-6">
         {/* Executive Header: Clean 3-Zone Hierarchy */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
-              <span>{restaurant?.name || 'RESTO OS'}</span>
-              <span>·</span>
-              <span>Owner Command Center</span>
-              <span>·</span>
-              <span className="text-slate-700 font-semibold">HackifyPro</span>
+          <div className="min-w-0 flex items-center gap-3">
+            <RestoLogo size="md" className="hidden sm:block border border-slate-200 shadow-sm" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
+                <span>{restaurant?.name || 'RESTO OS'}</span>
+                <span>·</span>
+                <span>Owner Command Center</span>
+                <span>·</span>
+                <span className="text-slate-700 font-semibold">HackifyPro</span>
+              </div>
+              <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
+                Executive Operations & Revenue
+              </h1>
             </div>
-            <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
-              Executive Operations & Revenue
-            </h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -676,7 +681,7 @@ export const OwnerDashboard: React.FC = () => {
                 </button>
 
                 <Link
-                  to="/admin/inventory"
+                  to={isOwnerRole ? '/owner/inventory' : '/admin/inventory'}
                   className="p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-400 transition-colors flex items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
@@ -899,7 +904,7 @@ export const OwnerDashboard: React.FC = () => {
 
                 {metrics.lowStockItems.length > 0 && (
                   <Link
-                    to="/admin/inventory"
+                    to={isOwnerRole ? '/owner/inventory' : '/admin/inventory'}
                     className="block text-center py-2 px-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-100 transition-colors"
                   >
                     Restock {metrics.lowStockItems[0].name}
@@ -940,7 +945,10 @@ export const OwnerDashboard: React.FC = () => {
               <div className="bg-white rounded-2xl border border-slate-200 p-6">
                 <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-100">
                   <h2 className="text-sm font-bold text-slate-900">Top Revenue Dishes</h2>
-                  <Link to="/admin/menu" className="text-xs font-semibold text-brand-purple hover:underline">
+                  <Link
+                    to={isOwnerRole ? '/owner/menu' : '/admin/menu'}
+                    className="text-xs font-semibold text-brand-purple hover:underline"
+                  >
                     Manage Menu
                   </Link>
                 </div>
@@ -988,18 +996,20 @@ export const OwnerDashboard: React.FC = () => {
                     {availableWaitersCount} available · {pendingQrOrders.length} awaiting confirmation
                   </p>
                 </div>
-                <Link
-                  to="/admin/staff"
-                  className="text-xs font-semibold text-brand-purple hover:underline whitespace-nowrap shrink-0"
-                >
-                  Manage Staff & Custom Roles →
-                </Link>
+                {!isOwnerRole && (
+                  <Link
+                    to="/admin/staff"
+                    className="text-xs font-semibold text-brand-purple hover:underline whitespace-nowrap shrink-0"
+                  >
+                    Manage Staff & Custom Roles →
+                  </Link>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {waiterRoster.length === 0 ? (
                   <p className="text-xs text-slate-500 col-span-full">
-                    No floor waiter accounts configured yet. Add staff from Staff &amp; Custom Roles.
+                    No floor waiter accounts configured yet.
                   </p>
                 ) : (
                   waiterRoster.map((w) => (
@@ -1120,16 +1130,26 @@ export const OwnerDashboard: React.FC = () => {
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-3">
                 Direct Terminal &amp; Department Controls
               </p>
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-                {[
-                  { to: '/counter', label: 'Cash Counter', icon: CreditCard },
-                  { to: '/waiter', label: 'Waiter Desk', icon: UserCheck },
-                  { to: '/kitchen', label: 'Kitchen KDS', icon: ChefHat },
-                  { to: '/admin/menu', label: 'Menu Manager', icon: UtensilsCrossed },
-                  { to: '/admin/staff', label: 'Staff & Roles', icon: Users },
-                  { to: '/admin/inventory', label: 'Inventory CRUD', icon: Package },
-                  { to: '/admin/settings', label: 'Settings', icon: Settings },
-                ].map((link) => {
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {(isOwnerRole
+                  ? [
+                      { to: '/counter', label: 'Cash Counter', icon: CreditCard },
+                      { to: '/waiter', label: 'Waiter Desk', icon: UserCheck },
+                      { to: '/kitchen', label: 'Kitchen KDS', icon: ChefHat },
+                      { to: '/owner/menu', label: 'Menu Manager', icon: UtensilsCrossed },
+                      { to: '/owner/inventory', label: 'Inventory Stock', icon: Package },
+                      { to: '/owner/website', label: 'Website CMS', icon: Globe },
+                    ]
+                  : [
+                      { to: '/counter', label: 'Cash Counter', icon: CreditCard },
+                      { to: '/waiter', label: 'Waiter Desk', icon: UserCheck },
+                      { to: '/kitchen', label: 'Kitchen KDS', icon: ChefHat },
+                      { to: '/admin/menu', label: 'Menu Manager', icon: UtensilsCrossed },
+                      { to: '/admin/staff', label: 'Staff & Roles', icon: Users },
+                      { to: '/admin/inventory', label: 'Inventory CRUD', icon: Package },
+                      { to: '/admin/settings', label: 'Settings', icon: Settings },
+                    ]
+                ).map((link) => {
                   const Icon = link.icon;
                   return (
                     <Link

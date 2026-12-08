@@ -1,6 +1,14 @@
 // RESTO OS Offline & Bad-Connection Cache Service Worker
-const CACHE_NAME = 'resto-os-shell-v1';
-const APP_SHELL_URLS = ['/', '/index.html', '/favicon.svg'];
+const CACHE_NAME = 'resto-os-shell-v2';
+const APP_SHELL_URLS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/favicon-32x32.png',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+  '/apple-touch-icon.png',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -34,7 +42,11 @@ function shouldBypassRequest(request) {
     url.pathname.startsWith('/api/') ||
     url.pathname.includes('firebase-messaging-sw.js') ||
     url.pathname.startsWith('/@vite') ||
-    url.pathname.startsWith('/node_modules')
+    url.pathname.startsWith('/@react-refresh') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules') ||
+    url.search.includes('v=') ||
+    url.search.includes('t=')
   ) {
     return true;
   }

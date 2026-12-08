@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { Button } from '../../components/ui/Button';
-import { Shield, Lock, User, Eye, EyeOff, AlertCircle } from 'lucide-react';
+import { RestoLogo } from '../../components/common/RestoLogo';
+import { PWAInstallControl } from '../../components/common/PWAInstallControl';
+import { Lock, User, Eye, EyeOff, AlertCircle } from 'lucide-react';
 import { getDashboardForRole } from '../../app/guards/RoleBasedGuard';
 
 export const AdminLoginPage: React.FC = () => {
@@ -57,9 +59,10 @@ export const AdminLoginPage: React.FC = () => {
       <div className="max-w-md w-full bg-[#111827] border border-slate-800 rounded-3xl p-8 shadow-elevated">
         {/* Brand Header */}
         <div className="text-center mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-brand-purple to-purple-500 flex items-center justify-center text-white font-extrabold mx-auto mb-3 shadow-lg">
-            <Shield className="w-6 h-6 text-white" />
-          </div>
+          <RestoLogo
+            size="xl"
+            className="mx-auto mb-3 shadow-lg border border-slate-700/70"
+          />
           <h1 className="text-xl font-extrabold tracking-wide">RESTO OS</h1>
           <p className="text-[11px] font-bold uppercase tracking-widest text-brand-purple mt-0.5">
             A product of HackifyPro
@@ -124,7 +127,10 @@ export const AdminLoginPage: React.FC = () => {
           </Button>
         </form>
 
-        <div className="mt-6 pt-5 border-t border-slate-800 text-center space-y-2.5">
+        <div className="mt-6 pt-5 border-t border-slate-800 text-center space-y-3">
+          <div className="flex justify-center">
+            <PWAInstallControl role="admin" variant="dark" compactOnMobile={false} />
+          </div>
           <Link to="/staff/login" className="block text-xs text-brand-purple hover:underline font-semibold">
             Switch to General Staff Terminal Login (Waiter, Kitchen, Counter) →
           </Link>

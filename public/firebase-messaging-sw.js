@@ -36,8 +36,8 @@ if (hasValidConfig && typeof firebase !== 'undefined' && firebase.apps.length > 
 
       const notificationOptions = {
         body,
-        icon: '/favicon.svg',
-        badge: '/favicon.svg',
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
         tag: payload.data?.tag || payload.data?.eventId || 'resto-alert',
         renotify: true,
         data: {

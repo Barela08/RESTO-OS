@@ -14,6 +14,7 @@ import { OpeningStatusResult, RestaurantWebsiteContent } from '../../types/websi
 import { formatTime12Hour } from '../../services/websiteLogic';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
 import { Modal } from '../../components/ui/Modal';
+import { RestoLogo } from '../../components/common/RestoLogo';
 import { PublicNavLink } from './PublicWebsiteHeader';
 
 interface PublicHoursContactFooterProps {
@@ -703,10 +704,13 @@ export const PublicHoursContactFooter: React.FC<PublicHoursContactFooterProps> =
           </div>
 
           <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-stone-400">
-            <p>
-              © {new Date().getFullYear()} {content.restaurantName}. All rights reserved. Powered by{' '}
-              <span className="text-stone-200 font-semibold">RESTO OS</span> — a product of{' '}
-              <span className="text-amber-400 font-semibold">HackifyPro</span>.
+            <p className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+              <RestoLogo size="xs" />
+              <span>
+                © {new Date().getFullYear()} {content.restaurantName}. All rights reserved. Powered by{' '}
+                <span className="text-stone-200 font-semibold">RESTO OS</span> — a product of{' '}
+                <span className="text-amber-400 font-semibold">HackifyPro</span>.
+              </span>
             </p>
             <div className="flex items-center gap-5">
               <button

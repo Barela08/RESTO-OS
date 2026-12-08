@@ -67,15 +67,15 @@ export const RoleBasedGuard: React.FC<RoleBasedGuardProps> = ({ allowedRoles, ch
   }
 
   // 3. Role Authorization Evaluation
-  // Master Admin & Owner have universal administrative access
+  // Master Admin has universal platform access
   const isMasterAdmin = role === 'master_admin';
-  const isOwner = role === 'owner';
+  const isOwnerAuthorized = role === 'owner' && allowedRoles.includes('owner');
   // Admin has access to admin modules and terminal supervision
   const isAdminAuthorized = role === 'admin' && allowedRoles.includes('admin');
   // Role specifically matching the required terminal
   const isDirectlyAuthorized = allowedRoles.includes(role);
 
-  if (isMasterAdmin || isOwner || isAdminAuthorized || isDirectlyAuthorized) {
+  if (isMasterAdmin || isOwnerAuthorized || isAdminAuthorized || isDirectlyAuthorized) {
     return <>{children}</>;
   }
 

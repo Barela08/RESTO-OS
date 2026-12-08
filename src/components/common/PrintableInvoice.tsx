@@ -11,6 +11,7 @@ import { Button } from '../ui/Button';
 import { Printer, Download } from 'lucide-react';
 import { PDFInvoiceService } from '../../services/pdfService';
 import { ThermalReceiptMachine } from './ThermalReceiptMachine';
+import { RestoLogo } from './RestoLogo';
 
 interface PrintableInvoiceProps {
   invoice: Invoice;
@@ -287,8 +288,9 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
         <p className="mt-0.5">
           Visit again! For feedback &amp; table bookings, call {restaurant.phone}.
         </p>
-        <p className="mt-1 font-mono text-slate-400">
-          Powered by RESTO OS • A product of HackifyPro
+        <p className="mt-1.5 font-mono text-slate-400 inline-flex items-center justify-center gap-1.5">
+          <RestoLogo size="xs" className="w-4 h-4 rounded" />
+          <span>Powered by RESTO OS • A product of HackifyPro</span>
         </p>
       </div>
     </ThermalReceiptMachine>
