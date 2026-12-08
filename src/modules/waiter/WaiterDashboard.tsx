@@ -20,6 +20,7 @@ import { Modal } from '../../components/ui/Modal';
 import { TableStatusBadge, OrderStatusBadge, PaymentStatusBadge } from '../../components/ui/Badge';
 import { formatTime, formatDate, formatDateTime } from '../../utils/date';
 import { formatCurrency } from '../../utils/currency';
+import { isOnlineWebsiteOrderPayload } from '../../utils/orderSource';
 import {
   Bell,
   UtensilsCrossed,
@@ -118,8 +119,11 @@ export const WaiterDashboard: React.FC = () => {
 
   useEffect(() => {
     const updateState = () => {
+      const dineInOrders = dbAdapter
+        .getOrders()
+        .filter((o) => !isOnlineWebsiteOrderPayload(o));
       setTables([...dbAdapter.getTables()]);
-      setOrders([...dbAdapter.getOrders()]);
+      setOrders([...dineInOrders]);
       setWaiterCalls([...dbAdapter.getWaiterCalls()]);
       const rosterEntry = dbAdapter
         .getWaiterAvailabilityRoster()
@@ -129,7 +133,14 @@ export const WaiterDashboard: React.FC = () => {
       }
       const readyList = dbAdapter
         .getKitchenTickets()
-        .filter((t) => t.status === 'READY' || (t.status as any) === 'READY_FOR_HANDOVER');
+        .filter(
+          (t) =>
+            !isOnlineWebsiteOrderPayload({
+              order_id: t.order_id,
+              table_number: t.table_number,
+            }) &&
+            (t.status === 'READY' || (t.status as any) === 'READY_FOR_HANDOVER')
+        );
       setReadyTickets(readyList);
       setVoiceSettings(dbAdapter.getVoiceSettings());
 
@@ -256,6 +267,7 @@ export const WaiterDashboard: React.FC = () => {
 
   const activeOrders = orders.filter(
     (o) =>
+      !isOnlineWebsiteOrderPayload(o) &&
       o.status !== 'SERVED' &&
       o.status !== 'COMPLETED' &&
       o.status !== 'CANCELLED' &&
@@ -264,12 +276,12 @@ export const WaiterDashboard: React.FC = () => {
   );
 
   const completedOrders = orders
-    .filter((o) => o.status === 'SERVED' || o.status === 'COMPLETED')
+    .filter((o) => !isOnlineWebsiteOrderPayload(o) && (o.status === 'SERVED' || o.status === 'COMPLETED'))
     .sort((a, b) => new Date(b.updated_at || b.created_at).getTime() - new Date(a.updated_at || a.created_at).getTime());
 
   // Incoming unverified QR orders waiting for one-tap Waiter/Counter Accept/Reject (visible to all active waiters, assigned-to-me first)
   const pendingConfirmOrders = orders
-    .filter((o) => o.status === 'PENDING_CONFIRMATION')
+    .filter((o) => !isOnlineWebsiteOrderPayload(o) && o.status === 'PENDING_CONFIRMATION')
     .sort((a, b) => {
       const aMine = a.assigned_waiter_id === currentWaiterId ? 0 : 1;
       const bMine = b.assigned_waiter_id === currentWaiterId ? 0 : 1;
@@ -285,6 +297,7 @@ export const WaiterDashboard: React.FC = () => {
 
   // Filter incoming new orders for waiter acknowledgement (Module 4)
   const newPlacedOrders = orders.filter((o) => {
+    if (isOnlineWebsiteOrderPayload(o)) return false;
     const isNew = o.status === 'PLACED' || o.status === 'NEW';
     const notAcked = !acknowledgedOrderIds.has(o.id);
     const isMyTable = isAdminOrSupervisor || !o.waiter_id || o.waiter_id === currentWaiterId;
@@ -1172,7 +1185,9 @@ export const WaiterDashboard: React.FC = () => {
 
             {/* In-Transit Picked Up Orders (still awaiting Mark Served; once served, moves to Completed Orders tab) */}
             {(() => {
-              const inTransitOrders = orders.filter((o) => o.status === 'PICKED_UP').slice(0, 8);
+              const inTransitOrders = orders
+                .filter((o) => o.status === 'PICKED_UP' && !isOnlineWebsiteOrderPayload(o))
+                .slice(0, 8);
               if (inTransitOrders.length === 0) return null;
               return (
                 <div className="mt-5 pt-4 border-t border-slate-800 space-y-2.5">

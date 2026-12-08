@@ -28,6 +28,7 @@ import { useAuthStore } from '../../store/authStore';
 import { audioService } from '../../services/audioService';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
+import { BackToTopButton } from '../ui/BackToTopButton';
 
 interface NavItem {
   label: string;
@@ -109,7 +110,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F8FC] flex text-slate-900 font-sans">
+    <div className="min-h-[100dvh] bg-[#F7F8FC] flex text-slate-900 font-sans">
       {/* Mobile Sidebar Overlay */}
       {isSidebarOpen && (
         <div
@@ -218,26 +219,27 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-h-screen">
+      <div className="flex-1 lg:pl-64 flex flex-col min-h-screen min-w-0">
         {/* Top Header Bar */}
-        <header className="h-16 bg-white border-b border-slate-200/80 sticky top-0 z-30 px-6 flex items-center justify-between shadow-sm">
-          <div className="flex items-center gap-4">
+        <header className="h-16 bg-white border-b border-slate-200/80 sticky top-0 z-30 px-3 sm:px-6 flex items-center justify-between gap-2 shadow-sm">
+          <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
             <button
               onClick={() => setIsSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-xl text-slate-600 hover:bg-slate-100"
+              aria-label="Open navigation menu"
+              className="lg:hidden p-2 rounded-xl text-slate-600 hover:bg-slate-100 shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 font-medium">
+            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 font-medium truncate">
               <span>Resto OS</span>
               <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-              <span className="font-semibold text-slate-900 capitalize">
+              <span className="font-semibold text-slate-900 capitalize truncate">
                 {location.pathname.replace('/admin', 'Admin').replace('/', ' • ') || 'Admin'}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             {/* Audio Synth Mute Toggle */}
             <button
               onClick={toggleSound}
@@ -288,9 +290,10 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
         </header>
 
         {/* Dynamic Page Content */}
-        <main className="flex-1 p-6 md:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-3.5 sm:p-6 md:p-8 max-w-7xl w-full mx-auto overflow-x-hidden">
           {children}
         </main>
+        <BackToTopButton accentColor="#7047EB" />
       </div>
     </div>
   );

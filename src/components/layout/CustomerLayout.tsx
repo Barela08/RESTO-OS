@@ -27,6 +27,7 @@ import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { DeviceBlockedScreen } from '../common/DeviceBlockedScreen';
 import { abuseProtectionService } from '../../services/abuseProtectionService';
+import { BackToTopButton } from '../ui/BackToTopButton';
 
 export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
@@ -213,7 +214,11 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   }
 
   return (
-    <div className="min-h-screen bg-[#FAF7F2] text-slate-800 flex flex-col font-sans pb-24 lg:pb-8">
+    <div
+      className={`min-h-screen bg-[#FAF7F2] text-slate-800 flex flex-col font-sans ${
+        itemCount > 0 ? 'pb-40 lg:pb-8' : 'pb-24 lg:pb-8'
+      }`}
+    >
       {/* ============================================================== */}
       {/* 1. DESKTOP PROFESSIONAL NAVIGATION HEADER (lg:flex)            */}
       {/* ============================================================== */}
@@ -437,13 +442,13 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* 2. MOBILE APP-LIKE COMPACT HEADER (< lg:hidden)                */}
       {/* ============================================================== */}
       <header className="lg:hidden bg-white border-b border-orange-100/90 sticky top-0 z-30 shadow-sm">
-        <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-          <Link to="/home" className="flex items-center gap-2.5 min-w-0">
+        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <Link to="/home" className="flex items-center gap-2 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-brand-orange to-amber-500 flex items-center justify-center text-white font-extrabold shadow-sm shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h1 className="font-extrabold text-slate-900 text-sm tracking-tight leading-tight truncate max-w-[185px]">
+              <h1 className="font-extrabold text-slate-900 text-sm tracking-tight leading-tight truncate max-w-[165px] sm:max-w-[220px]">
                 {restaurant.name}
               </h1>
               <p className="text-[10px] text-amber-800 font-medium leading-tight truncate">
@@ -734,6 +739,19 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
           })}
         </div>
       </nav>
+
+      {/* Floating Back-to-Top Button (cleared above mobile bottom nav & cart bar) */}
+      <BackToTopButton
+        accentColor="#F97316"
+        className={
+          itemCount > 0 &&
+          !location.pathname.includes('/bag') &&
+          !location.pathname.includes('/cart') &&
+          !location.pathname.includes('/order/payment')
+            ? 'bottom-40 lg:bottom-6'
+            : 'bottom-20 lg:bottom-6'
+        }
+      />
 
       {/* ============================================================== */}
       {/* 6. TABLE SERVICE & ASSISTANCE MODAL                            */}

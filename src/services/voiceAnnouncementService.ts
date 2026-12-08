@@ -5,6 +5,7 @@
 
 import { VoiceLanguage, VoiceEventType, StaffRoleType, NotificationEvent, VoiceSettings } from '../types';
 import { audioService } from './audioService';
+import { isOnlineWebsiteOrderPayload, parseOnlineOrderTableTag } from '../utils/orderSource';
 
 interface QueuedAnnouncement {
   id: string;
@@ -139,12 +140,20 @@ class VoiceAnnouncementService {
     payload: Record<string, any>,
     currentStaffId?: string
   ): boolean {
+    const isOnlineOrder = isOnlineWebsiteOrderPayload(payload);
+
     // Admin / Owner receives all critical events
     if (role === 'admin' || role === 'owner' || role === 'master_admin') {
       return true;
     }
 
     if (role === 'counter') {
+      if (
+        (eventType === 'ORDER_READY' || (eventType as string) === 'ORDER_SERVED') &&
+        (isOnlineOrder || payload?.notify_counter === true)
+      ) {
+        return true;
+      }
       return [
         'NEW_ORDER',
         'NEW_TABLE_ORDER',
@@ -157,6 +166,10 @@ class VoiceAnnouncementService {
     }
 
     if (role === 'waiter') {
+      // Waiter ONLY handles restaurant dine-in table orders/calls — never online website orders
+      if (isOnlineOrder) {
+        return false;
+      }
       // If order/table is assigned to another waiter, skip personal waiter alert
       if (payload.waiter_id && currentStaffId && payload.waiter_id !== currentStaffId) {
         return false;
@@ -191,6 +204,47 @@ class VoiceAnnouncementService {
     language: VoiceLanguage = 'hi',
     targetRole?: StaffRoleType
   ): string {
+    const isOnlineOrder = isOnlineWebsiteOrderPayload(payload);
+    const parsedOnline = parseOnlineOrderTableTag(payload.table_number || payload.tableNumber);
+    const fulfillment =
+      String(payload.fulfillment_type || payload.fulfillmentType || parsedOnline.fulfillmentType || 'DELIVERY').toUpperCase() === 'PICKUP'
+        ? 'Pickup'
+        : 'Delivery';
+    const orderCode = payload.order_code || payload.orderCode || parsedOnline.orderCode || payload.order_number || '';
+    const onlineLabel = orderCode ? `Online ${fulfillment} order ${orderCode}` : `Online ${fulfillment} order`;
+
+    if (isOnlineOrder) {
+      if (language === 'hi') {
+        switch (eventType) {
+          case 'NEW_ORDER':
+          case 'NEW_TABLE_ORDER':
+            return `Dhyan dijiye! Naya ${onlineLabel} kitchen mein confirm ho gaya hai. Kripya order check karein.`;
+          case 'ORDER_READY':
+            return `Cashier dhyan dein! ${onlineLabel} handover ke liye ready hai. Kripya counter par dispatch check karein.`;
+          case 'PAYMENT_RECEIVED':
+            return `${onlineLabel} ka payment receive ho gaya hai.`;
+          case 'ORDER_CANCELLED':
+            return `${onlineLabel} cancel kar diya gaya hai.`;
+          default:
+            return `Dhyan dijiye! ${onlineLabel} ka update praapt hua hai.`;
+        }
+      } else {
+        switch (eventType) {
+          case 'NEW_ORDER':
+          case 'NEW_TABLE_ORDER':
+            return `Attention Kitchen! New ${onlineLabel} has been confirmed and sent for preparation.`;
+          case 'ORDER_READY':
+            return `Attention Cashier! ${onlineLabel} is ready for handover and dispatch.`;
+          case 'PAYMENT_RECEIVED':
+            return `Payment verified for ${onlineLabel}.`;
+          case 'ORDER_CANCELLED':
+            return `${onlineLabel} has been cancelled.`;
+          default:
+            return `Attention! New update for ${onlineLabel}.`;
+        }
+      }
+    }
+
     const rawTable = payload.table_number || (payload.table_id ? `Table ${payload.table_id.slice(-2)}` : 'Table');
     const tableNum = String(rawTable);
     const waiterName = payload.waiter_name;

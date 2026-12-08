@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Eye } from 'lucide-react';
+import { Eye, RefreshCw, WifiOff } from 'lucide-react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { PublicWebsiteBundle, websiteRepository } from '../../services/firebase/websiteRepository';
 import {
@@ -22,6 +22,9 @@ import { PublicHoursContactFooter } from './PublicHoursContactFooter';
 import { OnlineOrderDrawer } from './OnlineOrderDrawer';
 import { DeviceBlockedScreen } from '../../components/common/DeviceBlockedScreen';
 import { abuseProtectionService } from '../../services/abuseProtectionService';
+import { RevealOnScroll } from '../../components/ui/RevealOnScroll';
+import { BackToTopButton } from '../../components/ui/BackToTopButton';
+import { notifyNetworkSyncStart, useConnectionStatus } from '../../hooks/useConnectionStatus';
 
 export const PublicRestaurantWebsite: React.FC = () => {
   const { slug } = useParams<{ slug?: string }>();
@@ -29,17 +32,29 @@ export const PublicRestaurantWebsite: React.FC = () => {
   const navigate = useNavigate();
 
   const { role, isAuthenticated } = useAuthStore();
+  const { isOnline, isSlowConnection } = useConnectionStatus();
 
   const canPreviewDraft =
     searchParams.get('preview') === 'draft' &&
     isAuthenticated &&
     (role === 'owner' || role === 'admin' || role === 'master_admin');
 
-  const [bundle, setBundle] = useState<PublicWebsiteBundle | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialCachedBundle = useMemo(
+    () =>
+      websiteRepository.getCachedPublicWebsiteBundle({
+        slug,
+        allowDraftPreview: canPreviewDraft,
+      }),
+    [slug, canPreviewDraft]
+  );
+
+  const [bundle, setBundle] = useState<PublicWebsiteBundle | null>(initialCachedBundle);
+  const [loading, setLoading] = useState(!initialCachedBundle);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [activeSection, setActiveSection] = useState('hero');
   const [isOnlineOrderOpen, setIsOnlineOrderOpen] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   // Live menu catalog synced with staff edits, photo uploads, deletions, and out-of-stock toggles
   const [menuCategories, setMenuCategories] = useState(() => dbAdapter.getCategories());
@@ -71,9 +86,27 @@ export const PublicRestaurantWebsite: React.FC = () => {
   }, [bundle?.config?.restaurantId]);
 
   useEffect(() => {
+    const onRetry = () => setReloadNonce((n) => n + 1);
+    window.addEventListener('resto:connection-retry', onRetry);
+    return () => window.removeEventListener('resto:connection-retry', onRetry);
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const cached = websiteRepository.getCachedPublicWebsiteBundle({
+      slug,
+      allowDraftPreview: canPreviewDraft,
+    });
+    if (cached) {
+      setBundle(cached);
+      setLoading(false);
+      setIsRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setNotFound(false);
+
+    const endSync = notifyNetworkSyncStart();
 
     websiteRepository
       .loadPublicWebsiteBundle({
@@ -83,8 +116,10 @@ export const PublicRestaurantWebsite: React.FC = () => {
       .then((loaded) => {
         if (cancelled) return;
         if (!loaded) {
-          setNotFound(true);
-          setBundle(null);
+          if (!cached) {
+            setNotFound(true);
+            setBundle(null);
+          }
         } else {
           setBundle(loaded);
           setMenuCategories(dbAdapter.getCategories());
@@ -92,16 +127,21 @@ export const PublicRestaurantWebsite: React.FC = () => {
         }
       })
       .catch(() => {
-        if (!cancelled) setNotFound(true);
+        if (!cancelled && !cached) setNotFound(true);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        endSync();
+        if (!cancelled) {
+          setLoading(false);
+          setIsRefreshing(false);
+        }
       });
 
     return () => {
       cancelled = true;
+      endSync();
     };
-  }, [slug, canPreviewDraft]);
+  }, [slug, canPreviewDraft, reloadNonce]);
 
   const content = bundle?.content || null;
 
@@ -179,11 +219,11 @@ export const PublicRestaurantWebsite: React.FC = () => {
     }
   };
 
-  // Loading skeleton state
+  // Cold loading skeleton + rotating bad-connection status state
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#FBF8F3] text-stone-900">
-        <div className="h-[74px] border-b border-stone-200 px-6 flex items-center justify-between max-w-7xl mx-auto">
+      <div className="min-h-screen bg-[#FBF8F3] text-stone-900 flex flex-col">
+        <div className="h-[74px] border-b border-stone-200 px-6 flex items-center justify-between max-w-7xl mx-auto w-full">
           <div className="h-7 w-44 bg-stone-200 rounded animate-pulse" />
           <div className="hidden lg:flex gap-6">
             <div className="h-4 w-14 bg-stone-200 rounded animate-pulse" />
@@ -192,11 +232,39 @@ export const PublicRestaurantWebsite: React.FC = () => {
           </div>
           <div className="h-9 w-28 bg-stone-200 rounded animate-pulse" />
         </div>
-        <div className="h-[540px] bg-stone-200/80 animate-pulse" />
-        <div className="max-w-7xl mx-auto px-6 py-16 grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="h-64 bg-stone-200/70 rounded-lg animate-pulse" />
-          <div className="h-64 bg-stone-200/70 rounded-lg animate-pulse" />
-          <div className="h-64 bg-stone-200/70 rounded-lg animate-pulse" />
+
+        <div className="relative flex-1 flex flex-col items-center justify-center px-6 py-16 text-center">
+          <div className="bg-white border border-stone-200 rounded-2xl shadow-sm p-6 sm:p-8 max-w-sm w-full space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
+              {isOnline ? (
+                <RefreshCw className="w-6 h-6 animate-spin" />
+              ) : (
+                <WifiOff className="w-6 h-6" />
+              )}
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-stone-900">
+                {!isOnline
+                  ? 'Connection Offline'
+                  : isSlowConnection
+                  ? 'Slow Connection Detected'
+                  : 'Loading Restaurant Menu...'}
+              </h2>
+              <p className="text-xs text-stone-500 mt-1 leading-relaxed">
+                {!isOnline
+                  ? 'Reconnect to download the latest menu, or tap retry to load cached data.'
+                  : 'Syncing dishes, timings, and offers cleanly...'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span>Retry Now</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -343,8 +411,22 @@ export const PublicRestaurantWebsite: React.FC = () => {
         onOpenOnlineOrder={() => setIsOnlineOrderOpen(true)}
       />
 
+      {/* Subtle syncing / cached indicator when updating on slow network */}
+      {(isRefreshing || !isOnline || isSlowConnection) && (
+        <div className="bg-stone-900/95 text-stone-100 px-4 py-1.5 text-[11px] flex items-center justify-center gap-2">
+          <RefreshCw className={`w-3 h-3 text-amber-400 ${isRefreshing ? 'animate-spin' : ''}`} />
+          <span>
+            {!isOnline
+              ? 'Offline mode · Viewing cached restaurant menu'
+              : isRefreshing
+              ? 'Refreshing menu & live availability...'
+              : 'Slow connection · Cached data ready'}
+          </span>
+        </div>
+      )}
+
       <main>
-        {/* Hero Banner */}
+        {/* Hero Banner (Always immediately visible for instant LCP) */}
         <PublicHeroSection
           content={content}
           openingStatus={openingStatus}
@@ -356,79 +438,92 @@ export const PublicRestaurantWebsite: React.FC = () => {
         />
 
         {/* About & Why Choose Us */}
-        <PublicAboutAndHighlights
-          content={content}
-          primaryColor={primaryColor}
-          surfaceColor={presetTokens.surfaceColor}
-          textColor={presetTokens.textColor}
-          mutedTextColor={presetTokens.mutedTextColor}
-          borderColor={presetTokens.borderColor}
-          headingFont={headingFont}
-        />
+        <RevealOnScroll>
+          <PublicAboutAndHighlights
+            content={content}
+            primaryColor={primaryColor}
+            surfaceColor={presetTokens.surfaceColor}
+            textColor={presetTokens.textColor}
+            mutedTextColor={presetTokens.mutedTextColor}
+            borderColor={presetTokens.borderColor}
+            headingFont={headingFont}
+          />
+        </RevealOnScroll>
 
         {/* Popular Dishes & Full View-Only Menu Showcase */}
-        <PublicMenuShowcase
-          content={content}
-          categories={menuCategories}
-          menuItems={menuItems}
-          primaryColor={primaryColor}
-          surfaceColor={presetTokens.surfaceColor}
-          textColor={presetTokens.textColor}
-          mutedTextColor={presetTokens.mutedTextColor}
-          borderColor={presetTokens.borderColor}
-          buttonRadiusClass={buttonRadiusClass}
-          headingFont={headingFont}
-          isDark={presetTokens.isDark}
-          onOpenOnlineOrder={() => setIsOnlineOrderOpen(true)}
-        />
+        <RevealOnScroll>
+          <PublicMenuShowcase
+            content={content}
+            categories={menuCategories}
+            menuItems={menuItems}
+            primaryColor={primaryColor}
+            surfaceColor={presetTokens.surfaceColor}
+            textColor={presetTokens.textColor}
+            mutedTextColor={presetTokens.mutedTextColor}
+            borderColor={presetTokens.borderColor}
+            buttonRadiusClass={buttonRadiusClass}
+            headingFont={headingFont}
+            isDark={presetTokens.isDark}
+            onOpenOnlineOrder={() => setIsOnlineOrderOpen(true)}
+          />
+        </RevealOnScroll>
 
         {/* Active Offers & Curated Photo Gallery */}
-        <PublicOffersAndGallery
-          content={content}
-          offers={bundle.offers}
-          gallery={bundle.gallery}
-          primaryColor={primaryColor}
-          surfaceColor={presetTokens.surfaceColor}
-          textColor={presetTokens.textColor}
-          mutedTextColor={presetTokens.mutedTextColor}
-          borderColor={presetTokens.borderColor}
-          buttonRadiusClass={buttonRadiusClass}
-          headingFont={headingFont}
-          onNavigateLink={handleNavigateLink}
-        />
+        <RevealOnScroll>
+          <PublicOffersAndGallery
+            content={content}
+            offers={bundle.offers}
+            gallery={bundle.gallery}
+            primaryColor={primaryColor}
+            surfaceColor={presetTokens.surfaceColor}
+            textColor={presetTokens.textColor}
+            mutedTextColor={presetTokens.mutedTextColor}
+            borderColor={presetTokens.borderColor}
+            buttonRadiusClass={buttonRadiusClass}
+            headingFont={headingFont}
+            onNavigateLink={handleNavigateLink}
+          />
+        </RevealOnScroll>
 
         {/* Approved Customer Reviews & Upgraded Table Reservations */}
-        <PublicReservationAndReviews
-          restaurantId={bundle.config.restaurantId}
-          content={content}
-          reviews={bundle.reviews}
-          primaryColor={primaryColor}
-          surfaceColor={presetTokens.surfaceColor}
-          textColor={presetTokens.textColor}
-          mutedTextColor={presetTokens.mutedTextColor}
-          borderColor={presetTokens.borderColor}
-          buttonRadiusClass={buttonRadiusClass}
-          headingFont={headingFont}
-          isDark={presetTokens.isDark}
-        />
+        <RevealOnScroll>
+          <PublicReservationAndReviews
+            restaurantId={bundle.config.restaurantId}
+            content={content}
+            reviews={bundle.reviews}
+            primaryColor={primaryColor}
+            surfaceColor={presetTokens.surfaceColor}
+            textColor={presetTokens.textColor}
+            mutedTextColor={presetTokens.mutedTextColor}
+            borderColor={presetTokens.borderColor}
+            buttonRadiusClass={buttonRadiusClass}
+            headingFont={headingFont}
+            isDark={presetTokens.isDark}
+          />
+        </RevealOnScroll>
 
         {/* Opening Hours, Location/Contact Form & Editorial Footer */}
-        <PublicHoursContactFooter
-          restaurantId={bundle.config.restaurantId}
-          content={content}
-          openingStatus={openingStatus}
-          navLinks={navLinks}
-          primaryColor={primaryColor}
-          surfaceColor={presetTokens.surfaceColor}
-          textColor={presetTokens.textColor}
-          mutedTextColor={presetTokens.mutedTextColor}
-          borderColor={presetTokens.borderColor}
-          buttonRadiusClass={buttonRadiusClass}
-          headingFont={headingFont}
-          isDark={presetTokens.isDark}
-          onNavigateSection={handleNavigateSection}
-        />
+        <RevealOnScroll>
+          <PublicHoursContactFooter
+            restaurantId={bundle.config.restaurantId}
+            content={content}
+            openingStatus={openingStatus}
+            navLinks={navLinks}
+            primaryColor={primaryColor}
+            surfaceColor={presetTokens.surfaceColor}
+            textColor={presetTokens.textColor}
+            mutedTextColor={presetTokens.mutedTextColor}
+            borderColor={presetTokens.borderColor}
+            buttonRadiusClass={buttonRadiusClass}
+            headingFont={headingFont}
+            isDark={presetTokens.isDark}
+            onNavigateSection={handleNavigateSection}
+          />
+        </RevealOnScroll>
       </main>
+
+      {/* Smooth Back-to-Top Floating Button */}
+      <BackToTopButton accentColor={primaryColor} />
 
       {/* Dedicated Compact Online Order Drawer (Select Dishes -> Online Payment -> Address -> Place Order) */}
       <OnlineOrderDrawer

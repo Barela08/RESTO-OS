@@ -7,6 +7,7 @@ import { dbAdapter } from '../../services/databaseAdapter';
 import { useAuthStore } from '../../store/authStore';
 import { fcmService } from '../../services/firebase/fcmService';
 import { notificationEventService, NotificationDiagnosticsSnapshot } from '../../services/firebase/notificationEventService';
+import { BackToTopButton } from '../ui/BackToTopButton';
 
 interface StaffLayoutProps {
   title: string;
@@ -90,32 +91,32 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#0B1220] text-slate-100 flex flex-col font-sans">
+    <div className="min-h-[100dvh] bg-[#0B1220] text-slate-100 flex flex-col font-sans">
       {/* Autoplay Audio Activation Banner */}
       {!isAudioUnlocked && (
         <div
           onClick={handleUnlockAudio}
-          className="bg-gradient-to-r from-brand-purple via-indigo-600 to-brand-orange text-white px-4 py-2.5 text-xs flex items-center justify-between cursor-pointer hover:opacity-95 transition-opacity shadow-md sticky top-0 z-40"
+          className="bg-gradient-to-r from-brand-purple via-indigo-600 to-brand-orange text-white px-3 sm:px-4 py-2 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 cursor-pointer hover:opacity-95 transition-opacity shadow-md sticky top-0 z-40"
         >
-          <div className="flex items-center gap-2 max-w-4xl mx-auto w-full">
+          <div className="flex items-center gap-2 max-w-4xl mx-auto w-full min-w-0">
             <Volume2 className="w-4 h-4 animate-bounce text-amber-300 shrink-0" />
-            <span className="font-extrabold tracking-wide">
-              Browser Autoplay Restriction: Click here to activate Real-Time Voice Announcements on this {activeRole} device.
+            <span className="font-extrabold tracking-wide leading-snug">
+              Browser Autoplay Restriction: Tap here to activate Voice Announcements on this {activeRole} device.
             </span>
           </div>
-          <button className="px-3 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold shrink-0">
+          <button className="px-3 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-xs font-bold shrink-0 self-end sm:self-auto">
             Enable Voice Alerts
           </button>
         </div>
       )}
 
       {/* Top Bar for Staff Operations */}
-      <header className="h-16 bg-[#111827] border-b border-slate-800 px-6 flex items-center justify-between sticky top-0 z-30 shadow-md">
-        <div className="flex items-center gap-4">
+      <header className="min-h-16 bg-[#111827] border-b border-slate-800 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 z-30 shadow-md">
+        <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
           {(currentProfile?.role_id === 'admin' || currentProfile?.role_id === 'owner') ? (
             <Link
               to={currentProfile.role_id === 'owner' ? '/owner' : '/admin'}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors shrink-0"
               title="Return to Management Console"
             >
               <ArrowLeft className="w-4 h-4" />
@@ -123,16 +124,16 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
           ) : (
             <button
               onClick={() => navigate(-1)}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors shrink-0"
               title="Go Back"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
           )}
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-extrabold text-white tracking-wide">{title}</h1>
-              <span className="px-2 py-0.5 rounded-full bg-brand-purple/20 text-brand-purple text-[10px] font-bold uppercase tracking-wider">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+              <h1 className="text-sm sm:text-base font-extrabold text-white tracking-wide truncate max-w-[190px] sm:max-w-none">{title}</h1>
+              <span className="px-2 py-0.5 rounded-full bg-brand-purple/20 text-brand-purple text-[10px] font-bold uppercase tracking-wider shrink-0">
                 {activeRole}
               </span>
               <span
@@ -158,11 +159,11 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
                 {voiceSettings.voice_enabled ? `Voice: ${voiceSettings.language.toUpperCase()}` : 'Voice OFF'}
               </span>
             </div>
-            {subtitle && <p className="text-xs text-slate-400">{subtitle}</p>}
+            {subtitle && <p className="text-[11px] sm:text-xs text-slate-400 truncate max-w-[240px] sm:max-w-md md:max-w-none">{subtitle}</p>}
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 flex-wrap justify-end">
           {actions}
 
           <Link
@@ -260,13 +261,14 @@ export const StaffLayout: React.FC<StaffLayoutProps> = ({
       </header>
 
       {/* Main Staff Interactive Display */}
-      <main className="flex-1 p-4 md:p-6 overflow-y-auto max-w-7xl w-full mx-auto">
+      <main className="flex-1 p-3 sm:p-4 md:p-6 overflow-y-auto max-w-7xl w-full mx-auto">
         {children}
       </main>
 
       <footer className="border-t border-slate-800/80 bg-[#0F172A] px-6 py-2.5 text-center text-[11px] text-slate-400">
         RESTO OS Staff Terminal • A product of <span className="font-bold text-slate-200">HackifyPro</span>
       </footer>
+      <BackToTopButton accentColor="#7047EB" />
     </div>
   );
 };

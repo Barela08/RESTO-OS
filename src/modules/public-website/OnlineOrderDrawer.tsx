@@ -9,6 +9,7 @@ import {
   MapPin,
   Minus,
   Plus,
+  Printer,
   QrCode,
   Search,
   ShoppingBag,
@@ -38,6 +39,7 @@ import {
 import { formatCurrency } from '../../utils/currency';
 import { VegNonVegBadge } from '../../components/ui/Badge';
 import { DishImage } from '../../components/ui/DishImage';
+import { ThermalReceiptMachine } from '../../components/common/ThermalReceiptMachine';
 
 type OnlineStep = 'MENU' | 'PAYMENT' | 'ADDRESS' | 'CONFIRMED' | 'TRACK';
 
@@ -418,14 +420,14 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-xl bg-[#FAF8F5] text-stone-900 h-full flex flex-col shadow-2xl overflow-hidden">
+      <div className="relative w-full max-w-xl bg-[#FAF8F5] text-stone-900 h-[100dvh] flex flex-col shadow-2xl overflow-hidden">
         {/* Drawer Header */}
-        <div className="px-5 py-4 bg-white border-b border-stone-200 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-3.5 sm:px-5 py-3 sm:py-4 bg-white border-b border-stone-200 flex items-center justify-between gap-2.5 shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <ShoppingBag className="w-4 h-4 shrink-0" style={{ color: primaryColor }} />
               <h2
-                className="text-lg font-semibold truncate text-stone-900"
+                className="text-base sm:text-lg font-semibold truncate text-stone-900"
                 style={{ fontFamily: headingFont }}
               >
                 Order Online · {content.restaurantName}
@@ -436,14 +438,14 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
                 setErrorMsg(null);
                 setStep(step === 'TRACK' ? 'MENU' : 'TRACK');
               }}
-              className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md border border-stone-200 text-stone-700 hover:bg-stone-100"
+              className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md border border-stone-200 text-stone-700 hover:bg-stone-100 whitespace-nowrap"
             >
               {step === 'TRACK' ? 'Back to Menu' : 'Track Order'}
             </button>
@@ -460,12 +462,13 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
 
         {/* 3-Step Progress Strip (Menu -> Online Payment -> Address & Place Order) */}
         {step !== 'CONFIRMED' && step !== 'TRACK' && (
-          <div className="px-5 py-2.5 bg-stone-100/90 border-b border-stone-200 flex items-center justify-between gap-2 shrink-0">
+          <div className="px-3.5 sm:px-5 py-2 sm:py-2.5 bg-stone-100/90 border-b border-stone-200 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0">
             {stepsMeta.map((s, idx) => {
               const isCurrent = step === s.key;
               const isDone = activeStepIdx > idx;
+              const shortLabel = s.key === 'MENU' ? 'Dishes' : s.key === 'PAYMENT' ? 'Payment' : 'Address';
               return (
-                <div key={s.key} className="flex items-center gap-1.5 text-xs">
+                <div key={s.key} className="flex items-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs min-w-0">
                   <span
                     className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0"
                     style={{
@@ -476,11 +479,12 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                     {isDone ? <Check className="w-3 h-3" /> : s.num}
                   </span>
                   <span
-                    className={`font-semibold whitespace-nowrap ${
+                    className={`font-semibold truncate ${
                       isCurrent ? 'text-stone-900' : 'text-stone-500'
                     }`}
                   >
-                    {s.label}
+                    <span className="sm:hidden">{shortLabel}</span>
+                    <span className="hidden sm:inline">{s.label}</span>
                   </span>
                 </div>
               );
@@ -506,8 +510,8 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
         {/* ============================================================== */}
         {step === 'MENU' && (
           <>
-            <div className="px-5 pt-3 pb-2 bg-white border-b border-stone-200 space-y-2.5 shrink-0">
-              <div className="flex gap-2">
+            <div className="px-3.5 sm:px-5 pt-3 pb-2 bg-white border-b border-stone-200 space-y-2.5 shrink-0">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <div className="relative flex-1">
                   <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -515,16 +519,26 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Search dishes..."
-                    className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-stone-200 bg-stone-50 focus:outline-none focus:border-stone-400"
+                    className="w-full pl-8 pr-8 py-2 text-xs rounded-lg border border-stone-200 bg-stone-50 focus:outline-none focus:border-stone-400"
                   />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      aria-label="Clear search"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-stone-400 hover:text-stone-700"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
-                <div className="inline-flex p-0.5 rounded-lg border border-stone-200 bg-stone-50">
+                <div className="inline-flex p-0.5 rounded-lg border border-stone-200 bg-stone-50 self-start sm:self-auto">
                   {(['ALL', 'VEG', 'NON_VEG'] as const).map((d) => (
                     <button
                       key={d}
                       type="button"
                       onClick={() => setDietFilter(d)}
-                      className="px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors"
+                      className="px-3 py-1.5 sm:py-1 text-[11px] font-semibold rounded-md transition-colors"
                       style={{
                         backgroundColor: dietFilter === d ? primaryColor : 'transparent',
                         color: dietFilter === d ? '#FFFFFF' : '#57534E',
@@ -536,11 +550,11 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
                 <button
                   type="button"
                   onClick={() => setSelectedCategory('all')}
-                  className="px-3 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap border"
+                  className="px-3 py-1.5 sm:py-1 rounded-md text-[11px] font-semibold whitespace-nowrap border"
                   style={{
                     backgroundColor: selectedCategory === 'all' ? primaryColor : '#FFFFFF',
                     color: selectedCategory === 'all' ? '#FFFFFF' : '#44403C',
@@ -554,7 +568,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                     key={cat.id}
                     type="button"
                     onClick={() => setSelectedCategory(cat.id)}
-                    className="px-3 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap border"
+                    className="px-3 py-1.5 sm:py-1 rounded-md text-[11px] font-semibold whitespace-nowrap border"
                     style={{
                       backgroundColor: selectedCategory === cat.id ? primaryColor : '#FFFFFF',
                       color: selectedCategory === cat.id ? '#FFFFFF' : '#44403C',
@@ -568,7 +582,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
             </div>
 
             {/* Compact Scrollable Dish List */}
-            <div className="flex-1 overflow-y-auto px-5 py-3 space-y-2.5">
+            <div className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-3 space-y-2.5">
               {filteredMenu.length === 0 ? (
                 <div className="py-12 text-center text-xs text-stone-500">
                   No dishes match your filter.
@@ -580,7 +594,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                   return (
                     <div
                       key={item.id}
-                      className={`p-3 rounded-lg bg-white border border-stone-200 flex items-center gap-3 ${
+                      className={`p-3 rounded-xl bg-white border border-stone-200 flex items-center gap-3 ${
                         unavailable ? 'opacity-60' : ''
                       }`}
                     >
@@ -588,7 +602,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                         src={item.image_url}
                         alt={item.name}
                         loading="lazy"
-                        className={`w-14 h-14 rounded-md object-cover shrink-0 ${
+                        className={`w-16 h-16 sm:w-14 sm:h-14 rounded-lg object-cover shrink-0 ${
                           unavailable ? 'grayscale' : ''
                         }`}
                       />
@@ -620,36 +634,36 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                         {unavailable ? (
                           <span className="text-[11px] text-stone-400 font-medium">Unavailable</span>
                         ) : qty > 0 ? (
-                          <div className="inline-flex items-center gap-1.5 border border-stone-300 rounded-md p-0.5 bg-stone-50">
+                          <div className="inline-flex items-center gap-1.5 border border-stone-300 rounded-lg p-1 bg-stone-50">
                             <button
                               type="button"
                               onClick={() => updateQty(item, -1)}
                               aria-label={`Remove one ${item.name}`}
-                              className="w-6 h-6 flex items-center justify-center rounded hover:bg-stone-200"
+                              className="w-8 h-8 flex items-center justify-center rounded-md bg-white border border-stone-200 hover:bg-stone-100 active:scale-95"
                             >
-                              <Minus className="w-3 h-3" />
+                              <Minus className="w-3.5 h-3.5" />
                             </button>
-                            <span className="text-xs font-bold tabular-nums min-w-[16px] text-center">
+                            <span className="text-xs font-bold tabular-nums min-w-[18px] text-center">
                               {qty}
                             </span>
                             <button
                               type="button"
                               onClick={() => updateQty(item, 1)}
                               aria-label={`Add one more ${item.name}`}
-                              className="w-6 h-6 flex items-center justify-center rounded text-white"
+                              className="w-8 h-8 flex items-center justify-center rounded-md text-white active:scale-95"
                               style={{ backgroundColor: primaryColor }}
                             >
-                              <Plus className="w-3 h-3" />
+                              <Plus className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         ) : (
                           <button
                             type="button"
                             onClick={() => updateQty(item, 1)}
-                            className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 ${buttonRadiusClass}`}
+                            className={`inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold text-white hover:opacity-90 active:scale-95 ${buttonRadiusClass}`}
                             style={{ backgroundColor: primaryColor }}
                           >
-                            <Plus className="w-3 h-3" />
+                            <Plus className="w-3.5 h-3.5" />
                             <span>Add</span>
                           </button>
                         )}
@@ -661,7 +675,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
             </div>
 
             {/* Sticky Bottom Bar */}
-            <div className="px-5 py-3.5 bg-white border-t border-stone-200 flex items-center justify-between gap-3 shrink-0">
+            <div className="px-3.5 sm:px-5 py-3.5 bg-white border-t border-stone-200 flex items-center justify-between gap-3 shrink-0">
               <div>
                 <p className="text-xs text-stone-500">
                   {totals.itemCount} {totals.itemCount === 1 ? 'dish' : 'dishes'} selected
@@ -675,7 +689,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                 type="button"
                 disabled={totals.itemCount === 0}
                 onClick={handleProceedToPayment}
-                className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white disabled:opacity-45 hover:opacity-95 ${buttonRadiusClass}`}
+                className={`inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 text-xs sm:text-sm font-semibold text-white disabled:opacity-45 hover:opacity-95 ${buttonRadiusClass}`}
                 style={{ backgroundColor: primaryColor }}
               >
                 <span>Next: Online Payment</span>
@@ -1128,66 +1142,96 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
         )}
 
         {/* ============================================================== */}
-        {/* STEP 4: ORDER PLACED CONFIRMATION RECEIPT                      */}
+        {/* STEP 4: ORDER PLACED CONFIRMATION RECEIPT (THERMAL MACHINE)    */}
         {/* ============================================================== */}
         {step === 'CONFIRMED' && placedOrder && (
-          <div className="flex-1 overflow-y-auto px-5 py-6 space-y-5">
-            <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-              <div className="flex items-start gap-3">
-                <CheckCircle2 className="w-7 h-7 shrink-0 mt-0.5 text-emerald-600" />
-                <div>
-                  <h3
-                    className="text-xl font-semibold text-stone-900"
-                    style={{ fontFamily: headingFont }}
+          <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-5 space-y-4">
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-start gap-2.5">
+              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-600" />
+              <div className="text-xs text-emerald-950">
+                <p className="font-bold">Online Order Confirmed &amp; Queued!</p>
+                <p className="text-emerald-800 mt-0.5">
+                  Payment ref verified at submission. Printing your receipt below.
+                </p>
+              </div>
+            </div>
+
+            <ThermalReceiptMachine
+              receiptKey={placedOrder.orderCode}
+              isPaid={Boolean(placedOrder.paymentReference)}
+              stampLabel="RECEIVED"
+              printerTitle="ONLINE ORDER RECEIPT"
+              printerSubtitle={`Tracking ${placedOrder.orderCode}`}
+              actions={
+                <>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-stone-300 bg-white rounded-lg text-stone-800 hover:bg-stone-50"
                   >
-                    Online Order Placed!
-                  </h3>
-                  <p className="text-xs text-stone-600 mt-1">
-                    Our kitchen & counter team has received your order and payment reference. We will verify and begin preparing shortly.
-                  </p>
-                </div>
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print Receipt</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetForNewOrder}
+                    className={`px-4 py-2 text-xs font-semibold text-white ${buttonRadiusClass}`}
+                    style={{ backgroundColor: primaryColor }}
+                  >
+                    Place Another Order
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-3.5 py-2 text-xs font-semibold border border-stone-300 bg-white rounded-lg text-stone-700 hover:bg-stone-50"
+                  >
+                    Done
+                  </button>
+                </>
+              }
+            >
+              <div className="border-b border-dashed border-stone-300 pb-3 text-center pr-14 sm:pr-0">
+                <h3
+                  className="text-lg font-bold text-stone-900"
+                  style={{ fontFamily: headingFont }}
+                >
+                  {content.restaurantName}
+                </h3>
+                <p className="text-[11px] text-stone-500 mt-0.5">
+                  Online {placedOrder.fulfillmentType === 'PICKUP' ? 'Self Pickup' : 'Home Delivery'} Ticket
+                </p>
               </div>
 
-              <div className="p-3.5 rounded-lg bg-stone-50 border border-stone-200 flex items-center justify-between gap-2">
+              <div className="my-3 p-2.5 rounded-lg bg-stone-100/80 border border-stone-200 flex items-center justify-between gap-2">
                 <div>
-                  <p className="text-[11px] text-stone-500">Order Tracking Code</p>
-                  <p className="text-lg font-mono font-bold text-stone-900">{placedOrder.orderCode}</p>
+                  <p className="text-[10px] text-stone-500 uppercase font-bold tracking-wider">
+                    Order Tracking Code
+                  </p>
+                  <p className="text-base font-mono font-bold text-stone-900">{placedOrder.orderCode}</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => handleCopy('code', placedOrder.orderCode)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-stone-300 bg-white text-xs font-semibold hover:bg-stone-100"
+                  className="no-print inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-stone-300 bg-white text-[11px] font-semibold hover:bg-stone-100"
                 >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>{copiedKey === 'code' ? 'Copied' : 'Copy Code'}</span>
+                  <Copy className="w-3 h-3" />
+                  <span>{copiedKey === 'code' ? 'Copied' : 'Copy'}</span>
                 </button>
               </div>
 
-              <dl className="grid grid-cols-2 gap-3 text-xs pt-2 border-t border-stone-100">
+              <dl className="grid grid-cols-2 gap-2 text-[11px] pb-3 border-b border-dashed border-stone-300">
                 <div>
                   <dt className="text-stone-500">Status</dt>
                   <dd className="font-semibold text-amber-700 mt-0.5">{placedOrder.status.replace(/_/g, ' ')}</dd>
                 </div>
-                <div>
-                  <dt className="text-stone-500">Total Amount</dt>
-                  <dd className="font-bold text-stone-900 mt-0.5 tabular-nums">
-                    {formatCurrency(placedOrder.totalAmount)}
-                  </dd>
-                </div>
-                <div>
+                <div className="text-right">
                   <dt className="text-stone-500">Payment Ref</dt>
-                  <dd className="font-mono font-semibold text-stone-800 mt-0.5">
+                  <dd className="font-mono font-semibold text-stone-800 mt-0.5 truncate">
                     {placedOrder.paymentReference}
                   </dd>
                 </div>
-                <div>
-                  <dt className="text-stone-500">Fulfillment</dt>
-                  <dd className="font-semibold text-stone-800 mt-0.5">
-                    {placedOrder.fulfillmentType === 'PICKUP' ? 'Self Pickup' : 'Home Delivery'}
-                  </dd>
-                </div>
                 <div className="col-span-2">
-                  <dt className="text-stone-500">Delivery Address</dt>
+                  <dt className="text-stone-500">Customer &amp; Address</dt>
                   <dd className="font-medium text-stone-800 mt-0.5">
                     {placedOrder.customerName} ({placedOrder.mobileNumber}) · {placedOrder.deliveryAddress}
                     {placedOrder.landmark ? `, ${placedOrder.landmark}` : ''}
@@ -1196,36 +1240,30 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                 </div>
               </dl>
 
-              <div className="pt-3 border-t border-stone-100 space-y-1 text-xs">
-                <p className="font-semibold text-stone-800 mb-1">Ordered Dishes</p>
+              <div className="my-3 space-y-1.5 text-xs">
+                <p className="font-bold text-stone-800 uppercase text-[10px] tracking-wider">Ordered Dishes</p>
                 {placedOrder.items.map((it) => (
-                  <div key={it.menuItemId} className="flex justify-between text-stone-600">
+                  <div key={it.menuItemId} className="flex justify-between text-stone-700">
                     <span>
                       {it.quantity}× {it.name}
                     </span>
-                    <span className="tabular-nums font-medium">{formatCurrency(it.totalPrice)}</span>
+                    <span className="tabular-nums font-semibold">{formatCurrency(it.totalPrice)}</span>
                   </div>
                 ))}
               </div>
 
-              <div className="pt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={resetForNewOrder}
-                  className={`px-4 py-2 text-xs font-semibold text-white ${buttonRadiusClass}`}
-                  style={{ backgroundColor: primaryColor }}
-                >
-                  Place Another Order
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-4 py-2 text-xs font-semibold border border-stone-300 rounded-lg text-stone-700 hover:bg-stone-50"
-                >
-                  Return to Website
-                </button>
+              <div className="border-t border-dashed border-stone-300 pt-2.5 space-y-1 text-xs">
+                <div className="flex justify-between text-sm font-extrabold text-stone-950">
+                  <span>TOTAL AMOUNT</span>
+                  <span className="tabular-nums">{formatCurrency(placedOrder.totalAmount)}</span>
+                </div>
               </div>
-            </div>
+
+              <div className="mt-4 pt-2.5 border-t border-dashed border-stone-300 text-center text-[10px] text-stone-500">
+                <p className="font-semibold text-stone-700">Thank you for ordering with us!</p>
+                <p className="font-mono text-stone-400 mt-0.5">Powered by RESTO OS • HackifyPro</p>
+              </div>
+            </ThermalReceiptMachine>
           </div>
         )}
 

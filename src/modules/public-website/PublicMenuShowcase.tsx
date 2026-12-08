@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, Clock, Search, ShoppingBag, UtensilsCrossed } from 'lucide-react';
+import { ArrowRight, Clock, Search, ShoppingBag, UtensilsCrossed, X } from 'lucide-react';
 import { MenuCategory, MenuItem } from '../../types';
 import { RestaurantWebsiteContent } from '../../types/website';
 import { formatCurrency } from '../../utils/currency';
@@ -88,7 +88,7 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
             setPreviewItem(item);
           }
         }}
-        className={`group flex flex-col justify-between overflow-hidden rounded-lg text-left cursor-pointer transition-all hover:shadow-md ${
+        className={`group flex flex-row-reverse md:flex-col justify-between overflow-hidden rounded-xl md:rounded-lg text-left cursor-pointer transition-all hover:shadow-md p-3 md:p-0 gap-3 md:gap-0 ${
           unavailable ? 'opacity-70' : ''
         }`}
         style={{
@@ -96,8 +96,12 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
           border: `1px solid ${borderColor}`,
         }}
       >
-        <div>
-          <div className={`relative w-full overflow-hidden ${compact ? 'aspect-[16/10]' : 'aspect-[4/3]'}`}>
+        <div className="flex flex-row-reverse md:flex-col flex-1 min-w-0 gap-3 md:gap-0">
+          <div
+            className={`relative w-24 h-24 sm:w-28 sm:h-28 md:w-full md:h-auto shrink-0 rounded-lg md:rounded-none overflow-hidden ${
+              compact ? 'md:aspect-[16/10]' : 'md:aspect-[4/3]'
+            }`}
+          >
             <DishImage
               src={item.image_url}
               alt={item.name}
@@ -108,53 +112,70 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
               }`}
             />
             {unavailable && (
-              <span className="absolute top-3 right-3 px-2.5 py-1 rounded text-[11px] font-semibold bg-stone-900/90 text-white">
+              <span className="absolute top-2 right-2 md:top-3 md:right-3 px-1.5 md:px-2.5 py-0.5 md:py-1 rounded text-[10px] md:text-[11px] font-semibold bg-stone-900/90 text-white">
                 Out of Stock
               </span>
             )}
           </div>
 
-          <div className="p-5">
-            {/* Clean unboxed metadata row */}
-            <div className="flex items-center gap-2 text-xs mb-2" style={{ color: mutedTextColor }}>
-              <VegNonVegBadge isVeg={item.is_veg} />
-              <span>{item.is_veg ? 'Veg' : 'Non-Veg'}</span>
-              {item.is_popular && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-semibold" style={{ color: primaryColor }}>
-                    Popular
-                  </span>
-                </>
-              )}
-              {!item.is_popular && item.is_recommended && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-semibold" style={{ color: primaryColor }}>
-                    Chef’s Choice
-                  </span>
-                </>
+          <div className="flex-1 min-w-0 md:p-5 flex flex-col justify-between">
+            <div>
+              {/* Clean unboxed metadata row */}
+              <div className="flex items-center gap-1.5 md:gap-2 text-[11px] md:text-xs mb-1 md:mb-2 flex-wrap" style={{ color: mutedTextColor }}>
+                <VegNonVegBadge isVeg={item.is_veg} />
+                <span>{item.is_veg ? 'Veg' : 'Non-Veg'}</span>
+                {item.is_popular && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold" style={{ color: primaryColor }}>
+                      Popular
+                    </span>
+                  </>
+                )}
+                {!item.is_popular && item.is_recommended && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold" style={{ color: primaryColor }}>
+                      Chef’s Choice
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <h3
+                className="text-base md:text-lg font-semibold leading-snug line-clamp-2"
+                style={{ color: textColor, fontFamily: headingFont }}
+              >
+                {item.name}
+              </h3>
+
+              {item.description && (
+                <p className="mt-1 md:mt-1.5 text-xs md:text-sm leading-relaxed line-clamp-2" style={{ color: mutedTextColor }}>
+                  {item.description}
+                </p>
               )}
             </div>
 
-            <h3
-              className="text-lg font-semibold leading-snug"
-              style={{ color: textColor, fontFamily: headingFont }}
-            >
-              {item.name}
-            </h3>
-
-            {item.description && (
-              <p className="mt-1.5 text-sm leading-relaxed line-clamp-2" style={{ color: mutedTextColor }}>
-                {item.description}
-              </p>
-            )}
+            {/* Mobile compact price & prep time */}
+            <div className="md:hidden mt-2 pt-2 flex items-center justify-between gap-2" style={{ borderTop: `1px solid ${borderColor}` }}>
+              <span className="text-sm font-semibold tabular-nums" style={{ color: textColor }}>
+                {formatCurrency(item.base_price)}
+              </span>
+              {unavailable ? (
+                <span className="text-[11px] font-semibold text-red-600">Unavailable</span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[11px]" style={{ color: mutedTextColor }}>
+                  <Clock className="w-3 h-3" />
+                  <span>{item.prep_time_minutes || 15}m</span>
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
-        {/* View-only footer row (Price + Prep time / Availability — NO Add button on Home Page) */}
+        {/* Desktop view-only footer row */}
         <div
-          className="px-5 py-3.5 flex items-center justify-between gap-3"
+          className="hidden md:flex px-5 py-3.5 items-center justify-between gap-3"
           style={{ borderTop: `1px solid ${borderColor}` }}
         >
           <span className="text-base font-semibold tabular-nums" style={{ color: textColor }}>
@@ -182,17 +203,17 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
       {showPopular && (
         <section
           id="popular-dishes"
-          className="py-20 lg:py-24"
+          className="py-12 sm:py-16 lg:py-24"
           style={{ borderBottom: `1px solid ${borderColor}` }}
         >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-12">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8 sm:mb-12">
               <div>
                 <p className="text-xs font-semibold tracking-widest uppercase mb-2" style={{ color: primaryColor }}>
                   From The Kitchen
                 </p>
                 <h2
-                  className="text-3xl sm:text-4xl font-semibold tracking-tight"
+                  className="text-2xl sm:text-4xl font-semibold tracking-tight"
                   style={{ color: textColor, fontFamily: headingFont }}
                 >
                   Popular Dishes
@@ -211,7 +232,7 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-6">
               {popularDishes.slice(0, 6).map((item) => renderDishCard(item, false))}
             </div>
           </div>
@@ -222,7 +243,7 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
       {showFullMenu && (
         <section
           id="menu"
-          className="py-20 lg:py-24"
+          className="py-12 sm:py-16 lg:py-24"
           style={{
             backgroundColor: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(255,255,255,0.55)',
             borderBottom: `1px solid ${borderColor}`,
@@ -257,7 +278,7 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
             </div>
 
             {/* Search & Dietary Controls */}
-            <div className="flex flex-col md:flex-row gap-3 mb-6">
+            <div className="flex flex-col md:flex-row gap-3 mb-5 sm:mb-6">
               <div className="relative flex-1">
                 <Search
                   className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
@@ -269,13 +290,24 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search dishes or ingredients..."
                   aria-label="Search menu dishes"
-                  className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg focus:outline-none"
+                  className="w-full pl-10 pr-9 py-2.5 text-sm rounded-lg focus:outline-none"
                   style={{
                     backgroundColor: surfaceColor,
                     border: `1px solid ${borderColor}`,
                     color: textColor,
                   }}
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full opacity-70 hover:opacity-100"
+                    style={{ color: mutedTextColor }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
               <div
@@ -311,11 +343,11 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
             </div>
 
             {/* Category Tabs */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-3 mb-8">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-2 mb-6 sm:mb-8">
               <button
                 type="button"
                 onClick={() => setSelectedCategoryId('all')}
-                className={`px-4 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${buttonRadiusClass}`}
+                className={`px-3.5 sm:px-4 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${buttonRadiusClass}`}
                 style={{
                   backgroundColor: selectedCategoryId === 'all' ? primaryColor : surfaceColor,
                   color: selectedCategoryId === 'all' ? '#FFFFFF' : textColor,
@@ -331,7 +363,7 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
                     key={cat.id}
                     type="button"
                     onClick={() => setSelectedCategoryId(cat.id)}
-                    className={`px-4 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${buttonRadiusClass}`}
+                    className={`px-3.5 sm:px-4 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${buttonRadiusClass}`}
                     style={{
                       backgroundColor: active ? primaryColor : surfaceColor,
                       color: active ? '#FFFFFF' : textColor,
@@ -366,7 +398,7 @@ export const PublicMenuShowcase: React.FC<PublicMenuShowcaseProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-6">
                 {filteredMenuItems.map((item) => renderDishCard(item, true))}
               </div>
             )}

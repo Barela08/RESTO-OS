@@ -730,7 +730,7 @@ export const OperationsInboxPanel: React.FC<OperationsInboxPanelProps> = ({
                         onClick={() => handleOnlineOrderStatus(order.orderId, 'CONFIRMED')}
                         className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
                       >
-                        Verify Paid &amp; Confirm
+                        Verify Paid &amp; Send to Kitchen
                       </button>
                     )}
                     {order.status === 'CONFIRMED' && (
@@ -739,21 +739,20 @@ export const OperationsInboxPanel: React.FC<OperationsInboxPanelProps> = ({
                         onClick={() => handleOnlineOrderStatus(order.orderId, 'PREPARING')}
                         className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
                       >
-                        Start Preparing
+                        Start Kitchen Prep
                       </button>
                     )}
                     {order.status === 'PREPARING' && (
                       <button
                         type="button"
                         onClick={() =>
-                          handleOnlineOrderStatus(
-                            order.orderId,
-                            order.fulfillmentType === 'PICKUP' ? 'COMPLETED' : 'OUT_FOR_DELIVERY'
-                          )
+                          handleOnlineOrderStatus(order.orderId, 'OUT_FOR_DELIVERY')
                         }
                         className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700"
                       >
-                        {order.fulfillmentType === 'PICKUP' ? 'Mark Picked Up' : 'Out for Delivery'}
+                        {order.fulfillmentType === 'PICKUP'
+                          ? 'Handover to Cashier (Pickup)'
+                          : 'Handover to Cashier (Delivery)'}
                       </button>
                     )}
                     {order.status === 'OUT_FOR_DELIVERY' && (
@@ -762,7 +761,7 @@ export const OperationsInboxPanel: React.FC<OperationsInboxPanelProps> = ({
                         onClick={() => handleOnlineOrderStatus(order.orderId, 'COMPLETED')}
                         className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
                       >
-                        Mark Delivered
+                        {order.fulfillmentType === 'PICKUP' ? 'Mark Picked Up' : 'Mark Delivered'}
                       </button>
                     )}
                     {order.status !== 'COMPLETED' && order.status !== 'CANCELLED' && (

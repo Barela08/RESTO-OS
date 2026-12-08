@@ -17,7 +17,13 @@ import {
   OrderStatus,
   PaymentMethod,
   PaymentStatus,
+  KitchenTicket,
 } from '../../types';
+import {
+  isOnlineWebsiteOrderPayload,
+  formatOrderTargetLabel,
+  parseOnlineOrderTableTag,
+} from '../../utils/orderSource';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime, formatTime, formatDate } from '../../utils/date';
 import { StaffLayout } from '../../components/layout/StaffLayout';
@@ -66,6 +72,7 @@ import {
 export const CashCounterDashboard: React.FC = () => {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [kitchenTickets, setKitchenTickets] = useState<KitchenTicket[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [tables, setTables] = useState<RestaurantTable[]>([]);
   const [repeatScanRequests, setRepeatScanRequests] = useState<RepeatScanRequest[]>([]);
@@ -74,6 +81,7 @@ export const CashCounterDashboard: React.FC = () => {
   const [counterWorkspaceTab, setCounterWorkspaceTab] = useState<'POS' | 'CUSTOMERS_LOYALTY' | 'COUPONS' | 'WEBSITE_ORDERS'>('POS');
   const [customersCount, setCustomersCount] = useState<number>(() => dbAdapter.getCustomers().length);
   const [pendingWebsiteCount, setPendingWebsiteCount] = useState<number>(0);
+  const [onlineDispatchBusyId, setOnlineDispatchBusyId] = useState<string | null>(null);
 
   // Table Collection Summary Filter State
   const [collectionDate, setCollectionDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
@@ -163,13 +171,16 @@ export const CashCounterDashboard: React.FC = () => {
   const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
 
   const notifiedCounterOrderIdsRef = useRef<Set<string>>(new Set());
+  const notifiedCounterOnlineReadyRef = useRef<Set<string>>(new Set());
   const isInitialCounterMountRef = useRef<boolean>(true);
 
   useEffect(() => {
     const updateData = () => {
       const currentOrders = [...dbAdapter.getOrders()];
+      const currentTickets = [...dbAdapter.getKitchenTickets()];
       setPayments([...dbAdapter.getPayments()]);
       setOrders(currentOrders);
+      setKitchenTickets(currentTickets);
       setInvoices([...dbAdapter.getInvoices()]);
       setTables([...dbAdapter.getTables()]);
       setRepeatScanRequests([...dbAdapter.getRepeatScanRequests()]);
@@ -179,6 +190,22 @@ export const CashCounterDashboard: React.FC = () => {
 
       if (isInitialCounterMountRef.current) {
         currentOrders.forEach((o) => notifiedCounterOrderIdsRef.current.add(o.id));
+        currentTickets.forEach((t) => {
+          const linked = t.order || currentOrders.find((o) => o.id === t.order_id);
+          if (
+            isOnlineWebsiteOrderPayload({
+              order_id: t.order_id,
+              table_number: t.table_number,
+              order_source: linked?.order_source,
+            }) &&
+            (t.status === 'READY' ||
+              t.status === 'READY_FOR_HANDOVER' ||
+              t.status === 'HANDED_OVER' ||
+              t.status === 'PICKED_UP')
+          ) {
+            notifiedCounterOnlineReadyRef.current.add(t.id);
+          }
+        });
         isInitialCounterMountRef.current = false;
       } else {
         const freshOrders = currentOrders.filter((o) => !notifiedCounterOrderIdsRef.current.has(o.id));
@@ -200,6 +227,59 @@ export const CashCounterDashboard: React.FC = () => {
               event_payload: {
                 table_number: o.table?.table_number || o.table_id,
                 order_id: o.id,
+                order_source: o.order_source,
+                fulfillment_type: o.fulfillment_type,
+                notify_counter: true,
+              },
+              created_at: new Date().toISOString(),
+            },
+            { ...currentVoice, sound_enabled: false },
+            'counter'
+          );
+        });
+
+        const freshOnlineHandovers = currentTickets.filter((t) => {
+          const linked = t.order || currentOrders.find((o) => o.id === t.order_id);
+          return (
+            isOnlineWebsiteOrderPayload({
+              order_id: t.order_id,
+              table_number: t.table_number,
+              order_source: linked?.order_source,
+            }) &&
+            (t.status === 'READY' ||
+              t.status === 'READY_FOR_HANDOVER' ||
+              t.status === 'HANDED_OVER' ||
+              t.status === 'PICKED_UP') &&
+            !notifiedCounterOnlineReadyRef.current.has(t.id)
+          );
+        });
+        freshOnlineHandovers.forEach((t) => {
+          notifiedCounterOnlineReadyRef.current.add(t.id);
+          const dedupKey = `evt_ONLINE_HANDOVER_${t.order_id}`;
+          if (voiceAnnouncementService.hasAnnounced(dedupKey)) return;
+          voiceAnnouncementService.markAnnounced(dedupKey);
+          const linked = t.order || currentOrders.find((o) => o.id === t.order_id);
+          const parsedTag = parseOnlineOrderTableTag(t.table_number);
+          const currentVoice = dbAdapter.getVoiceSettings();
+          if (currentVoice.sound_enabled !== false) {
+            audioService.playCounterChime();
+          }
+          if (typeof navigator !== 'undefined' && navigator.vibrate) {
+            navigator.vibrate([200, 100, 200]);
+          }
+          voiceAnnouncementService.processNotificationEvent(
+            {
+              id: `ev-ctr-handover-${t.order_id}-${Date.now()}`,
+              restaurant_id: t.restaurant_id,
+              event_type: 'ORDER_READY',
+              reference_id: t.order_id,
+              event_payload: {
+                order_id: t.order_id,
+                table_number: t.table_number,
+                order_source: 'ONLINE_WEBSITE',
+                fulfillment_type: linked?.fulfillment_type || parsedTag.fulfillmentType || undefined,
+                notify_counter: true,
+                customer_name: linked?.customer_name,
               },
               created_at: new Date().toISOString(),
             },
@@ -216,7 +296,11 @@ export const CashCounterDashboard: React.FC = () => {
           websiteRepository.getReservationsForRestaurant(restaurantId),
         ]);
         const pendingOrders = onlineOrders.filter(
-          (o) => o.status === 'PENDING_VERIFICATION' || o.status === 'CONFIRMED' || o.status === 'PREPARING'
+          (o) =>
+            o.status === 'PENDING_VERIFICATION' ||
+            o.status === 'CONFIRMED' ||
+            o.status === 'PREPARING' ||
+            o.status === 'OUT_FOR_DELIVERY'
         ).length;
         const pendingRes = reservations.filter((r) => r.status === 'PENDING').length;
         setPendingWebsiteCount(pendingOrders + pendingRes);
@@ -325,6 +409,51 @@ export const CashCounterDashboard: React.FC = () => {
     () => orders.filter((o) => o.status === 'PENDING_CONFIRMATION'),
     [orders]
   );
+
+  const readyOnlineWebsiteTickets = useMemo(
+    () =>
+      kitchenTickets.filter((t) => {
+        const linked = t.order || orders.find((o) => o.id === t.order_id);
+        return (
+          isOnlineWebsiteOrderPayload({
+            order_id: t.order_id,
+            table_number: t.table_number,
+            order_source: linked?.order_source,
+          }) &&
+          (t.status === 'READY' ||
+            t.status === 'READY_FOR_HANDOVER' ||
+            t.status === 'HANDED_OVER' ||
+            t.status === 'PICKED_UP')
+        );
+      }),
+    [kitchenTickets, orders]
+  );
+
+  const handleCompleteOnlineHandoverAtCounter = async (ticket: KitchenTicket) => {
+    setOnlineDispatchBusyId(ticket.id);
+    setCounterFeedback(null);
+    const linked = ticket.order || orders.find((o) => o.id === ticket.order_id);
+    const parsedTag = parseOnlineOrderTableTag(ticket.table_number);
+    try {
+      await dbAdapter.updateKitchenTicketStatusAsync(ticket.id, 'SERVED');
+      setCounterFeedback({
+        type: 'success',
+        message: `Online order ${formatOrderTargetLabel({
+          order_id: ticket.order_id,
+          table_number: ticket.table_number,
+          order_source: linked?.order_source || 'ONLINE_WEBSITE',
+          fulfillment_type: linked?.fulfillment_type || parsedTag.fulfillmentType || undefined,
+        })} marked as completed & dispatched.`,
+      });
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not update online handover status.',
+      });
+    } finally {
+      setOnlineDispatchBusyId(null);
+    }
+  };
 
   // 5 Real-Time Status Counters for Cash Counter Live Order Register (single-pass O(N))
   const {
@@ -608,6 +737,7 @@ export const CashCounterDashboard: React.FC = () => {
         type: 'success',
         message: `Payment Approved! Invoice #${result.invoice.invoice_number} generated.`,
       });
+      setSelectedInvoice(result.invoice);
     } catch (err: unknown) {
       setCounterFeedback({
         type: 'error',
@@ -957,6 +1087,88 @@ export const CashCounterDashboard: React.FC = () => {
         </div>
 
         {/* ============================================================== */}
+        {/* ONLINE WEBSITE ORDERS READY FOR COUNTER HANDOVER / DISPATCH    */}
+        {/* ============================================================== */}
+        {readyOnlineWebsiteTickets.length > 0 && (
+          <div className="bg-indigo-950/50 border-2 border-indigo-500/60 rounded-2xl p-4 sm:p-5 shadow-card space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-indigo-500/30">
+              <div className="flex items-center gap-2.5">
+                <Globe className="w-5 h-5 text-indigo-300 animate-pulse shrink-0" />
+                <div>
+                  <h3 className="font-extrabold text-sm uppercase tracking-wider text-indigo-200">
+                    Online Website Handovers Ready ({readyOnlineWebsiteTickets.length})
+                  </h3>
+                  <p className="text-[11px] text-indigo-200/80">
+                    Kitchen marked these online Delivery/Pickup orders ready. Hand over to rider or pickup customer.
+                  </p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-xs border-indigo-400/50 text-indigo-100 hover:bg-indigo-900/60 self-start sm:self-auto"
+                onClick={() => setCounterWorkspaceTab('WEBSITE_ORDERS')}
+              >
+                Open Website Desk
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {readyOnlineWebsiteTickets.map((ticket) => {
+                const linked = ticket.order || orders.find((o) => o.id === ticket.order_id);
+                const parsedTag = parseOnlineOrderTableTag(ticket.table_number);
+                const targetLabel = formatOrderTargetLabel({
+                  order_id: ticket.order_id,
+                  table_number: ticket.table_number,
+                  order_source: linked?.order_source || 'ONLINE_WEBSITE',
+                  fulfillment_type: linked?.fulfillment_type || parsedTag.fulfillmentType || undefined,
+                });
+                const isBusy = onlineDispatchBusyId === ticket.id;
+                return (
+                  <div
+                    key={ticket.id}
+                    className="bg-slate-900 rounded-xl p-3.5 border border-indigo-500/40 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-200 font-extrabold text-xs">
+                        {targetLabel}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase">
+                        {ticket.status === 'READY' || ticket.status === 'READY_FOR_HANDOVER'
+                          ? 'Ready for Handover'
+                          : 'Out / Handed Over'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs font-mono">
+                      <strong className="text-white">
+                        {linked?.order_number || parsedTag.orderCode || ticket.ticket_number}
+                      </strong>
+                      <span className="text-slate-300 truncate max-w-[140px]">
+                        {linked?.customer_name || 'Online Guest'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 line-clamp-2">
+                      {ticket.items.map((i) => `${i.quantity}x ${i.item_name}`).join(', ')}
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="success"
+                      className="w-full text-xs py-1.5 font-bold"
+                      isLoading={isBusy}
+                      disabled={isBusy}
+                      leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                      onClick={() => handleCompleteOnlineHandoverAtCounter(ticket)}
+                    >
+                      Mark Completed / Delivered
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================== */}
         {/* PENDING & ESCALATED QR ORDER APPROVALS (COUNTER / OWNER DESK)  */}
         {/* ============================================================== */}
         {pendingConfirmOrders.length > 0 && (
@@ -990,7 +1202,12 @@ export const CashCounterDashboard: React.FC = () => {
                   >
                     <div className="flex items-center justify-between">
                       <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-extrabold text-xs">
-                        Table {ord.table?.table_number || (ord as any).table_number || 'T-00'}
+                        {formatOrderTargetLabel({
+                          order_id: ord.id,
+                          table_number: ord.table?.table_number || (ord as any).table_number,
+                          order_source: ord.order_source,
+                          fulfillment_type: ord.fulfillment_type,
+                        })}
                       </span>
                       {ord.escalated_to_owner ? (
                         <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-black uppercase">
@@ -1094,14 +1311,14 @@ export const CashCounterDashboard: React.FC = () => {
             </div>
 
             {/* Search Input */}
-            <div className="relative">
+            <div className="relative w-full sm:w-auto">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 placeholder="Search table, order #..."
                 value={orderRegisterSearch}
                 onChange={(e) => setOrderRegisterSearch(e.target.value)}
-                className="pl-8 pr-3 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-brand-orange w-44 sm:w-56"
+                className="pl-8 pr-3 py-2 sm:py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-brand-orange w-full sm:w-56"
               />
             </div>
           </div>
@@ -1253,8 +1470,13 @@ export const CashCounterDashboard: React.FC = () => {
                           <span className="block text-[10px] text-slate-500">{ord.id}</span>
                         </td>
                         <td className="py-3 px-3">
-                          <span className="font-extrabold text-white text-xs bg-slate-800 px-2 py-0.5 rounded border border-slate-700">
-                            Table {ord.table?.table_number || (ord as any).table_number || 'T-00'}
+                          <span className="font-extrabold text-white text-xs bg-slate-800 px-2 py-0.5 rounded border border-slate-700 whitespace-nowrap">
+                            {formatOrderTargetLabel({
+                              order_id: ord.id,
+                              table_number: ord.table?.table_number || (ord as any).table_number,
+                              order_source: ord.order_source,
+                              fulfillment_type: ord.fulfillment_type,
+                            })}
                           </span>
                         </td>
                         <td className="py-3 px-3 text-slate-300">
@@ -1328,7 +1550,12 @@ export const CashCounterDashboard: React.FC = () => {
                                   kind: 'ORDER',
                                   id: ord.id,
                                   label: `Order ${ord.order_number}`,
-                                  detail: `Table ${ord.table?.table_number || (ord as any).table_number || '—'} • ${formatCurrency(ord.total_amount)}. Linked kitchen tickets and order items will also be deleted.`,
+                                  detail: `${formatOrderTargetLabel({
+                                    order_id: ord.id,
+                                    table_number: ord.table?.table_number || (ord as any).table_number,
+                                    order_source: ord.order_source,
+                                    fulfillment_type: ord.fulfillment_type,
+                                  })} • ${formatCurrency(ord.total_amount)}. Linked kitchen tickets and order items will also be deleted.`,
                                 })
                               }
                             >
@@ -2172,33 +2399,47 @@ export const CashCounterDashboard: React.FC = () => {
       <Modal
         isOpen={Boolean(confirmingPayment)}
         onClose={() => setConfirmingPayment(null)}
+        maxWidth={confirmedResult ? 'lg' : 'md'}
         title="Collect & Confirm Cash Payment"
         description="Verify physical cash note received from customer before confirming"
       >
         {confirmedResult ? (
-          <div className="space-y-4 text-center py-4">
-            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto animate-bounce" />
-            <h4 className="font-extrabold text-slate-900 text-base">Payment Confirmed as PAID!</h4>
-            <p className="text-xs text-slate-500">
-              Invoice #{confirmedResult.invoice.invoice_number} generated. Table marked for cleaning.
-            </p>
-
-            {confirmedResult.stampAwarded && (
-              <p className="text-xs font-bold text-amber-600 bg-amber-50 p-2 rounded-xl border border-amber-200">
-                +1 Loyalty Stamp awarded to registered customer!
+          <div className="space-y-4 py-1">
+            <div className="p-3.5 bg-green-50 border border-green-200 rounded-2xl text-center space-y-1">
+              <div className="flex items-center justify-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-green-600 shrink-0" />
+                <h4 className="font-extrabold text-green-950 text-sm sm:text-base">
+                  Payment Confirmed as PAID!
+                </h4>
+              </div>
+              <p className="text-xs text-green-800">
+                Invoice #{confirmedResult.invoice.invoice_number} dispensed. Table marked for cleaning.
               </p>
-            )}
+              {confirmedResult.stampAwarded && (
+                <p className="text-[11px] font-bold text-amber-700 bg-amber-100 px-2.5 py-1 rounded-full inline-block mt-1">
+                  +1 Loyalty Stamp awarded to registered customer!
+                </p>
+              )}
+            </div>
+
+            <PrintableInvoice
+              invoice={confirmedResult.invoice}
+              restaurant={restaurant}
+              order={
+                orders.find(
+                  (o) =>
+                    o.id === confirmingPayment?.order_id ||
+                    o.table_session_id === confirmedResult.invoice.table_session_id
+                )
+              }
+            />
 
             <Button
-              className="w-full mt-2"
-              variant="orange"
-              onClick={() => {
-                const inv = confirmedResult.invoice;
-                setConfirmingPayment(null);
-                setSelectedInvoice(inv);
-              }}
+              className="w-full"
+              variant="outline"
+              onClick={() => setConfirmingPayment(null)}
             >
-              Print Tax Invoice
+              Done
             </Button>
           </div>
         ) : (
@@ -2311,12 +2552,13 @@ export const CashCounterDashboard: React.FC = () => {
       <Modal
         isOpen={Boolean(selectedInvoice)}
         onClose={() => setSelectedInvoice(null)}
-        maxWidth="xl"
+        maxWidth="lg"
       >
         {selectedInvoice && (
           <PrintableInvoice
             invoice={selectedInvoice}
             restaurant={restaurant}
+            order={orders.find((o) => o.table_session_id === selectedInvoice.table_session_id)}
             onClose={() => setSelectedInvoice(null)}
           />
         )}
@@ -2339,7 +2581,12 @@ export const CashCounterDashboard: React.FC = () => {
         maxWidth="2xl"
         title={
           selectedOrderForDetail
-            ? `Order #${selectedOrderForDetail.order_number} • Table ${selectedOrderForDetail.table?.table_number || (selectedOrderForDetail as any).table_number || ''}`
+            ? `Order #${selectedOrderForDetail.order_number} • ${formatOrderTargetLabel({
+                order_id: selectedOrderForDetail.id,
+                table_number: selectedOrderForDetail.table?.table_number || (selectedOrderForDetail as any).table_number,
+                order_source: selectedOrderForDetail.order_source,
+                fulfillment_type: selectedOrderForDetail.fulfillment_type,
+              })}`
             : 'Order Details'
         }
         description="Authoritative database order record with complete itemization & tax calculations"
@@ -2538,48 +2785,52 @@ export const CashCounterDashboard: React.FC = () => {
       <Modal
         isOpen={Boolean(settlementOrder)}
         onClose={() => setSettlementOrder(null)}
+        maxWidth={settlementReceipt ? 'lg' : 'md'}
         title={
           settlementOrder
-            ? `Settle Bill • Table ${settlementOrder.table?.table_number || (settlementOrder as any).table_number || ''}`
+            ? `Settle Bill • ${formatOrderTargetLabel({
+                order_id: settlementOrder.id,
+                table_number: settlementOrder.table?.table_number || (settlementOrder as any).table_number,
+                order_source: settlementOrder.order_source,
+                fulfillment_type: settlementOrder.fulfillment_type,
+              })}`
             : 'Settle Bill'
         }
         description="Record full or partial Cash, UPI, or Card payments without halting kitchen preparation"
       >
         {settlementOrder && (
           settlementReceipt ? (
-            <div className="space-y-4 text-center py-4">
-              <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto" />
-              <h4 className="font-extrabold text-slate-900 text-base">
-                {settlementReceipt.paymentStatus === 'PAID'
-                  ? 'Bill Fully Paid!'
-                  : 'Partial Payment Recorded'}
-              </h4>
-              <p className="text-xs text-slate-600">
-                Receipt #{settlementReceipt.invoice.invoice_number} updated.
-                {settlementReceipt.balanceDue > 0
-                  ? ` Remaining balance due: ${formatCurrency(settlementReceipt.balanceDue)}.`
-                  : ' No remaining balance due.'}
-              </p>
-              <div className="flex gap-2">
-                <Button
-                  className="flex-1"
-                  variant="outline"
-                  onClick={() => setSettlementOrder(null)}
-                >
-                  Done
-                </Button>
-                <Button
-                  className="flex-1"
-                  variant="orange"
-                  onClick={() => {
-                    const inv = settlementReceipt.invoice;
-                    setSettlementOrder(null);
-                    setSelectedInvoice(inv);
-                  }}
-                >
-                  Print Receipt
-                </Button>
+            <div className="space-y-4 py-1">
+              <div className="p-3.5 bg-green-50 border border-green-200 rounded-2xl text-center space-y-1">
+                <div className="flex items-center justify-center gap-2">
+                  <CheckCircle2 className="w-5 h-5 text-green-600 shrink-0" />
+                  <h4 className="font-extrabold text-green-950 text-sm sm:text-base">
+                    {settlementReceipt.paymentStatus === 'PAID'
+                      ? 'Bill Fully Paid!'
+                      : 'Partial Payment Recorded'}
+                  </h4>
+                </div>
+                <p className="text-xs text-green-800">
+                  Receipt #{settlementReceipt.invoice.invoice_number} dispensed.
+                  {settlementReceipt.balanceDue > 0
+                    ? ` Remaining balance due: ${formatCurrency(settlementReceipt.balanceDue)}.`
+                    : ' No remaining balance due.'}
+                </p>
               </div>
+
+              <PrintableInvoice
+                invoice={settlementReceipt.invoice}
+                restaurant={restaurant}
+                order={settlementOrder}
+              />
+
+              <Button
+                className="w-full"
+                variant="outline"
+                onClick={() => setSettlementOrder(null)}
+              >
+                Done
+              </Button>
             </div>
           ) : (() => {
             const breakdown = dbAdapter.getOrderPaymentBreakdown(

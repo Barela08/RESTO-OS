@@ -86,7 +86,7 @@ export const PublicWebsiteHeader: React.FC<PublicWebsiteHeaderProps> = ({
           )}
           <div className="min-w-0">
             <span
-              className="block font-semibold text-base sm:text-lg tracking-tight truncate max-w-[200px] sm:max-w-[280px] lg:max-w-[340px]"
+              className="block font-semibold text-base sm:text-lg tracking-tight truncate max-w-[145px] sm:max-w-[280px] lg:max-w-[340px]"
               style={{ color: textColor, fontFamily: headingFont }}
             >
               {content.restaurantName}
@@ -124,7 +124,17 @@ export const PublicWebsiteHeader: React.FC<PublicWebsiteHeaderProps> = ({
         </nav>
 
         {/* Right Actions: Order Online CTA + Mobile Menu Toggle */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleOrderOnlineClick}
+            className={`sm:hidden inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap transition-opacity hover:opacity-90 ${buttonRadiusClass}`}
+            style={{ backgroundColor: primaryColor }}
+          >
+            <ShoppingBag className="w-3.5 h-3.5" />
+            <span>Order</span>
+          </button>
+
           <button
             type="button"
             onClick={handleOrderOnlineClick}

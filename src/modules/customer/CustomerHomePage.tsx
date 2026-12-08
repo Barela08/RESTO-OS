@@ -10,6 +10,7 @@ import { VegNonVegBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { DishImage } from '../../components/ui/DishImage';
+import { RevealOnScroll } from '../../components/ui/RevealOnScroll';
 import {
   Sparkles,
   Flame,
@@ -241,6 +242,7 @@ export const CustomerHomePage: React.FC = () => {
       {/* ============================================================== */}
       {/* 3. QUICK ACTION SHORTCUTS (CALL WAITER, BILL, REWARDS)         */}
       {/* ============================================================== */}
+      <RevealOnScroll>
       <section className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
         <Link
           to="/menu"
@@ -294,191 +296,198 @@ export const CustomerHomePage: React.FC = () => {
           </div>
         </Link>
       </section>
+      </RevealOnScroll>
 
       {/* ============================================================== */}
       {/* 4. FOOD CATEGORIES GRID / CAROUSEL                             */}
       {/* ============================================================== */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
-              Explore Categories
-            </h2>
-            <p className="text-xs text-slate-500">Freshly made artisan dishes organized for you</p>
+      <RevealOnScroll delayMs={60}>
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                Explore Categories
+              </h2>
+              <p className="text-xs text-slate-500">Freshly made artisan dishes organized for you</p>
+            </div>
+            <Link to="/menu" className="text-xs font-bold text-brand-orange hover:underline flex items-center gap-1">
+              <span>View All</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
-          <Link to="/menu" className="text-xs font-bold text-brand-orange hover:underline flex items-center gap-1">
-            <span>View All</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-          {categories.map((cat) => {
-            const count = categoryCounts.get(cat.id) || 0;
-            return (
-              <Link
-                key={cat.id}
-                to={`/menu?category=${cat.id}`}
-                className="group relative rounded-2xl overflow-hidden bg-white border border-slate-100 shadow-sm hover:shadow-md hover:border-orange-200 transition-all p-3 text-center"
-              >
-                <div className="w-full h-24 sm:h-28 rounded-xl overflow-hidden mb-2.5 relative">
-                  <DishImage
-                    src={cat.image_url}
-                    alt={cat.name}
-                    className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
-                    loading="lazy"
-                    decoding="async"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
-                  <span className="absolute bottom-1.5 right-1.5 bg-black/60 backdrop-blur-sm text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md">
-                    {count} items
-                  </span>
-                </div>
-                <h3 className="font-bold text-xs sm:text-sm text-slate-900 line-clamp-1 group-hover:text-brand-orange transition-colors">
-                  {cat.name}
-                </h3>
-              </Link>
-            );
-          })}
-        </div>
-      </section>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+            {categories.map((cat) => {
+              const count = categoryCounts.get(cat.id) || 0;
+              return (
+                <Link
+                  key={cat.id}
+                  to={`/menu?category=${cat.id}`}
+                  className="group relative rounded-2xl overflow-hidden bg-white border border-slate-100 shadow-sm hover:shadow-md hover:border-orange-200 transition-all p-3 text-center"
+                >
+                  <div className="w-full h-24 sm:h-28 rounded-xl overflow-hidden mb-2.5 relative">
+                    <DishImage
+                      src={cat.image_url}
+                      alt={cat.name}
+                      className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
+                    <span className="absolute bottom-1.5 right-1.5 bg-black/60 backdrop-blur-sm text-white text-[9px] font-bold px-1.5 py-0.5 rounded-md">
+                      {count} items
+                    </span>
+                  </div>
+                  <h3 className="font-bold text-xs sm:text-sm text-slate-900 line-clamp-1 group-hover:text-brand-orange transition-colors">
+                    {cat.name}
+                  </h3>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      </RevealOnScroll>
 
       {/* ============================================================== */}
       {/* 5. CHEF's RECOMMENDATIONS (FEATURED)                          */}
       {/* ============================================================== */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-orange-100 text-brand-orange flex items-center justify-center font-bold">
-              <Sparkles className="w-4 h-4" />
+      <RevealOnScroll delayMs={80}>
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-orange-100 text-brand-orange flex items-center justify-center font-bold">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                  Chef’s Recommendations
+                </h2>
+                <p className="text-xs text-slate-500">Hand-picked culinary highlights</p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
-                Chef’s Recommendations
-              </h2>
-              <p className="text-xs text-slate-500">Hand-picked culinary highlights</p>
-            </div>
+            <Link to="/menu" className="text-xs font-bold text-brand-orange hover:underline">
+              Full Menu
+            </Link>
           </div>
-          <Link to="/menu" className="text-xs font-bold text-brand-orange hover:underline">
-            Full Menu
-          </Link>
-        </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {featuredDishes.slice(0, 3).map((item) => (
-            <div
-              key={item.id}
-              className="bg-white rounded-3xl overflow-hidden border border-slate-100 shadow-card hover:shadow-hover transition-all flex flex-col justify-between"
-            >
-              <div className="relative h-44 w-full overflow-hidden">
-                <DishImage
-                  src={item.image_url}
-                  alt={item.name}
-                  className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
-                  loading="lazy"
-                  decoding="async"
-                />
-                <div className="absolute top-3 left-3 flex items-center gap-2">
-                  <VegNonVegBadge isVeg={item.is_veg} />
-                  <span className="bg-amber-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-sm">
-                    Chef Special
-                  </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {featuredDishes.slice(0, 3).map((item) => (
+              <div
+                key={item.id}
+                className="bg-white rounded-3xl overflow-hidden border border-slate-100 shadow-card hover:shadow-hover transition-all flex flex-col justify-between"
+              >
+                <div className="relative h-44 w-full overflow-hidden">
+                  <DishImage
+                    src={item.image_url}
+                    alt={item.name}
+                    className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <div className="absolute top-3 left-3 flex items-center gap-2">
+                    <VegNonVegBadge isVeg={item.is_veg} />
+                    <span className="bg-amber-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full shadow-sm">
+                      Chef Special
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between">
+                  <div>
+                    <h3 className="font-bold text-sm sm:text-base text-slate-900 mb-1">
+                      {item.name}
+                    </h3>
+                    <p className="text-xs text-slate-500 line-clamp-2 mb-3">
+                      {item.description}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                    <span className="text-base sm:text-lg font-black text-slate-900">
+                      {formatCurrency(item.base_price)}
+                    </span>
+                    <button
+                      onClick={() => handleOpenCustomize(item)}
+                      className="px-3.5 py-1.5 rounded-xl bg-orange-50 hover:bg-brand-orange text-brand-orange hover:text-white border border-orange-200 text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add to Bag</span>
+                    </button>
+                  </div>
                 </div>
               </div>
+            ))}
+          </div>
+        </section>
+      </RevealOnScroll>
 
-              <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between">
+      {/* ============================================================== */}
+      {/* 6. MOST POPULAR DISHES                                         */}
+      {/* ============================================================== */}
+      <RevealOnScroll delayMs={100}>
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-red-100 text-red-600 flex items-center justify-center font-bold">
+                <Flame className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                  Most Popular Dishes
+                </h2>
+                <p className="text-xs text-slate-500">Loved and ordered by hundreds of diners</p>
+              </div>
+            </div>
+            <Link to="/menu" className="text-xs font-bold text-brand-orange hover:underline">
+              View All
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {popularDishes.slice(0, 4).map((item) => (
+              <div
+                key={item.id}
+                className="bg-white rounded-2xl overflow-hidden border border-slate-100 shadow-sm hover:shadow-md transition-all p-3 flex flex-col justify-between"
+              >
+                <div className="relative h-36 w-full rounded-xl overflow-hidden mb-2.5">
+                  <DishImage
+                    src={item.image_url}
+                    alt={item.name}
+                    className="w-full h-full object-cover hover:scale-105 transition-transform"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <div className="absolute top-2 left-2">
+                    <VegNonVegBadge isVeg={item.is_veg} />
+                  </div>
+                </div>
+
                 <div>
-                  <h3 className="font-bold text-sm sm:text-base text-slate-900 mb-1">
+                  <h4 className="font-bold text-xs sm:text-sm text-slate-900 line-clamp-1 mb-1">
                     {item.name}
-                  </h3>
-                  <p className="text-xs text-slate-500 line-clamp-2 mb-3">
+                  </h4>
+                  <p className="text-[11px] text-slate-500 line-clamp-2 mb-2">
                     {item.description}
                   </p>
                 </div>
 
                 <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                  <span className="text-base sm:text-lg font-black text-slate-900">
+                  <span className="text-sm font-black text-slate-900">
                     {formatCurrency(item.base_price)}
                   </span>
                   <button
                     onClick={() => handleOpenCustomize(item)}
-                    className="px-3.5 py-1.5 rounded-xl bg-orange-50 hover:bg-brand-orange text-brand-orange hover:text-white border border-orange-200 text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm active:scale-95"
+                    className="p-1.5 px-3 rounded-lg bg-brand-orange text-white text-xs font-bold hover:bg-brand-orange-dark transition-all flex items-center gap-1 shadow-sm active:scale-95"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Add to Bag</span>
+                    <span>Add</span>
                   </button>
                 </div>
               </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* ============================================================== */}
-      {/* 6. MOST POPULAR DISHES                                         */}
-      {/* ============================================================== */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-red-100 text-red-600 flex items-center justify-center font-bold">
-              <Flame className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
-                Most Popular Dishes
-              </h2>
-              <p className="text-xs text-slate-500">Loved and ordered by hundreds of diners</p>
-            </div>
+            ))}
           </div>
-          <Link to="/menu" className="text-xs font-bold text-brand-orange hover:underline">
-            View All
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {popularDishes.slice(0, 4).map((item) => (
-            <div
-              key={item.id}
-              className="bg-white rounded-2xl overflow-hidden border border-slate-100 shadow-sm hover:shadow-md transition-all p-3 flex flex-col justify-between"
-            >
-              <div className="relative h-36 w-full rounded-xl overflow-hidden mb-2.5">
-                <DishImage
-                  src={item.image_url}
-                  alt={item.name}
-                  className="w-full h-full object-cover hover:scale-105 transition-transform"
-                  loading="lazy"
-                  decoding="async"
-                />
-                <div className="absolute top-2 left-2">
-                  <VegNonVegBadge isVeg={item.is_veg} />
-                </div>
-              </div>
-
-              <div>
-                <h4 className="font-bold text-xs sm:text-sm text-slate-900 line-clamp-1 mb-1">
-                  {item.name}
-                </h4>
-                <p className="text-[11px] text-slate-500 line-clamp-2 mb-2">
-                  {item.description}
-                </p>
-              </div>
-
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                <span className="text-sm font-black text-slate-900">
-                  {formatCurrency(item.base_price)}
-                </span>
-                <button
-                  onClick={() => handleOpenCustomize(item)}
-                  className="p-1.5 px-3 rounded-lg bg-brand-orange text-white text-xs font-bold hover:bg-brand-orange-dark transition-all flex items-center gap-1 shadow-sm active:scale-95"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add</span>
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
+        </section>
+      </RevealOnScroll>
 
       {/* ============================================================== */}
       {/* 7. FOOD CUSTOMIZATION & DETAIL MODAL                           */}

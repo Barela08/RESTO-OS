@@ -1,13 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { isFirebaseConfigured } from '../../lib/firebase';
 import { OrderRepository } from '../../services/firebase/orderRepository';
-import { Order, OrderStatus } from '../../types';
+import { Invoice, Order, OrderStatus } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime } from '../../utils/date';
 import { Button } from '../../components/ui/Button';
 import { OrderStatusBadge, PaymentStatusBadge } from '../../components/ui/Badge';
+import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import {
   CheckCircle2,
   ChefHat,
@@ -17,16 +18,21 @@ import {
   AlertTriangle,
   XCircle,
   UserCheck,
+  Receipt,
 } from 'lucide-react';
 
 export const OrderTrackingPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [order, setOrder] = useState<Order | null>(null);
+  const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
+  const [invoices, setInvoices] = useState<Invoice[]>(() => dbAdapter.getInvoices());
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     const fetchOrder = () => {
+      setRestaurant({ ...dbAdapter.getRestaurant() });
+      setInvoices([...dbAdapter.getInvoices()]);
       const found = dbAdapter.getOrders().find((o) => o.id === id);
       if (found) {
         setOrder({ ...found });
@@ -110,9 +116,53 @@ export const OrderTrackingPage: React.FC = () => {
     };
   }, [id]);
 
+  const payBreakdown = order ? dbAdapter.getOrderPaymentBreakdown(order.table_session_id) : null;
+  const displayPaymentStatus = order
+    ? payBreakdown && payBreakdown.totalBilled > 0
+      ? payBreakdown.paymentStatus
+      : order.payment_status || 'UNPAID'
+    : 'UNPAID';
+
+  const resolvedPaidInvoice = useMemo<Invoice | null>(() => {
+    if (!order || displayPaymentStatus !== 'PAID') return null;
+    const foundInv = invoices.find((i) => i.table_session_id === order.table_session_id);
+    if (foundInv) return foundInv;
+    const settings = dbAdapter.getSettings();
+    const matchedPayment = dbAdapter
+      .getPayments()
+      .find((p) => p.table_session_id === order.table_session_id || p.order_id === order.id);
+    return {
+      id: `inv-${order.id}`,
+      restaurant_id: order.restaurant_id,
+      invoice_number: `INV-${order.order_number.replace(/[^A-Z0-9]/gi, '').slice(-6) || order.id.slice(-6)}`,
+      payment_id: matchedPayment?.id || `pay-${order.id}`,
+      table_session_id: order.table_session_id,
+      table_id: order.table_id,
+      order_id: order.id,
+      customer_name: order.customer_name,
+      customer_phone: order.customer_phone,
+      subtotal_amount: order.subtotal_amount,
+      cgst_rate: settings.cgst_rate ?? 2.5,
+      cgst_amount: order.cgst_amount,
+      sgst_rate: settings.sgst_rate ?? 2.5,
+      sgst_amount: order.sgst_amount,
+      service_charge_amount: order.service_charge_amount ?? 0,
+      discount_amount: order.discount_amount || 0,
+      total_amount: payBreakdown && payBreakdown.totalBilled > 0 ? payBreakdown.totalBilled : order.total_amount,
+      payment_method: matchedPayment?.payment_method || 'UPI',
+      transaction_ref: matchedPayment?.transaction_ref,
+      issued_at:
+        matchedPayment?.confirmed_at ||
+        matchedPayment?.updated_at ||
+        matchedPayment?.created_at ||
+        order.updated_at ||
+        order.created_at,
+    };
+  }, [order, displayPaymentStatus, invoices, payBreakdown]);
+
   if (!order) {
     return (
-      <div className="text-center py-12 bg-white rounded-3xl p-8 border border-slate-100">
+      <div className="text-center py-12 bg-white rounded-3xl p-6 sm:p-8 border border-slate-100">
         <h3 className="font-bold text-slate-900 text-base">Order Not Found</h3>
         <p className="text-xs text-slate-500 mt-1 mb-4">The requested order ticket could not be located.</p>
         <Link to="/order">
@@ -130,12 +180,6 @@ export const OrderTrackingPage: React.FC = () => {
       setActionError((err as Error).message || 'Could not cancel order.');
     }
   };
-
-  const payBreakdown = dbAdapter.getOrderPaymentBreakdown(order.table_session_id);
-  const displayPaymentStatus =
-    payBreakdown.totalBilled > 0
-      ? payBreakdown.paymentStatus
-      : order.payment_status || 'UNPAID';
 
   const isPendingConfirmation = order.status === 'PENDING_CONFIRMATION';
   const isTerminated =
@@ -275,11 +319,30 @@ export const OrderTrackingPage: React.FC = () => {
               leftIcon={<CreditCard className="w-4 h-4" />}
               onClick={() => navigate(`/order/payment/${order.id}`)}
             >
-              View Bill & Pay Later / Now
+              View Bill &amp; Pay Later / Now
             </Button>
           </div>
         )}
       </div>
+
+      {/* Live Thermal Receipt Printer Output when Payment Completes */}
+      {resolvedPaidInvoice && !isTerminated && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between px-1">
+            <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+              <Receipt className="w-4 h-4 text-emerald-600" />
+              <span>Payment Receipt Issued</span>
+            </h3>
+            <Link
+              to={`/order/payment/${order.id}`}
+              className="text-xs font-bold text-brand-orange hover:underline"
+            >
+              Open Full Bill Page
+            </Link>
+          </div>
+          <PrintableInvoice invoice={resolvedPaidInvoice} restaurant={restaurant} order={order} />
+        </div>
+      )}
 
       {/* Confirmation Progress OR Kitchen Timeline */}
       {isPendingConfirmation ? (

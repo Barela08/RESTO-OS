@@ -529,11 +529,12 @@ export const AdminPayments: React.FC = () => {
       </div>
 
       {/* Invoice Preview Modal */}
-      <Modal isOpen={Boolean(selectedInvoice)} onClose={() => setSelectedInvoice(null)} maxWidth="xl">
+      <Modal isOpen={Boolean(selectedInvoice)} onClose={() => setSelectedInvoice(null)} maxWidth="lg">
         {selectedInvoice && (
           <PrintableInvoice
             invoice={selectedInvoice}
             restaurant={restaurant}
+            order={dbAdapter.getOrders().find((o) => o.table_session_id === selectedInvoice.table_session_id)}
             onClose={() => setSelectedInvoice(null)}
           />
         )}

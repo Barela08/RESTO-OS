@@ -44,6 +44,11 @@ import {
   waiterRoutingService,
   DEFAULT_WAITER_CONFIRM_TIMEOUT_SECONDS,
 } from '../waiterRoutingService';
+import {
+  extractOnlineOrderId,
+  isOnlineWebsiteOrderPayload,
+  parseOnlineOrderTableTag,
+} from '../../utils/orderSource';
 
 export interface CreateOrderItemInput {
   menuItemId: string;
@@ -83,6 +88,8 @@ export interface CreateOrderInput {
   waiterConfirmTimeoutSeconds?: number;
   preAuthorizedStaff?: boolean;
   actorRole?: StaffRoleType | 'customer';
+  orderSource?: 'CUSTOMER_QR' | 'STAFF_POS' | 'ONLINE_WEBSITE';
+  fulfillmentType?: 'DELIVERY' | 'PICKUP';
 }
 
 const toMillis = (val: any): number => {
@@ -176,6 +183,12 @@ export class OrderRepository {
     }
 
     // 1. Idempotency Check: Prevent duplicate order submission
+    if (input.orderId) {
+      const existingDoc = await getDoc(doc(firestore, 'orders', input.orderId)).catch(() => null);
+      if (existingDoc && existingDoc.exists()) {
+        return { ...existingDoc.data(), orderId: existingDoc.id } as FirestoreOrder;
+      }
+    }
     if (input.idempotencyKey) {
       const existingQuery = query(
         collection(firestore, 'orders'),
@@ -557,6 +570,17 @@ export class OrderRepository {
     batch.set(doc(firestore, 'orderStatusHistory', historyId), historyPayload);
 
     // Emit appropriate notification event (Waiter confirmation vs Kitchen NEW_ORDER)
+    const isOnlineOrder = isOnlineWebsiteOrderPayload({
+      orderId,
+      tableId: input.tableId,
+      tableNumber: input.tableNumber,
+      orderSource: input.orderSource,
+      fulfillmentType: input.fulfillmentType,
+      specialNotes: input.specialNotes,
+    });
+    const parsedOnlineTag = parseOnlineOrderTableTag(input.tableNumber);
+    const resolvedFulfillment = input.fulfillmentType || parsedOnlineTag.fulfillmentType || 'DELIVERY';
+
     const eventType = !requiresWaiterConfirm
       ? 'NEW_ORDER'
       : escalatedToOwner
@@ -564,12 +588,22 @@ export class OrderRepository {
       : 'ORDER_CONFIRMATION_NEEDED';
 
     const eventId = `evt_${eventType}_${orderId}`;
+    const directRecipientRoles: StaffRoleType[] | ('kitchen' | 'waiter' | 'counter' | 'admin' | 'owner' | 'customer')[] = isOnlineOrder
+      ? ['kitchen', 'counter', 'admin', 'owner', 'customer']
+      : ['kitchen', 'waiter', 'counter', 'admin', 'owner', 'customer'];
+
     batch.set(doc(firestore, 'notificationEvents', eventId), {
       eventId,
       restaurantId: input.restaurantId,
-      recipientRole: !requiresWaiterConfirm ? 'all' : escalatedToOwner ? 'counter' : 'waiter',
+      recipientRole: !requiresWaiterConfirm
+        ? isOnlineOrder
+          ? 'kitchen'
+          : 'all'
+        : escalatedToOwner
+        ? 'counter'
+        : 'waiter',
       recipientRoles: !requiresWaiterConfirm
-        ? ['kitchen', 'waiter', 'counter', 'admin', 'owner', 'customer']
+        ? directRecipientRoles
         : escalatedToOwner
         ? ['counter', 'admin', 'owner', 'customer']
         : ['waiter', 'counter', 'admin', 'owner', 'customer'],
@@ -582,7 +616,9 @@ export class OrderRepository {
       tableId: input.tableId,
       tableNumber: input.tableNumber,
       title: !requiresWaiterConfirm
-        ? `New Order ${orderNumber} — Table ${input.tableNumber}`
+        ? isOnlineOrder
+          ? `New Online ${resolvedFulfillment === 'PICKUP' ? 'Pickup' : 'Delivery'} Order ${orderNumber}`
+          : `New Order ${orderNumber} — Table ${input.tableNumber}`
         : escalatedToOwner
         ? `Escalated QR Order ${orderNumber} — Table ${input.tableNumber}`
         : `Confirm QR Order ${orderNumber} — Table ${input.tableNumber}`,
@@ -596,9 +632,18 @@ export class OrderRepository {
         total_amount: totalAmount,
         assigned_waiter_id: assignedWaiterId,
         assigned_waiter_name: assignedWaiterName,
+        ...(isOnlineOrder
+          ? {
+              order_source: 'ONLINE_WEBSITE',
+              fulfillment_type: resolvedFulfillment,
+              order_code: parsedOnlineTag.orderCode || orderNumber,
+            }
+          : {}),
       },
       spokenText: !requiresWaiterConfirm
-        ? `New order received from Table ${input.tableNumber}.`
+        ? isOnlineOrder
+          ? `New online ${resolvedFulfillment.toLowerCase()} order ${orderNumber} sent to Kitchen.`
+          : `New order received from Table ${input.tableNumber}.`
         : escalatedToOwner
         ? `Order from Table ${input.tableNumber} requires manual confirmation.`
         : `New QR order confirmation needed for Table ${input.tableNumber}.`,
@@ -626,10 +671,16 @@ export class OrderRepository {
         orderId,
         tableId: input.tableId,
         tableNumber: input.tableNumber,
-        title: `Order ${orderNumber} — Table ${input.tableNumber}`,
+        title: isOnlineOrder
+          ? `Online Order ${orderNumber}`
+          : `Order ${orderNumber} — Table ${input.tableNumber}`,
         body: `${orderPayload.itemCount} item(s) • ₹${totalAmount}`,
         clickAction: targetPushRole === 'kitchen' ? '/kitchen' : '/waiter',
-        eventPayload: { order_id: orderId, table_number: input.tableNumber },
+        eventPayload: {
+          order_id: orderId,
+          table_number: input.tableNumber,
+          ...(isOnlineOrder ? { order_source: 'ONLINE_WEBSITE', fulfillment_type: resolvedFulfillment } : {}),
+        },
         deliveryStatus: 'PENDING',
         retryCount: 0,
         createdAt: new Date().toISOString(),
@@ -1099,20 +1150,57 @@ export class OrderRepository {
       timestamp: serverTimestamp(),
     }).catch(() => {});
 
+    const isOnlineOrder = isOnlineWebsiteOrderPayload({
+      orderId,
+      tableId,
+      tableNumber,
+      specialNotes: orderData.specialNotes,
+    });
+    const parsedOnlineTag = parseOnlineOrderTableTag(tableNumber);
+    const linkedOnlineOrderId = extractOnlineOrderId(orderId);
+    const onlineOrderDisplay = parsedOnlineTag.orderCode || orderData.orderNumber || orderId;
+
+    // Sync parent onlineOrders document in Firestore when Kitchen/Staff moves an online order forward
+    if (isOnlineOrder && linkedOnlineOrderId) {
+      let targetOnlineStatus: string | null = null;
+      if (newStatus === 'PREPARING') targetOnlineStatus = 'PREPARING';
+      else if (newStatus === 'PICKED_UP') targetOnlineStatus = 'OUT_FOR_DELIVERY';
+      else if (newStatus === 'SERVED' || newStatus === 'COMPLETED') targetOnlineStatus = 'COMPLETED';
+      else if (newStatus === 'REJECTED' || newStatus === 'CANCELLED') targetOnlineStatus = 'CANCELLED';
+
+      if (targetOnlineStatus) {
+        updateDoc(doc(db, 'onlineOrders', linkedOnlineOrderId), {
+          status: targetOnlineStatus,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
+    }
+
     if (newStatus === 'PREPARING') {
       await notificationEventService
         .emitPersistentEvent({
           eventId: `evt_ORDER_PREPARING_${orderId}`,
           restaurantId: effectiveRestId,
           eventType: 'ORDER_PREPARING',
-          recipientRoles: ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'],
+          recipientRoles: isOnlineOrder
+            ? ['kitchen', 'counter', 'customer', 'admin', 'owner']
+            : ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'],
           tableSessionId,
           orderId,
           tableId,
           tableNumber,
-          title: `Preparing Order — Table ${tableNumber}`,
+          title: isOnlineOrder
+            ? `Preparing Online Order — ${onlineOrderDisplay}`
+            : `Preparing Order — Table ${tableNumber}`,
           body: `Kitchen started preparing order ${orderData.orderNumber || orderId}.`,
-          clickAction: `/order/track/${orderId}`,
+          clickAction: isOnlineOrder ? '/counter' : `/order/track/${orderId}`,
+          eventPayload: isOnlineOrder
+            ? {
+                order_source: 'ONLINE_WEBSITE',
+                fulfillment_type: parsedOnlineTag.fulfillmentType || 'DELIVERY',
+                order_code: onlineOrderDisplay,
+              }
+            : undefined,
         })
         .catch(() => {});
     } else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
@@ -1122,15 +1210,32 @@ export class OrderRepository {
             eventId: `evt_ORDER_READY_${orderId}`,
             restaurantId: effectiveRestId,
             eventType: 'ORDER_READY',
-            recipientRoles: ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'],
+            recipientRole: isOnlineOrder ? 'counter' : undefined,
+            recipientRoles: isOnlineOrder
+              ? ['counter', 'kitchen', 'customer', 'admin', 'owner']
+              : ['waiter', 'kitchen', 'counter', 'customer', 'admin', 'owner'],
             tableSessionId,
             orderId,
             tableId,
             tableNumber,
-            title: `Order Ready — Table ${tableNumber}`,
-            body: `Order ${orderData.orderNumber || orderId} is ready for pickup and serving.`,
-            spokenText: `Table ${tableNumber} order is ready for handover.`,
-            clickAction: '/waiter',
+            title: isOnlineOrder
+              ? `Online Order Ready for Cashier — ${onlineOrderDisplay}`
+              : `Order Ready — Table ${tableNumber}`,
+            body: isOnlineOrder
+              ? `Online ${parsedOnlineTag.fulfillmentType === 'PICKUP' ? 'pickup' : 'delivery'} order ${onlineOrderDisplay} is ready at Kitchen for Counter handover.`
+              : `Order ${orderData.orderNumber || orderId} is ready for pickup and serving.`,
+            spokenText: isOnlineOrder
+              ? `Attention Cashier! Online order ${onlineOrderDisplay} is ready for handover.`
+              : `Table ${tableNumber} order is ready for handover.`,
+            clickAction: isOnlineOrder ? '/counter' : '/waiter',
+            eventPayload: isOnlineOrder
+              ? {
+                  order_source: 'ONLINE_WEBSITE',
+                  fulfillment_type: parsedOnlineTag.fulfillmentType || 'DELIVERY',
+                  order_code: onlineOrderDisplay,
+                  notify_counter: true,
+                }
+              : undefined,
           },
           { dispatchBackgroundPush: true }
         )
@@ -1139,8 +1244,35 @@ export class OrderRepository {
       rtdbPresenceService.emitLiveSignal(effectiveRestId, {
         eventType: 'ORDER_READY',
         tableNumber,
-        payload: { orderId, newStatus },
+        payload: { orderId, newStatus, ...(isOnlineOrder ? { orderSource: 'ONLINE_WEBSITE', targetRole: 'counter' } : {}) },
       });
+    } else if (newStatus === 'PICKED_UP' && isOnlineOrder) {
+      await notificationEventService
+        .emitPersistentEvent(
+          {
+            eventId: `evt_ONLINE_HANDOVER_${orderId}`,
+            restaurantId: effectiveRestId,
+            eventType: 'ORDER_READY',
+            recipientRole: 'counter',
+            recipientRoles: ['counter', 'admin', 'owner'],
+            tableSessionId,
+            orderId,
+            tableId,
+            tableNumber,
+            title: `Online Order Handed Over to Counter — ${onlineOrderDisplay}`,
+            body: `Kitchen handed over online order ${onlineOrderDisplay} (${parsedOnlineTag.fulfillmentType === 'PICKUP' ? 'Customer Pickup' : 'Delivery Dispatch'}).`,
+            spokenText: `Attention Cashier! Online order ${onlineOrderDisplay} handed over for dispatch.`,
+            clickAction: '/counter',
+            eventPayload: {
+              order_source: 'ONLINE_WEBSITE',
+              fulfillment_type: parsedOnlineTag.fulfillmentType || 'DELIVERY',
+              order_code: onlineOrderDisplay,
+              notify_counter: true,
+            },
+          },
+          { dispatchBackgroundPush: true }
+        )
+        .catch(() => {});
     } else if (newStatus === 'SERVED') {
       await notificationEventService
         .emitPersistentEvent({
@@ -1152,8 +1284,12 @@ export class OrderRepository {
           orderId,
           tableId,
           tableNumber,
-          title: `Food Served — Table ${tableNumber}`,
-          body: `Order ${orderData.orderNumber || orderId} has been served to Table ${tableNumber}.`,
+          title: isOnlineOrder
+            ? `Online Order Completed — ${onlineOrderDisplay}`
+            : `Food Served — Table ${tableNumber}`,
+          body: isOnlineOrder
+            ? `Online order ${onlineOrderDisplay} completed.`
+            : `Order ${orderData.orderNumber || orderId} has been served to Table ${tableNumber}.`,
           clickAction: '/counter',
         })
         .catch(() => {});
@@ -1546,17 +1682,24 @@ export class OrderRepository {
         console.warn('[OrderRepository] Failed to sync parent order status:', err);
       }
     } else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
+      const isOnlineTicket = isOnlineWebsiteOrderPayload({ orderId, tableNumber });
       await notificationEventService
         .emitPersistentEvent(
           {
             eventId: `evt_ORDER_READY_${ticketId}`,
             restaurantId: effectiveRestId,
             eventType: 'ORDER_READY',
-            recipientRoles: ['waiter', 'kitchen', 'counter', 'admin', 'owner'],
+            recipientRole: isOnlineTicket ? 'counter' : undefined,
+            recipientRoles: isOnlineTicket
+              ? ['counter', 'kitchen', 'admin', 'owner']
+              : ['waiter', 'kitchen', 'counter', 'admin', 'owner'],
             tableNumber,
-            title: `Order Ready — Table ${tableNumber}`,
+            title: isOnlineTicket ? `Online Order Ready — ${tableNumber}` : `Order Ready — Table ${tableNumber}`,
             body: `Kitchen ticket ${ticketId} is ready.`,
-            clickAction: '/waiter',
+            clickAction: isOnlineTicket ? '/counter' : '/waiter',
+            eventPayload: isOnlineTicket
+              ? { order_source: 'ONLINE_WEBSITE', notify_counter: true }
+              : undefined,
           },
           { dispatchBackgroundPush: true }
         )

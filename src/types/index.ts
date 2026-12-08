@@ -473,6 +473,9 @@ export interface Order {
   coupon_code?: string;
   loyalty_stamp_awarded?: boolean;
   special_notes?: string;
+  order_source?: 'CUSTOMER_QR' | 'STAFF_POS' | 'ONLINE_WEBSITE';
+  fulfillment_type?: 'DELIVERY' | 'PICKUP';
+  table_number?: string;
   items: OrderItem[];
   created_at: string;
   updated_at: string;

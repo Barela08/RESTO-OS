@@ -334,14 +334,14 @@ export const WebsiteBookingsAndOrdersPanel: React.FC<WebsiteBookingsAndOrdersPan
       )}
 
       {/* Main Card */}
-      <div className={`rounded-3xl border p-5 sm:p-6 space-y-5 ${cardBg}`}>
+      <div className={`rounded-3xl border p-3.5 sm:p-6 space-y-4 sm:space-y-5 ${cardBg}`}>
         {/* Top Controls & Sub-tabs */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => setSubTab('orders')}
-              className={`px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-all border ${
+              className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-all border ${
                 subTab === 'orders'
                   ? 'bg-brand-orange text-white border-brand-orange shadow-sm'
                   : isDark
@@ -349,7 +349,7 @@ export const WebsiteBookingsAndOrdersPanel: React.FC<WebsiteBookingsAndOrdersPan
                   : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200/70'
               }`}
             >
-              <ShoppingBag className="w-4 h-4" />
+              <ShoppingBag className="w-4 h-4 shrink-0" />
               <span>Website Online Orders ({onlineOrders.length})</span>
               {pendingOrdersCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-white text-brand-orange text-[10px] font-black">
@@ -361,7 +361,7 @@ export const WebsiteBookingsAndOrdersPanel: React.FC<WebsiteBookingsAndOrdersPan
             <button
               type="button"
               onClick={() => setSubTab('bookings')}
-              className={`px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-all border ${
+              className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 transition-all border ${
                 subTab === 'bookings'
                   ? 'bg-brand-orange text-white border-brand-orange shadow-sm'
                   : isDark
@@ -369,7 +369,7 @@ export const WebsiteBookingsAndOrdersPanel: React.FC<WebsiteBookingsAndOrdersPan
                   : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200/70'
               }`}
             >
-              <Calendar className="w-4 h-4" />
+              <Calendar className="w-4 h-4 shrink-0" />
               <span>Website Table Bookings ({reservations.length})</span>
               {pendingBookingsCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-white text-brand-orange text-[10px] font-black">
@@ -380,7 +380,7 @@ export const WebsiteBookingsAndOrdersPanel: React.FC<WebsiteBookingsAndOrdersPan
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="relative flex-1 sm:w-64">
+            <div className="relative flex-1 min-w-[200px] sm:w-64">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -539,7 +539,7 @@ export const WebsiteBookingsAndOrdersPanel: React.FC<WebsiteBookingsAndOrdersPan
                           leftIcon={<Check className="w-3.5 h-3.5" />}
                           onClick={() => handleUpdateOrderStatus(order, 'CONFIRMED')}
                         >
-                          Verify Payment & Confirm
+                          Verify Paid &amp; Send to Kitchen
                         </Button>
                       )}
                       {order.status === 'CONFIRMED' && (
@@ -550,7 +550,7 @@ export const WebsiteBookingsAndOrdersPanel: React.FC<WebsiteBookingsAndOrdersPan
                           leftIcon={<ChefHat className="w-3.5 h-3.5" />}
                           onClick={() => handleUpdateOrderStatus(order, 'PREPARING')}
                         >
-                          Send to Kitchen / Preparing
+                          Start Kitchen Prep
                         </Button>
                       )}
                       {order.status === 'PREPARING' && (
@@ -561,7 +561,9 @@ export const WebsiteBookingsAndOrdersPanel: React.FC<WebsiteBookingsAndOrdersPan
                           leftIcon={<Truck className="w-3.5 h-3.5" />}
                           onClick={() => handleUpdateOrderStatus(order, 'OUT_FOR_DELIVERY')}
                         >
-                          {order.fulfillmentType === 'PICKUP' ? 'Ready for Pickup' : 'Out for Delivery'}
+                          {order.fulfillmentType === 'PICKUP'
+                            ? 'Handover to Cashier • Pickup Ready'
+                            : 'Handover to Cashier • Out for Delivery'}
                         </Button>
                       )}
                       {['CONFIRMED', 'PREPARING', 'OUT_FOR_DELIVERY'].includes(order.status) && (

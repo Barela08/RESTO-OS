@@ -6,7 +6,15 @@
 
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth, Auth } from 'firebase/auth';
-import { getFirestore, Firestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  Firestore,
+  doc,
+  getDocFromServer,
+} from 'firebase/firestore';
 import { getDatabase, Database } from 'firebase/database';
 import { getMessaging, Messaging, isSupported } from 'firebase/messaging';
 import appletConfig from '../../firebase-applet-config.json';
@@ -151,10 +159,28 @@ if (isFirebaseConfigured()) {
     app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig as Record<string, unknown>);
     if (!isTestEnvironment || hasEmulatorHost) {
       auth = getAuth(app);
-      db =
+      const targetDbId =
         firestoreDatabaseId && firestoreDatabaseId !== '(default)'
-          ? getFirestore(app, firestoreDatabaseId)
-          : getFirestore(app);
+          ? firestoreDatabaseId
+          : undefined;
+      try {
+        db =
+          typeof window !== 'undefined' && typeof indexedDB !== 'undefined'
+            ? initializeFirestore(
+                app,
+                {
+                  localCache: persistentLocalCache({
+                    tabManager: persistentMultipleTabManager(),
+                  }),
+                },
+                targetDbId
+              )
+            : targetDbId
+            ? getFirestore(app, targetDbId)
+            : getFirestore(app);
+      } catch {
+        db = targetDbId ? getFirestore(app, targetDbId) : getFirestore(app);
+      }
 
       if (explicitDatabaseUrl) {
         try {

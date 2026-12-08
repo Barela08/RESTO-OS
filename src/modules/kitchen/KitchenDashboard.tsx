@@ -18,7 +18,13 @@ import {
   Filter,
   RotateCcw,
   AlertTriangle,
+  Globe,
 } from 'lucide-react';
+import {
+  formatOrderTargetLabel,
+  isOnlineWebsiteOrderPayload,
+  parseOnlineOrderTableTag,
+} from '../../utils/orderSource';
 type TicketStatus = KitchenTicket['status'];
 
 export const KitchenDashboard: React.FC = () => {
@@ -29,6 +35,7 @@ export const KitchenDashboard: React.FC = () => {
   const [stations, setStations] = useState<KitchenStation[]>(() => dbAdapter.getKitchenStations());
   const [selectedStationId, setSelectedStationId] = useState<string>('all');
   const [kitchenTab, setKitchenTab] = useState<'ACTIVE' | 'COMPLETED'>('ACTIVE');
+  const [mobileColumn, setMobileColumn] = useState<'ALL' | 'NEW' | 'PREPARING' | 'READY'>('ALL');
   const restaurant = dbAdapter.getRestaurant();
   const restaurantId = currentProfile?.restaurant_id || restaurant?.id || 'rest-001-main';
 
@@ -95,6 +102,14 @@ export const KitchenDashboard: React.FC = () => {
                 table_number: t.table_number,
                 ticket_number: t.ticket_number,
                 order_id: t.order_id,
+                order_source: isOnlineWebsiteOrderPayload({
+                  order_id: t.order_id,
+                  table_number: t.table_number,
+                })
+                  ? 'ONLINE_WEBSITE'
+                  : undefined,
+                fulfillment_type: parseOnlineOrderTableTag(t.table_number).fulfillmentType || undefined,
+                order_code: parseOnlineOrderTableTag(t.table_number).orderCode || undefined,
               },
               created_at: new Date().toISOString(),
             },
@@ -182,19 +197,35 @@ export const KitchenDashboard: React.FC = () => {
 
   const handleMarkReady = async (ticketId: string) => {
     const ticket = allTickets.find((t) => t.id === ticketId);
+    const isOnline = isOnlineWebsiteOrderPayload({
+      order_id: ticket?.order_id,
+      table_number: ticket?.table_number,
+    });
+    const label = formatOrderTargetLabel({
+      order_id: ticket?.order_id,
+      table_number: ticket?.table_number,
+    });
     await runTicketAction(
       ticketId,
       'READY_FOR_HANDOVER',
-      `Dishes marked ready at pass for Table ${ticket?.table_number || ''}.`
+      isOnline
+        ? `Dishes marked ready at pass for ${label} — Cashier notified.`
+        : `Dishes marked ready at pass for ${label}.`
     );
   };
 
   const handleHandover = async (ticketId: string) => {
     const ticket = allTickets.find((t) => t.id === ticketId);
+    const isOnline = isOnlineWebsiteOrderPayload({
+      order_id: ticket?.order_id,
+      table_number: ticket?.table_number,
+    });
     await runTicketAction(
       ticketId,
       'PICKED_UP',
-      `Ticket ${ticket?.ticket_number || ''} handed over to waiter & moved to Completed Orders.`
+      isOnline
+        ? `Ticket ${ticket?.ticket_number || ''} handed over to Cashier & moved to Completed Orders.`
+        : `Ticket ${ticket?.ticket_number || ''} handed over to waiter & moved to Completed Orders.`
     );
   };
 
@@ -313,9 +344,35 @@ export const KitchenDashboard: React.FC = () => {
 
         {/* Three Main KDS Columns (NEW, PREPARING, READY) */}
         {kitchenTab === 'ACTIVE' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="space-y-4">
+          {/* Mobile quick column switcher so staff don't scroll past 3 tall columns */}
+          <div className="flex md:hidden items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+            {(
+              [
+                { id: 'ALL', label: `All (${activeCount})` },
+                { id: 'NEW', label: `New (${newTickets.length})` },
+                { id: 'PREPARING', label: `Cooking (${preparingTickets.length})` },
+                { id: 'READY', label: `Ready (${readyTickets.length})` },
+              ] as const
+            ).map((col) => (
+              <button
+                key={col.id}
+                type="button"
+                onClick={() => setMobileColumn(col.id)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap border transition-colors ${
+                  mobileColumn === col.id
+                    ? 'bg-brand-orange text-white border-brand-orange'
+                    : 'bg-slate-900 text-slate-300 border-slate-800'
+                }`}
+              >
+                {col.label}
+              </button>
+            ))}
+          </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 md:gap-5">
           {/* COLUMN 1: NEW ORDERS */}
-          <div className="flex flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
+          <div className={`${mobileColumn !== 'ALL' && mobileColumn !== 'NEW' ? 'hidden md:flex' : 'flex'} flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-3.5 sm:p-4 min-h-[220px] md:min-h-[500px]`}>
             <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
               <div className="flex items-center gap-2">
                 <span className="w-3 h-3 rounded-full bg-amber-400 animate-ping" />
@@ -328,19 +385,38 @@ export const KitchenDashboard: React.FC = () => {
 
             <div className="space-y-3 flex-1 overflow-y-auto">
               {newTickets.length === 0 ? (
-                <div className="h-48 flex flex-col items-center justify-center text-slate-600 text-xs">
+                <div className="h-36 md:h-48 flex flex-col items-center justify-center text-slate-600 text-xs">
                   <ChefHat className="w-8 h-8 mb-1.5 opacity-40" />
                   <span>No new pending tickets</span>
                 </div>
               ) : (
-                newTickets.map((ticket) => (
+                newTickets.map((ticket) => {
+                  const isOnlineTicket = isOnlineWebsiteOrderPayload({
+                    order_id: ticket.order_id,
+                    table_number: ticket.table_number,
+                    ...(ordersById[ticket.order_id] || {}),
+                  });
+                  return (
                   <div
                     key={ticket.id}
-                    className="bg-[#161F30] border border-amber-500/40 rounded-xl p-3.5 shadow-md space-y-2.5 transition-all hover:border-amber-400"
+                    className={`bg-[#161F30] border rounded-xl p-3.5 shadow-md space-y-2.5 transition-all ${
+                      isOnlineTicket ? 'border-indigo-500/50 hover:border-indigo-400' : 'border-amber-500/40 hover:border-amber-400'
+                    }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 font-extrabold text-xs">
-                        Table {ticket.table_number}
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span
+                        className={`px-2 py-0.5 rounded font-extrabold text-xs inline-flex items-center gap-1 ${
+                          isOnlineTicket
+                            ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                            : 'bg-amber-400/20 text-amber-300'
+                        }`}
+                      >
+                        {isOnlineTicket && <Globe className="w-3 h-3" />}
+                        {formatOrderTargetLabel({
+                          order_id: ticket.order_id,
+                          table_number: ticket.table_number,
+                          ...(ordersById[ticket.order_id] || {}),
+                        })}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <PaymentStatusBadge status={ordersById[ticket.order_id]?.payment_status || 'UNPAID'} />
@@ -396,13 +472,14 @@ export const KitchenDashboard: React.FC = () => {
                       </Button>
                     </div>
                   </div>
-                ))
+                );
+                })
               )}
             </div>
           </div>
 
           {/* COLUMN 2: PREPARING */}
-          <div className="flex flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
+          <div className={`${mobileColumn !== 'ALL' && mobileColumn !== 'PREPARING' ? 'hidden md:flex' : 'flex'} flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-3.5 sm:p-4 min-h-[220px] md:min-h-[500px]`}>
             <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
               <div className="flex items-center gap-2">
                 <Flame className="w-4 h-4 text-orange-400 animate-pulse" />
@@ -415,19 +492,38 @@ export const KitchenDashboard: React.FC = () => {
 
             <div className="space-y-3 flex-1 overflow-y-auto">
               {preparingTickets.length === 0 ? (
-                <div className="h-48 flex flex-col items-center justify-center text-slate-600 text-xs">
+                <div className="h-36 md:h-48 flex flex-col items-center justify-center text-slate-600 text-xs">
                   <Flame className="w-8 h-8 mb-1.5 opacity-40" />
                   <span>No tickets cooking</span>
                 </div>
               ) : (
-                preparingTickets.map((ticket) => (
+                preparingTickets.map((ticket) => {
+                  const isOnlineTicket = isOnlineWebsiteOrderPayload({
+                    order_id: ticket.order_id,
+                    table_number: ticket.table_number,
+                    ...(ordersById[ticket.order_id] || {}),
+                  });
+                  return (
                   <div
                     key={ticket.id}
-                    className="bg-[#161F30] border border-orange-500/40 rounded-xl p-3.5 shadow-md space-y-2.5"
+                    className={`bg-[#161F30] border rounded-xl p-3.5 shadow-md space-y-2.5 ${
+                      isOnlineTicket ? 'border-indigo-500/45' : 'border-orange-500/40'
+                    }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2 py-0.5 rounded bg-orange-400/20 text-orange-300 font-extrabold text-xs">
-                        Table {ticket.table_number}
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span
+                        className={`px-2 py-0.5 rounded font-extrabold text-xs inline-flex items-center gap-1 ${
+                          isOnlineTicket
+                            ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                            : 'bg-orange-400/20 text-orange-300'
+                        }`}
+                      >
+                        {isOnlineTicket && <Globe className="w-3 h-3" />}
+                        {formatOrderTargetLabel({
+                          order_id: ticket.order_id,
+                          table_number: ticket.table_number,
+                          ...(ordersById[ticket.order_id] || {}),
+                        })}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <PaymentStatusBadge status={ordersById[ticket.order_id]?.payment_status || 'UNPAID'} />
@@ -497,13 +593,14 @@ export const KitchenDashboard: React.FC = () => {
                       )}
                     </div>
                   </div>
-                ))
+                );
+                })
               )}
             </div>
           </div>
 
           {/* COLUMN 3: READY FOR PASS */}
-          <div className="flex flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-4 min-h-[500px]">
+          <div className={`${mobileColumn !== 'ALL' && mobileColumn !== 'READY' ? 'hidden md:flex' : 'flex'} flex-col bg-slate-900/80 rounded-2xl border border-slate-800 p-3.5 sm:p-4 min-h-[220px] md:min-h-[500px]`}>
             <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-green-400" />
@@ -511,29 +608,54 @@ export const KitchenDashboard: React.FC = () => {
                   Ready at Pass ({readyTickets.length})
                 </h3>
               </div>
-              <span className="text-[11px] font-mono text-slate-400">Waiting Waiter</span>
+              <span className="text-[11px] font-mono text-slate-400">Pickup Pass</span>
             </div>
 
             <div className="space-y-3 flex-1 overflow-y-auto">
               {readyTickets.length === 0 ? (
-                <div className="h-48 flex flex-col items-center justify-center text-slate-600 text-xs">
+                <div className="h-36 md:h-48 flex flex-col items-center justify-center text-slate-600 text-xs">
                   <CheckCircle2 className="w-8 h-8 mb-1.5 opacity-40" />
                   <span>No tickets waiting at the pass</span>
                 </div>
               ) : (
-                readyTickets.map((ticket) => (
+                readyTickets.map((ticket) => {
+                  const isOnlineTicket = isOnlineWebsiteOrderPayload({
+                    order_id: ticket.order_id,
+                    table_number: ticket.table_number,
+                    ...(ordersById[ticket.order_id] || {}),
+                  });
+                  return (
                   <div
                     key={ticket.id}
-                    className="bg-[#161F30] border border-green-500/50 rounded-xl p-3.5 shadow-md space-y-2.5 animate-pulse-subtle"
+                    className={`bg-[#161F30] border rounded-xl p-3.5 shadow-md space-y-2.5 animate-pulse-subtle ${
+                      isOnlineTicket ? 'border-indigo-500/60' : 'border-green-500/50'
+                    }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2.5 py-1 rounded bg-green-500/20 text-green-300 font-extrabold text-xs">
-                        Table {ticket.table_number}
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span
+                        className={`px-2.5 py-1 rounded font-extrabold text-xs inline-flex items-center gap-1 ${
+                          isOnlineTicket
+                            ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                            : 'bg-green-500/20 text-green-300'
+                        }`}
+                      >
+                        {isOnlineTicket && <Globe className="w-3 h-3" />}
+                        {formatOrderTargetLabel({
+                          order_id: ticket.order_id,
+                          table_number: ticket.table_number,
+                          ...(ordersById[ticket.order_id] || {}),
+                        })}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <PaymentStatusBadge status={ordersById[ticket.order_id]?.payment_status || 'UNPAID'} />
-                        <span className="text-[10px] bg-green-900/60 text-green-300 px-2 py-0.5 rounded-full font-bold">
-                          Waiter Notified
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                            isOnlineTicket
+                              ? 'bg-indigo-900/70 text-indigo-200 border border-indigo-500/40'
+                              : 'bg-green-900/60 text-green-300'
+                          }`}
+                        >
+                          {isOnlineTicket ? 'Cashier Notified' : 'Waiter Notified'}
                         </span>
                       </div>
                     </div>
@@ -567,19 +689,29 @@ export const KitchenDashboard: React.FC = () => {
                       </Button>
                       <Button
                         size="sm"
-                        variant="outline"
-                        className="flex-1 text-xs text-slate-200 border-slate-700 hover:bg-slate-800"
+                        variant={isOnlineTicket ? 'orange' : 'outline'}
+                        className={`flex-1 text-xs ${
+                          isOnlineTicket
+                            ? 'font-bold'
+                            : 'text-slate-200 border-slate-700 hover:bg-slate-800'
+                        }`}
                         disabled={busyTicketId === ticket.id}
                         onClick={() => handleHandover(ticket.id)}
                       >
-                        {busyTicketId === ticket.id ? 'Handing Over...' : 'Hand Over to Waiter'}
+                        {busyTicketId === ticket.id
+                          ? 'Handing Over...'
+                          : isOnlineTicket
+                          ? 'Hand Over to Cashier'
+                          : 'Hand Over to Waiter'}
                       </Button>
                     </div>
                   </div>
-                ))
+                );
+                })
               )}
             </div>
           </div>
+        </div>
         </div>
         )}
 
@@ -625,9 +757,13 @@ export const KitchenDashboard: React.FC = () => {
                   >
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="px-2 py-0.5 rounded bg-slate-800 text-white font-bold text-xs">
-                            Table {ticket.table_number}
+                            {formatOrderTargetLabel({
+                              order_id: ticket.order_id,
+                              table_number: ticket.table_number,
+                              ...(ordersById[ticket.order_id] || {}),
+                            })}
                           </span>
                           <span className="text-[11px] font-mono text-slate-400">{ticket.ticket_number}</span>
                         </div>

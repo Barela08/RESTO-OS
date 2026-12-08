@@ -4,12 +4,13 @@ import { useSessionStore } from '../../store/sessionStore';
 import { useCartStore } from '../../store/cartStore';
 import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { dbAdapter } from '../../services/databaseAdapter';
-import { Order, OrderStatus } from '../../types';
+import { Invoice, Order } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { formatDate, formatTime } from '../../utils/date';
 import { OrderStatusBadge, PaymentStatusBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
+import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import {
   Clock,
   UtensilsCrossed,
@@ -18,23 +19,22 @@ import {
   ChevronRight,
   Eye,
   CheckCircle2,
-  AlertCircle,
-  CreditCard,
-  ShoppingBag,
-  Sparkles,
+  Printer,
+  ArrowLeft,
 } from 'lucide-react';
 
 type FilterType = 'ALL' | 'COMPLETED' | 'PENDING' | 'CANCELLED' | 'PAID' | 'UNPAID';
 
 export const CustomerOrdersPage: React.FC = () => {
   const navigate = useNavigate();
-  const { currentSession, table } = useSessionStore();
+  const { currentSession } = useSessionStore();
   const { addItem } = useCartStore();
   const { customer, isLoggedIn } = useCustomerAuthStore();
 
   const [orders, setOrders] = useState<Order[]>([]);
   const [filter, setFilter] = useState<FilterType>('ALL');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [showModalReceipt, setShowModalReceipt] = useState(false);
   const [isReorderModalOpen, setIsReorderModalOpen] = useState(false);
   const [reorderSuccessMsg, setReorderSuccessMsg] = useState<string | null>(null);
 
@@ -391,93 +391,171 @@ export const CustomerOrdersPage: React.FC = () => {
       {/* ============================================================== */}
       {/* ORDER DETAILS MODAL                                            */}
       {/* ============================================================== */}
-      {selectedOrder && (
-        <Modal
-          isOpen={!!selectedOrder}
-          onClose={() => setSelectedOrder(null)}
-          title={`Order ${selectedOrder.order_number}`}
-          description={`Placed on ${formatDate(selectedOrder.created_at)} at ${formatTime(selectedOrder.created_at)}`}
-        >
-          <div className="space-y-4">
-            <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs">
-              <div>
-                <p className="text-slate-500">Dining Table</p>
-                <p className="font-bold text-slate-900">
-                  Table {selectedOrder.table?.table_number || 'T-00'} ({selectedOrder.table?.floor_area || 'Main'})
-                </p>
-              </div>
-              <div>
-                <p className="text-slate-500">Order Status</p>
-                <div className="mt-0.5">
-                  <OrderStatusBadge status={selectedOrder.status} />
-                </div>
-              </div>
-            </div>
+      {selectedOrder && (() => {
+        const selectedPayStatus = getOrderPaymentStatus(selectedOrder);
+        const restaurant = dbAdapter.getRestaurant();
+        const settings = dbAdapter.getSettings();
+        const matchedInv = dbAdapter
+          .getInvoices()
+          .find((i) => i.table_session_id === selectedOrder.table_session_id);
+        const matchedPayment = dbAdapter
+          .getPayments()
+          .find(
+            (p) =>
+              p.table_session_id === selectedOrder.table_session_id || p.order_id === selectedOrder.id
+          );
+        const modalInvoice: Invoice | null =
+          selectedPayStatus === 'PAID'
+            ? matchedInv || {
+                id: `inv-${selectedOrder.id}`,
+                restaurant_id: selectedOrder.restaurant_id,
+                invoice_number: `INV-${selectedOrder.order_number.replace(/[^A-Z0-9]/gi, '').slice(-6) || selectedOrder.id.slice(-6)}`,
+                payment_id: matchedPayment?.id || `pay-${selectedOrder.id}`,
+                table_session_id: selectedOrder.table_session_id,
+                table_id: selectedOrder.table_id,
+                order_id: selectedOrder.id,
+                customer_name: selectedOrder.customer_name,
+                customer_phone: selectedOrder.customer_phone,
+                subtotal_amount: selectedOrder.subtotal_amount,
+                cgst_rate: settings.cgst_rate ?? 2.5,
+                cgst_amount: selectedOrder.cgst_amount,
+                sgst_rate: settings.sgst_rate ?? 2.5,
+                sgst_amount: selectedOrder.sgst_amount,
+                service_charge_amount: selectedOrder.service_charge_amount ?? 0,
+                discount_amount: selectedOrder.discount_amount || 0,
+                total_amount: selectedOrder.total_amount,
+                payment_method: matchedPayment?.payment_method || 'UPI',
+                transaction_ref: matchedPayment?.transaction_ref,
+                issued_at:
+                  matchedPayment?.confirmed_at ||
+                  matchedPayment?.updated_at ||
+                  matchedPayment?.created_at ||
+                  selectedOrder.updated_at ||
+                  selectedOrder.created_at,
+              }
+            : null;
 
-            {/* Items List */}
-            <div className="space-y-2">
-              <h4 className="text-xs font-bold text-slate-900">Itemized Breakdown:</h4>
-              <div className="space-y-2 max-h-48 overflow-y-auto">
-                {selectedOrder.items.map((i) => (
-                  <div
-                    key={i.id}
-                    className="p-2.5 rounded-xl bg-white border border-slate-200 flex justify-between text-xs"
-                  >
-                    <div>
-                      <p className="font-bold text-slate-900">
-                        {i.quantity}x {i.item_name}
-                      </p>
-                      {i.special_instructions && (
-                        <p className="text-[10px] text-slate-500 italic">"{i.special_instructions}"</p>
-                      )}
+        return (
+          <Modal
+            isOpen={!!selectedOrder}
+            onClose={() => {
+              setShowModalReceipt(false);
+              setSelectedOrder(null);
+            }}
+            maxWidth={showModalReceipt ? 'lg' : 'md'}
+            title={`Order ${selectedOrder.order_number}`}
+            description={`Placed on ${formatDate(selectedOrder.created_at)} at ${formatTime(selectedOrder.created_at)}`}
+          >
+            {showModalReceipt && modalInvoice ? (
+              <div className="space-y-4">
+                <button
+                  type="button"
+                  onClick={() => setShowModalReceipt(false)}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Order Details</span>
+                </button>
+                <PrintableInvoice
+                  invoice={modalInvoice}
+                  restaurant={restaurant}
+                  order={selectedOrder}
+                />
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs">
+                  <div>
+                    <p className="text-slate-500">Dining Table</p>
+                    <p className="font-bold text-slate-900">
+                      Table {selectedOrder.table?.table_number || 'T-00'} ({selectedOrder.table?.floor_area || 'Main'})
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Order Status</p>
+                    <div className="mt-0.5">
+                      <OrderStatusBadge status={selectedOrder.status} />
                     </div>
-                    <span className="font-black text-slate-900">
-                      {formatCurrency(i.total_price)}
+                  </div>
+                </div>
+
+                {/* Items List */}
+                <div className="space-y-2">
+                  <h4 className="text-xs font-bold text-slate-900">Itemized Breakdown:</h4>
+                  <div className="space-y-2 max-h-48 overflow-y-auto">
+                    {selectedOrder.items.map((i) => (
+                      <div
+                        key={i.id}
+                        className="p-2.5 rounded-xl bg-white border border-slate-200 flex justify-between text-xs"
+                      >
+                        <div>
+                          <p className="font-bold text-slate-900">
+                            {i.quantity}x {i.item_name}
+                          </p>
+                          {i.special_instructions && (
+                            <p className="text-[10px] text-slate-500 italic">"{i.special_instructions}"</p>
+                          )}
+                        </div>
+                        <span className="font-black text-slate-900">
+                          {formatCurrency(i.total_price)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Totals */}
+                <div className="space-y-1.5 pt-2 border-t border-slate-100 text-xs">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Subtotal</span>
+                    <span>{formatCurrency(selectedOrder.subtotal_amount)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-500 text-[11px]">
+                    <span>Taxes (CGST 2.5% + SGST 2.5%)</span>
+                    <span>{formatCurrency(selectedOrder.cgst_amount + selectedOrder.sgst_amount)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-900 font-extrabold text-sm pt-1.5 border-t border-slate-200">
+                    <span>Total Amount</span>
+                    <span className="text-brand-orange">
+                      {formatCurrency(selectedOrder.total_amount)}
                     </span>
                   </div>
-                ))}
-              </div>
-            </div>
+                </div>
 
-            {/* Totals */}
-            <div className="space-y-1.5 pt-2 border-t border-slate-100 text-xs">
-              <div className="flex justify-between text-slate-600">
-                <span>Subtotal</span>
-                <span>{formatCurrency(selectedOrder.subtotal_amount)}</span>
+                <div className="flex flex-wrap gap-2 pt-2">
+                  {modalInvoice && (
+                    <Button
+                      variant="primary"
+                      className="w-full flex items-center justify-center gap-1.5"
+                      onClick={() => setShowModalReceipt(true)}
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>Print Thermal Receipt</span>
+                    </Button>
+                  )}
+                  <Link to={`/order/track/${selectedOrder.id}`} className="flex-1">
+                    <Button variant="outline" className="w-full">
+                      Live Tracking
+                    </Button>
+                  </Link>
+                  <Button
+                    variant="orange"
+                    className="flex-1 flex items-center justify-center gap-1.5"
+                    onClick={() => {
+                      setShowModalReceipt(false);
+                      setSelectedOrder(null);
+                      handleOpenReorder(selectedOrder);
+                    }}
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Reorder Items</span>
+                  </Button>
+                </div>
               </div>
-              <div className="flex justify-between text-slate-500 text-[11px]">
-                <span>Taxes (CGST 2.5% + SGST 2.5%)</span>
-                <span>{formatCurrency(selectedOrder.cgst_amount + selectedOrder.sgst_amount)}</span>
-              </div>
-              <div className="flex justify-between text-slate-900 font-extrabold text-sm pt-1.5 border-t border-slate-200">
-                <span>Total Amount</span>
-                <span className="text-brand-orange">
-                  {formatCurrency(selectedOrder.total_amount)}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex gap-2.5 pt-2">
-              <Link to={`/order/track/${selectedOrder.id}`} className="flex-1">
-                <Button variant="outline" className="w-full">
-                  Live Tracking
-                </Button>
-              </Link>
-              <Button
-                variant="orange"
-                className="flex-1 flex items-center justify-center gap-1.5"
-                onClick={() => {
-                  setSelectedOrder(null);
-                  handleOpenReorder(selectedOrder);
-                }}
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>Reorder Items</span>
-              </Button>
-            </div>
-          </div>
-        </Modal>
-      )}
+            )}
+          </Modal>
+        );
+      })()}
 
       {/* ============================================================== */}
       {/* REORDER CONFIRMATION MODAL                                     */}

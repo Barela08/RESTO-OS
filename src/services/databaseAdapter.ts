@@ -60,6 +60,15 @@ import {
   OrderReassignmentRecord,
   CustomStaffRole,
 } from '../types';
+import type { OnlineOrder, OnlineOrderStatus } from '../types/website';
+import {
+  buildOnlineOrderId,
+  buildOnlineOrderTableTag,
+  extractOnlineOrderId,
+  isOnlineWebsiteOrderPayload,
+  ONLINE_WEBSITE_TABLE_ID,
+  parseOnlineOrderTableTag,
+} from '../utils/orderSource';
 import { QRService, createSafeQRTokenId, validateFirestoreQRTokenPayload } from './qrService';
 import { audioService } from './audioService';
 import { voiceAnnouncementService } from './voiceAnnouncementService';
@@ -469,6 +478,15 @@ class DatabaseAdapter {
   private hasLoadedFirestoreTables = false;
   private hasPersistedFirestoreTables = false;
   private hasLoadedFirestoreQRTokens = false;
+  private onlineOrderKdsSyncHandler:
+    | ((onlineOrderId: string, status: OnlineOrderStatus, staffNote?: string) => void)
+    | null = null;
+
+  public registerOnlineOrderSyncHandler(
+    handler: (onlineOrderId: string, status: OnlineOrderStatus, staffNote?: string) => void
+  ) {
+    this.onlineOrderKdsSyncHandler = handler;
+  }
 
   private isFirebaseMode(): boolean {
     return isFirebaseConfigured() && Boolean(db);
@@ -727,6 +745,17 @@ class DatabaseAdapter {
           risk_score: Number(fo.riskScore || 0),
           risk_flags: Array.isArray(fo.riskFlags) ? fo.riskFlags : [],
           special_notes: fo.specialNotes || undefined,
+          order_source: isOnlineWebsiteOrderPayload({
+            orderId: fo.orderId,
+            tableId: fo.tableId,
+            tableNumber: fo.tableNumber,
+            specialNotes: fo.specialNotes,
+          })
+            ? 'ONLINE_WEBSITE'
+            : undefined,
+          fulfillment_type:
+            parseOnlineOrderTableTag(fo.tableNumber).fulfillmentType || undefined,
+          table_number: fo.tableNumber || tableRef?.table_number || undefined,
           items,
           created_at: this.parseFirestoreTimestamp(fo.createdAt),
           updated_at: this.parseFirestoreTimestamp(fo.updatedAt),
@@ -3921,6 +3950,265 @@ class DatabaseAdapter {
     return abuseProtectionService.getAuditLogsForRestaurant(this.restaurant.id);
   }
 
+  private notifyOnlineOrderKdsTransition(
+    orderId: string,
+    targetStatus: 'PREPARING' | 'OUT_FOR_DELIVERY' | 'COMPLETED' | 'CANCELLED',
+    note?: string
+  ) {
+    const linkedOnlineId = extractOnlineOrderId(orderId);
+    if (!linkedOnlineId) return;
+    if (this.onlineOrderKdsSyncHandler) {
+      try {
+        this.onlineOrderKdsSyncHandler(linkedOnlineId, targetStatus, note);
+      } catch {
+        // Non-blocking sync callback
+      }
+    }
+  }
+
+  public async dispatchOnlineOrderToKitchenAsync(onlineOrder: OnlineOrder): Promise<Order> {
+    const linkedOrderId = buildOnlineOrderId(onlineOrder.orderId);
+    const existingOrder = this.orders.find((o) => o.id === linkedOrderId);
+    const existingTickets = this.kitchenTickets.filter((t) => t.order_id === linkedOrderId);
+    if (existingOrder && existingTickets.length > 0) {
+      return existingOrder;
+    }
+
+    const nowIso = new Date().toISOString();
+    const restId = onlineOrder.restaurantId || this.restaurant.id;
+    const tableNumber = buildOnlineOrderTableTag(onlineOrder.fulfillmentType, onlineOrder.orderCode);
+    const tableSessionId = `sess-web-${onlineOrder.orderId}`;
+    const addressSummary =
+      onlineOrder.fulfillmentType === 'PICKUP'
+        ? 'Self Pickup at Counter'
+        : [onlineOrder.deliveryAddress, onlineOrder.city, onlineOrder.pincode].filter(Boolean).join(', ');
+    const notesParts = [
+      `[ONLINE_WEBSITE] [${onlineOrder.fulfillmentType}] ${onlineOrder.customerName} (${onlineOrder.mobileNumber})`,
+      addressSummary,
+      onlineOrder.deliveryNotes ? `Note: ${onlineOrder.deliveryNotes}` : '',
+    ].filter(Boolean);
+    const specialNotes = notesParts.join(' • ').slice(0, 490);
+
+    const enrichedItems = onlineOrder.items.map((entry, idx) => {
+      const matchedMenu =
+        this.menuItems.find((m) => m.id === entry.menuItemId) ||
+        this.menuItems.find((m) => m.name.toLowerCase() === entry.name.toLowerCase());
+      return {
+        menuItemId: entry.menuItemId || matchedMenu?.id || `web-item-${idx + 1}`,
+        variantId: undefined as string | undefined,
+        quantity: entry.quantity,
+        specialInstructions: '',
+        name: entry.name || matchedMenu?.name || 'Online Dish',
+        basePrice: entry.unitPrice,
+        isAvailable: true,
+        kitchenStationId: matchedMenu?.kitchen_station_id || 'stn-1',
+        unitPrice: entry.unitPrice,
+        lineTotal: entry.totalPrice,
+        variantName: undefined as string | undefined,
+      };
+    });
+
+    const localOrderItems: OrderItem[] = enrichedItems.map((it, idx) => ({
+      id: `oi-${linkedOrderId}-${idx + 1}`,
+      order_id: linkedOrderId,
+      menu_item_id: it.menuItemId,
+      variant_id: it.variantId,
+      variant_name: it.variantName,
+      item_name: it.name,
+      unit_price: it.unitPrice,
+      quantity: it.quantity,
+      total_price: it.lineTotal,
+      special_instructions: it.specialInstructions || undefined,
+      status: 'NEW',
+      kitchen_station_id: it.kitchenStationId,
+      addons: [],
+    }));
+
+    const order: Order = existingOrder || {
+      id: linkedOrderId,
+      restaurant_id: restId,
+      order_number: onlineOrder.orderCode,
+      table_id: ONLINE_WEBSITE_TABLE_ID,
+      table_session_id: tableSessionId,
+      customer_name: onlineOrder.customerName,
+      customer_phone: onlineOrder.mobileNumber,
+      subtotal_amount: onlineOrder.subtotal,
+      cgst_amount: onlineOrder.cgstAmount,
+      sgst_amount: onlineOrder.sgstAmount,
+      service_charge_amount: 0,
+      discount_amount: onlineOrder.discountAmount || 0,
+      total_amount: onlineOrder.totalAmount,
+      paid_amount: onlineOrder.totalAmount,
+      balance_due: 0,
+      status: 'PLACED',
+      payment_status: 'PAID',
+      preferred_payment_mode: 'ONLINE_PREPAID',
+      confirmation_status: 'CONFIRMED',
+      confirmed_by_name: 'Online Order Desk',
+      confirmed_at: nowIso,
+      coupon_code: onlineOrder.couponCode,
+      special_notes: specialNotes,
+      order_source: 'ONLINE_WEBSITE',
+      fulfillment_type: onlineOrder.fulfillmentType,
+      table_number: tableNumber,
+      items: localOrderItems,
+      created_at: onlineOrder.createdAt || nowIso,
+      updated_at: nowIso,
+    };
+
+    if (!existingOrder) {
+      this.orders = [order, ...this.orders.filter((o) => o.id !== linkedOrderId)];
+    }
+
+    if (existingTickets.length === 0) {
+      const stationGroups: Record<string, OrderItem[]> = {};
+      localOrderItems.forEach((oi) => {
+        const stId = oi.kitchen_station_id || 'stn-1';
+        if (!stationGroups[stId]) stationGroups[stId] = [];
+        stationGroups[stId].push(oi);
+      });
+
+      Object.entries(stationGroups).forEach(([stationId, items]) => {
+        const station = this.kitchenStations.find((s) => s.id === stationId);
+        const ticketId = `tkt-${linkedOrderId}-${stationId}`;
+        const ticket: KitchenTicket = {
+          id: ticketId,
+          restaurant_id: restId,
+          order_id: linkedOrderId,
+          order,
+          station_id: stationId,
+          station,
+          ticket_number: `WEB-${onlineOrder.orderCode}`,
+          status: 'NEW',
+          items,
+          table_number: tableNumber,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+        if (!this.kitchenTickets.some((t) => t.id === ticketId)) {
+          this.kitchenTickets.unshift(ticket);
+        }
+      });
+    }
+
+    // Notify ONLY Kitchen and Counter (NEVER Waiter!)
+    this.addNotification({
+      recipient_role: 'kitchen',
+      title: `New Online ${onlineOrder.fulfillmentType === 'PICKUP' ? 'Pickup' : 'Delivery'} Order (${onlineOrder.orderCode})`,
+      message: `${onlineOrder.customerName} • ${onlineOrder.itemCount} item(s) • Prep in Kitchen`,
+      event_type: 'NEW_ORDER',
+      reference_id: linkedOrderId,
+      sound_type: 'CHIME',
+    });
+
+    this.addNotification({
+      recipient_role: 'counter',
+      title: `Online Order Confirmed to Kitchen (${onlineOrder.orderCode})`,
+      message: `${onlineOrder.customerName} • ₹${onlineOrder.totalAmount.toFixed(0)} (${onlineOrder.fulfillmentType})`,
+      event_type: 'NEW_ORDER',
+      reference_id: linkedOrderId,
+      sound_type: 'CHIME',
+    });
+
+    if (!this.isFirebaseMode()) {
+      this.emitNotificationEvent('NEW_ORDER', linkedOrderId, {
+        order_id: linkedOrderId,
+        order_number: onlineOrder.orderCode,
+        order_code: onlineOrder.orderCode,
+        table_id: ONLINE_WEBSITE_TABLE_ID,
+        table_number: tableNumber,
+        order_source: 'ONLINE_WEBSITE',
+        fulfillment_type: onlineOrder.fulfillmentType,
+      });
+    }
+
+    this.notify();
+
+    if (this.isFirebaseMode() && db) {
+      try {
+        await OrderRepository.createOrder({
+          orderId: linkedOrderId,
+          orderNumber: onlineOrder.orderCode,
+          restaurantId: restId,
+          tableSessionId,
+          tableId: ONLINE_WEBSITE_TABLE_ID,
+          tableNumber,
+          items: enrichedItems.map((it) => ({
+            menuItemId: it.menuItemId,
+            variantId: it.variantId,
+            quantity: it.quantity,
+            specialInstructions: it.specialInstructions,
+            name: it.name,
+            basePrice: it.basePrice,
+            isAvailable: true,
+            kitchenStationId: it.kitchenStationId,
+          })),
+          customerPhone: onlineOrder.mobileNumber,
+          customerName: onlineOrder.customerName,
+          specialNotes,
+          discountAmount: onlineOrder.discountAmount || 0,
+          idempotencyKey: `web-${onlineOrder.orderId}`,
+          preferredPaymentMode: 'ONLINE_PREPAID',
+          preAuthorizedStaff: true,
+          actorRole: 'counter',
+          orderSource: 'ONLINE_WEBSITE',
+          fulfillmentType: onlineOrder.fulfillmentType,
+        });
+
+        // Mark prepaid payment status cleanly under Counter/Owner/Admin rule after create
+        OrderRepository.editOrderTransaction(restId, linkedOrderId, {
+          paymentStatus: 'PAID',
+          paidAmount: onlineOrder.totalAmount,
+          balanceDue: 0,
+        }).catch(() => {});
+      } catch (err) {
+        console.warn('[DatabaseAdapter] Failed to sync online order to Firestore Kitchen:', err);
+      }
+    }
+
+    return order;
+  }
+
+  public async syncOnlineOrderStatusToKitchenAsync(
+    onlineOrderId: string,
+    status: OnlineOrderStatus,
+    staffNote?: string
+  ): Promise<void> {
+    const linkedOrderId = buildOnlineOrderId(onlineOrderId);
+    const existingOrder = this.orders.find((o) => o.id === linkedOrderId);
+    if (!existingOrder) return;
+
+    let targetOrderStatus: OrderStatus | null = null;
+    if (status === 'PREPARING' && ['NEW', 'PLACED', 'ACCEPTED', 'PENDING_CONFIRMATION'].includes(existingOrder.status)) {
+      targetOrderStatus = 'PREPARING';
+    } else if (status === 'OUT_FOR_DELIVERY' && !['PICKED_UP', 'SERVED', 'COMPLETED'].includes(existingOrder.status)) {
+      targetOrderStatus = 'PICKED_UP';
+    } else if (status === 'COMPLETED' && existingOrder.status !== 'SERVED' && existingOrder.status !== 'COMPLETED') {
+      targetOrderStatus = 'SERVED';
+    } else if (status === 'CANCELLED' && !['CANCELLED', 'REJECTED'].includes(existingOrder.status)) {
+      targetOrderStatus = 'CANCELLED';
+    }
+
+    if (!targetOrderStatus) return;
+
+    const nowIso = new Date().toISOString();
+    existingOrder.status = targetOrderStatus;
+    existingOrder.updated_at = nowIso;
+    this.syncLocalTicketsForOrderStatus(linkedOrderId, targetOrderStatus, nowIso);
+    this.notify();
+
+    if (this.isFirebaseMode() && db) {
+      OrderRepository.updateOrderStatus(
+        existingOrder.restaurant_id || this.restaurant.id,
+        linkedOrderId,
+        targetOrderStatus,
+        undefined,
+        'counter',
+        staffNote || `Online order desk set status to ${status}`
+      ).catch((err) => console.warn('[DatabaseAdapter] Online order -> Kitchen status sync warning:', err));
+    }
+  }
+
   // ------------------------------------------------------------------
   // 3. KITCHEN TICKETS & WAITER WORKFLOW
   // ------------------------------------------------------------------
@@ -3932,6 +4220,15 @@ class DatabaseAdapter {
     const ticket = this.kitchenTickets.find(t => t.id === ticketId);
     if (!ticket) return;
 
+    const order = this.orders.find(o => o.id === ticket.order_id);
+    const isOnlineOrder = isOnlineWebsiteOrderPayload({
+      order_id: ticket.order_id,
+      table_number: ticket.table_number,
+      ...(order || {}),
+    });
+    const parsedOnline = parseOnlineOrderTableTag(ticket.table_number);
+    const onlineOrderCode = parsedOnline.orderCode || order?.order_number || ticket.ticket_number;
+
     ticket.status = newStatus;
     ticket.updated_at = new Date().toISOString();
 
@@ -3939,34 +4236,88 @@ class DatabaseAdapter {
       ticket.accepted_at = new Date().toISOString();
     } else if (newStatus === 'PREPARING') {
       ticket.prep_started_at = new Date().toISOString();
+      if (isOnlineOrder) {
+        this.notifyOnlineOrderKdsTransition(ticket.order_id, 'PREPARING');
+      }
     } else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
       ticket.ready_at = new Date().toISOString();
 
-      // Trigger chime and notification to assigned waiter
-      this.addNotification({
-        recipient_role: 'waiter',
-        title: `Food Ready: Table ${ticket.table_number}`,
-        message: `${ticket.ticket_number} is ready for pick up at ${ticket.station?.name || 'Kitchen'}.`,
-        event_type: 'ORDER_READY',
-        reference_id: ticket.id,
-        sound_type: 'BELL',
-      });
-      // Do not play waiter bell on kitchen device. Waiter mobile will receive alert and play bell.
-      this.emitNotificationEvent('ORDER_READY', ticket.id, {
-        table_number: ticket.table_number,
-        ticket_number: ticket.ticket_number,
-        station_name: ticket.station?.name || 'Kitchen',
-        waiter_id: ticket.order?.waiter_id,
-      });
+      if (isOnlineOrder) {
+        // Online Website Orders go STRICTLY to Cashier (counter) — NEVER Waiter
+        this.addNotification({
+          recipient_role: 'counter',
+          title: `Online Order Ready for Cashier: ${onlineOrderCode}`,
+          message: `${ticket.ticket_number} (${parsedOnline.fulfillmentType === 'PICKUP' ? 'Self Pickup' : 'Delivery'}) is ready in Kitchen.`,
+          event_type: 'ORDER_READY',
+          reference_id: ticket.id,
+          sound_type: 'CHIME',
+        });
+        this.emitNotificationEvent('ORDER_READY', ticket.id, {
+          order_id: ticket.order_id,
+          order_number: onlineOrderCode,
+          order_code: onlineOrderCode,
+          table_number: ticket.table_number,
+          ticket_number: ticket.ticket_number,
+          station_name: ticket.station?.name || 'Kitchen',
+          order_source: 'ONLINE_WEBSITE',
+          fulfillment_type: parsedOnline.fulfillmentType || 'DELIVERY',
+          notify_counter: true,
+        });
+      } else {
+        // Dine-In Table Orders go to assigned Waiter
+        this.addNotification({
+          recipient_role: 'waiter',
+          title: `Food Ready: Table ${ticket.table_number}`,
+          message: `${ticket.ticket_number} is ready for pick up at ${ticket.station?.name || 'Kitchen'}.`,
+          event_type: 'ORDER_READY',
+          reference_id: ticket.id,
+          sound_type: 'BELL',
+        });
+        // Do not play waiter bell on kitchen device. Waiter mobile will receive alert and play bell.
+        this.emitNotificationEvent('ORDER_READY', ticket.id, {
+          order_id: ticket.order_id,
+          table_number: ticket.table_number,
+          ticket_number: ticket.ticket_number,
+          station_name: ticket.station?.name || 'Kitchen',
+          waiter_id: ticket.order?.waiter_id,
+        });
+      }
     } else if (newStatus === 'HANDED_OVER' || newStatus === 'PICKED_UP') {
       (ticket as any).handed_over_at = new Date().toISOString();
+      if (isOnlineOrder) {
+        this.addNotification({
+          recipient_role: 'counter',
+          title: `Online Handover at Counter: ${onlineOrderCode}`,
+          message: `Kitchen handed over online order ${onlineOrderCode} (${parsedOnline.fulfillmentType === 'PICKUP' ? 'Pickup' : 'Delivery'}).`,
+          event_type: 'ORDER_READY',
+          reference_id: ticket.id,
+          sound_type: 'CHIME',
+        });
+        this.emitNotificationEvent('ORDER_READY', `handover_${ticket.id}`, {
+          order_id: ticket.order_id,
+          order_number: onlineOrderCode,
+          order_code: onlineOrderCode,
+          table_number: ticket.table_number,
+          ticket_number: ticket.ticket_number,
+          order_source: 'ONLINE_WEBSITE',
+          fulfillment_type: parsedOnline.fulfillmentType || 'DELIVERY',
+          notify_counter: true,
+        });
+        this.notifyOnlineOrderKdsTransition(ticket.order_id, 'OUT_FOR_DELIVERY');
+      }
+    } else if (newStatus === 'SERVED') {
+      if (isOnlineOrder) {
+        this.notifyOnlineOrderKdsTransition(ticket.order_id, 'COMPLETED');
+      }
     } else if (newStatus === 'REJECTED' || newStatus === 'CANCELLED') {
       ticket.rejection_reason = rejectionReason || 'Item unavailable';
+      if (isOnlineOrder) {
+        this.notifyOnlineOrderKdsTransition(ticket.order_id, 'CANCELLED', ticket.rejection_reason);
+      }
     }
 
     // Check sibling tickets to update parent order status (supports both forward & undo/step-back)
     const allOrderTickets = this.kitchenTickets.filter(t => t.order_id === ticket.order_id);
-    const order = this.orders.find(o => o.id === ticket.order_id);
 
     if (order) {
       if (allOrderTickets.every(t => t.status === 'SERVED')) {
@@ -3983,7 +4334,9 @@ class DatabaseAdapter {
         order.status = 'PLACED';
       } else if (allOrderTickets.every(t => t.status === 'REJECTED' || (t.status as string) === 'CANCELLED')) {
         order.status = 'REJECTED';
-        this.checkAndRevertTableIfNoActiveOrders(order.table_id);
+        if (!isOnlineOrder) {
+          this.checkAndRevertTableIfNoActiveOrders(order.table_id);
+        }
       }
       order.updated_at = new Date().toISOString();
     }
@@ -4027,6 +4380,15 @@ class DatabaseAdapter {
     const ticket = this.kitchenTickets.find((t) => t.id === ticketId);
     if (!ticket) throw new Error('Kitchen ticket not found.');
 
+    const order = this.orders.find((o) => o.id === ticket.order_id);
+    const isOnlineOrder = isOnlineWebsiteOrderPayload({
+      order_id: ticket.order_id,
+      table_number: ticket.table_number,
+      ...(order || {}),
+    });
+    const parsedOnline = parseOnlineOrderTableTag(ticket.table_number);
+    const onlineOrderCode = parsedOnline.orderCode || order?.order_number || ticket.ticket_number;
+
     if (this.isFirebaseMode() && db) {
       await OrderRepository.updateKitchenTicketStatus(
         ticket.restaurant_id || this.restaurant.id,
@@ -4041,18 +4403,48 @@ class DatabaseAdapter {
     ticket.status = newStatus;
     ticket.updated_at = nowIso;
     if (newStatus === 'ACCEPTED') ticket.accepted_at = nowIso;
-    else if (newStatus === 'PREPARING') ticket.prep_started_at = nowIso;
-    else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') ticket.ready_at = nowIso;
-    else if (newStatus === 'HANDED_OVER' || newStatus === 'PICKED_UP' || newStatus === 'SERVED') {
+    else if (newStatus === 'PREPARING') {
+      ticket.prep_started_at = nowIso;
+      if (isOnlineOrder) this.notifyOnlineOrderKdsTransition(ticket.order_id, 'PREPARING');
+    } else if (newStatus === 'READY' || newStatus === 'READY_FOR_HANDOVER') {
+      ticket.ready_at = nowIso;
+      if (isOnlineOrder) {
+        this.addNotification({
+          recipient_role: 'counter',
+          title: `Online Order Ready for Cashier: ${onlineOrderCode}`,
+          message: `${ticket.ticket_number} is ready in Kitchen.`,
+          event_type: 'ORDER_READY',
+          reference_id: ticket.id,
+          sound_type: 'CHIME',
+        });
+      }
+    } else if (newStatus === 'HANDED_OVER' || newStatus === 'PICKED_UP' || newStatus === 'SERVED') {
       (ticket as any).handed_over_at = nowIso;
+      if (isOnlineOrder) {
+        if (newStatus === 'SERVED') {
+          this.notifyOnlineOrderKdsTransition(ticket.order_id, 'COMPLETED');
+        } else {
+          this.addNotification({
+            recipient_role: 'counter',
+            title: `Online Handover at Counter: ${onlineOrderCode}`,
+            message: `Kitchen handed over online order ${onlineOrderCode}.`,
+            event_type: 'ORDER_READY',
+            reference_id: ticket.id,
+            sound_type: 'CHIME',
+          });
+          this.notifyOnlineOrderKdsTransition(ticket.order_id, 'OUT_FOR_DELIVERY');
+        }
+      }
     } else if (newStatus === 'REJECTED' || newStatus === 'CANCELLED') {
       ticket.rejection_reason = rejectionReason || 'Item unavailable';
+      if (isOnlineOrder) {
+        this.notifyOnlineOrderKdsTransition(ticket.order_id, 'CANCELLED', ticket.rejection_reason);
+      }
     } else if (newStatus === 'NEW') {
       ticket.rejection_reason = undefined;
     }
 
     const allOrderTickets = this.kitchenTickets.filter((t) => t.order_id === ticket.order_id);
-    const order = this.orders.find((o) => o.id === ticket.order_id);
     if (order) {
       if (allOrderTickets.every((t) => t.status === 'SERVED')) {
         order.status = 'SERVED';
@@ -4099,10 +4491,17 @@ class DatabaseAdapter {
     const order = this.orders.find(o => o.id === orderId);
     if (!order) return;
 
+    const isOnlineOrder = isOnlineWebsiteOrderPayload(order);
     const nowIso = new Date().toISOString();
     order.status = newStatus;
     order.updated_at = nowIso;
     this.syncLocalTicketsForOrderStatus(orderId, newStatus, nowIso);
+    if (isOnlineOrder) {
+      if (newStatus === 'PREPARING') this.notifyOnlineOrderKdsTransition(orderId, 'PREPARING', reason);
+      else if (newStatus === 'PICKED_UP') this.notifyOnlineOrderKdsTransition(orderId, 'OUT_FOR_DELIVERY', reason);
+      else if (newStatus === 'SERVED' || newStatus === 'COMPLETED') this.notifyOnlineOrderKdsTransition(orderId, 'COMPLETED', reason);
+      else if (newStatus === 'CANCELLED' || newStatus === 'REJECTED') this.notifyOnlineOrderKdsTransition(orderId, 'CANCELLED', reason);
+    }
     this.notify();
 
     if (db) {
@@ -4116,7 +4515,7 @@ class DatabaseAdapter {
       ).catch((err) => console.warn('[OrderRepository] Firestore order status sync warning:', err));
     }
 
-    if (newStatus === 'CANCELLED' || newStatus === 'REJECTED') {
+    if ((newStatus === 'CANCELLED' || newStatus === 'REJECTED') && !isOnlineOrder) {
       this.checkAndRevertTableIfNoActiveOrders(order.table_id);
     }
   }
@@ -4129,6 +4528,8 @@ class DatabaseAdapter {
   ): Promise<void> {
     const order = this.orders.find((o) => o.id === orderId);
     if (!order) throw new Error('Order not found.');
+
+    const isOnlineOrder = isOnlineWebsiteOrderPayload(order);
 
     if (this.isFirebaseMode() && db) {
       await OrderRepository.updateOrderStatus(
@@ -4145,7 +4546,13 @@ class DatabaseAdapter {
     order.status = newStatus;
     order.updated_at = nowIso;
     this.syncLocalTicketsForOrderStatus(orderId, newStatus, nowIso);
-    if (newStatus === 'CANCELLED' || newStatus === 'REJECTED') {
+    if (isOnlineOrder) {
+      if (newStatus === 'PREPARING') this.notifyOnlineOrderKdsTransition(orderId, 'PREPARING', reason);
+      else if (newStatus === 'PICKED_UP') this.notifyOnlineOrderKdsTransition(orderId, 'OUT_FOR_DELIVERY', reason);
+      else if (newStatus === 'SERVED' || newStatus === 'COMPLETED') this.notifyOnlineOrderKdsTransition(orderId, 'COMPLETED', reason);
+      else if (newStatus === 'CANCELLED' || newStatus === 'REJECTED') this.notifyOnlineOrderKdsTransition(orderId, 'CANCELLED', reason);
+    }
+    if ((newStatus === 'CANCELLED' || newStatus === 'REJECTED') && !isOnlineOrder) {
       this.checkAndRevertTableIfNoActiveOrders(order.table_id);
     }
     this.notify();
@@ -6849,17 +7256,37 @@ class DatabaseAdapter {
           'ORDER_ESCALATED',
         ].includes(persistentType)
       ) {
+        const isOnlineEvt = isOnlineWebsiteOrderPayload({
+          orderId: payload?.order_id,
+          tableId: payload?.table_id,
+          tableNumber: payload?.table_number,
+          ...(payload || {}),
+        });
+        const baseTargetRoles = notificationEventService.getTargetRolesForEvent(persistentType);
+        const filteredRoles = isOnlineEvt
+          ? baseTargetRoles.filter((r) => r !== 'waiter')
+          : baseTargetRoles;
+        const finalRoles =
+          isOnlineEvt && (persistentType === 'ORDER_READY' || persistentType === 'ORDER_SERVED') && !filteredRoles.includes('counter')
+            ? (['counter', ...filteredRoles] as any)
+            : filteredRoles;
+
         notificationEventService
           .emitPersistentEvent({
             eventId: referenceId ? `evt_${persistentType}_${referenceId}` : undefined,
             restaurantId: this.restaurant.id,
             eventType: persistentType,
+            recipientRole: isOnlineEvt && (persistentType === 'ORDER_READY' || persistentType === 'ORDER_SERVED') ? 'counter' : undefined,
+            recipientRoles: finalRoles,
             orderId: payload?.order_id || undefined,
             callId: payload?.call_id || undefined,
             tableId: payload?.table_id || undefined,
             tableNumber: payload?.table_number || undefined,
-            title: `${persistentType.replace(/_/g, ' ')} — Table ${payload?.table_number || ''}`,
+            title: isOnlineEvt
+              ? `${persistentType.replace(/_/g, ' ')} — Online ${payload?.order_code || payload?.order_number || ''}`
+              : `${persistentType.replace(/_/g, ' ')} — Table ${payload?.table_number || ''}`,
             body: payload?.reason || payload?.notes || 'Restaurant status update',
+            clickAction: isOnlineEvt && (persistentType === 'ORDER_READY' || persistentType === 'ORDER_SERVED') ? '/counter' : undefined,
             eventPayload: payload,
           })
           .catch(() => {});

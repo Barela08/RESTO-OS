@@ -18,6 +18,7 @@ import {
 import { db, isFirebaseConfigured } from '../../lib/firebase';
 import { dbAdapter } from '../databaseAdapter';
 import { notificationEventService } from './notificationEventService';
+import { buildOnlineOrderId, buildOnlineOrderTableTag, ONLINE_WEBSITE_TABLE_ID } from '../../utils/orderSource';
 import {
   ContactMessage,
   ContactMessageStatus,
@@ -73,7 +74,28 @@ const STORAGE_KEYS = {
   contactCooldown: 'resto_os_contact_last_submit_v1',
   myReservationIds: 'resto_os_my_reservation_ids_v1',
   onlineOrders: 'resto_os_website_online_orders_v1',
+  bundleCache: 'resto_os_website_bundle_cache_v1',
 };
+
+const NETWORK_READ_TIMEOUT_MS = 4000;
+
+async function withNetworkTimeout<T>(promise: Promise<T>, timeoutMs = NETWORK_READ_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('Network request timed out'));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 const memoryFallback = new Map<string, string>();
 
@@ -286,6 +308,12 @@ export interface PublicWebsiteBundle {
 class WebsiteRepositoryService {
   private listeners = new Set<() => void>();
 
+  constructor() {
+    dbAdapter.registerOnlineOrderSyncHandler((onlineOrderId, status, staffNote) => {
+      this.syncOnlineOrderStatusFromKds(onlineOrderId, status, staffNote).catch(() => {});
+    });
+  }
+
   public subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
     return () => {
@@ -339,7 +367,7 @@ class WebsiteRepositoryService {
   public async getWebsiteConfig(restaurantId: string): Promise<RestaurantWebsiteConfig> {
     if (isFirebaseConfigured() && db) {
       try {
-        const snap = await getDoc(doc(db, 'websiteConfigs', restaurantId));
+        const snap = await withNetworkTimeout(getDoc(doc(db, 'websiteConfigs', restaurantId)));
         if (snap.exists()) {
           const data = snap.data() as RestaurantWebsiteConfig;
           const fallback = this.getDefaultConfigForRestaurant(restaurantId);
@@ -354,7 +382,7 @@ class WebsiteRepositoryService {
           return merged;
         }
       } catch {
-        // Gracefully fall back to local config when offline or unseeded
+        // Gracefully fall back to local config when offline or slow
       }
     }
     return this.getLocalConfig(restaurantId);
@@ -374,7 +402,7 @@ class WebsiteRepositoryService {
           where('slug', '==', cleanSlug),
           limit(1)
         );
-        const snap = await getDocs(q);
+        const snap = await withNetworkTimeout(getDocs(q));
         if (!snap.empty) {
           const data = snap.docs[0].data() as RestaurantWebsiteConfig;
           const fallback = this.getDefaultConfigForRestaurant(data.restaurantId || snap.docs[0].id);
@@ -1181,8 +1209,42 @@ class WebsiteRepositoryService {
     return updated;
   }
 
+  public getCachedPublicWebsiteBundle(options: {
+    slug?: string;
+    restaurantId?: string;
+    allowDraftPreview?: boolean;
+  }): PublicWebsiteBundle | null {
+    const key = options.slug
+      ? `slug:${sanitizeRestaurantSlug(options.slug, '')}`
+      : `rest:${options.restaurantId || dbAdapter.getRestaurant().id}`;
+    const cacheMap = readLocal<Record<string, PublicWebsiteBundle>>(STORAGE_KEYS.bundleCache, {});
+    const cached = cacheMap[key];
+    if (!cached) return null;
+    if (Boolean(options.allowDraftPreview) !== Boolean(cached.isDraftPreview)) {
+      return null;
+    }
+    return cached;
+  }
+
+  private saveCachedPublicWebsiteBundle(
+    options: { slug?: string; restaurantId?: string },
+    bundle: PublicWebsiteBundle
+  ): void {
+    const cacheMap = readLocal<Record<string, PublicWebsiteBundle>>(STORAGE_KEYS.bundleCache, {});
+    const keyByRest = `rest:${bundle.config.restaurantId}`;
+    cacheMap[keyByRest] = bundle;
+    if (options.slug) {
+      cacheMap[`slug:${sanitizeRestaurantSlug(options.slug, '')}`] = bundle;
+    }
+    if (bundle.config.slug) {
+      cacheMap[`slug:${bundle.config.slug}`] = bundle;
+    }
+    writeLocal(STORAGE_KEYS.bundleCache, cacheMap);
+  }
+
   /**
    * One-shot loader for the complete public restaurant website bundle.
+   * Uses fast timeout & persistent cache fallback on poor/offline networks.
    */
   public async loadPublicWebsiteBundle(options: {
     slug?: string;
@@ -1190,14 +1252,21 @@ class WebsiteRepositoryService {
     allowDraftPreview?: boolean;
   }): Promise<PublicWebsiteBundle | null> {
     let config: RestaurantWebsiteConfig | null = null;
-    if (options.slug) {
-      config = await this.getWebsiteConfigBySlug(options.slug);
-    } else {
-      const restId = options.restaurantId || dbAdapter.getRestaurant().id;
-      config = await this.getWebsiteConfig(restId);
+    try {
+      if (options.slug) {
+        config = await this.getWebsiteConfigBySlug(options.slug);
+      } else {
+        const restId = options.restaurantId || dbAdapter.getRestaurant().id;
+        config = await this.getWebsiteConfig(restId);
+      }
+    } catch {
+      const cached = this.getCachedPublicWebsiteBundle(options);
+      if (cached) return cached;
     }
 
-    if (!config) return null;
+    if (!config) {
+      return this.getCachedPublicWebsiteBundle(options);
+    }
 
     const isDraftPreview = Boolean(options.allowDraftPreview);
     if (!config.isPublished && !isDraftPreview) {
@@ -1213,12 +1282,25 @@ class WebsiteRepositoryService {
 
     const content = isDraftPreview ? config.draft : config.published || config.draft;
     const [offers, gallery, reviews] = await Promise.all([
-      this.getOffers(config.restaurantId, true),
-      this.getGalleryImages(config.restaurantId, true),
-      this.getCustomerReviews(config.restaurantId, true),
+      withNetworkTimeout(this.getOffers(config.restaurantId, true)).catch(() =>
+        readLocal<RestaurantOffer[]>(STORAGE_KEYS.offers, []).filter(
+          (o) => o.restaurantId === config!.restaurantId && o.isActive
+        )
+      ),
+      withNetworkTimeout(this.getGalleryImages(config.restaurantId, true)).catch(() => {
+        const local = readLocal<GalleryImage[]>(STORAGE_KEYS.gallery, []).filter(
+          (img) => img.restaurantId === config!.restaurantId && img.isActive
+        );
+        return local.length > 0 ? local : buildDefaultGalleryImages(config!.restaurantId);
+      }),
+      withNetworkTimeout(this.getCustomerReviews(config.restaurantId, true)).catch(() =>
+        readLocal<PublicCustomerReview[]>(STORAGE_KEYS.reviews, []).filter(
+          (r) => r.restaurantId === config!.restaurantId && r.isApproved
+        )
+      ),
     ]);
 
-    return {
+    const bundle: PublicWebsiteBundle = {
       config,
       content,
       offers,
@@ -1226,6 +1308,8 @@ class WebsiteRepositoryService {
       reviews,
       isDraftPreview,
     };
+    this.saveCachedPublicWebsiteBundle(options, bundle);
+    return bundle;
   }
 
   // ------------------------------------------------------------------
@@ -1411,6 +1495,57 @@ class WebsiteRepositoryService {
     );
   }
 
+  /**
+   * Internal sync triggered by Kitchen / KDS transitions (never re-dispatches back to Kitchen)
+   */
+  public async syncOnlineOrderStatusFromKds(
+    orderId: string,
+    status: OnlineOrderStatus,
+    staffNote = ''
+  ): Promise<OnlineOrder | null> {
+    const now = new Date().toISOString();
+    const local = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []);
+    let target = local.find((o) => o.orderId === orderId) || null;
+    if (!target && isFirebaseConfigured() && db) {
+      try {
+        const snap = await getDoc(doc(db, 'onlineOrders', orderId));
+        if (snap.exists()) target = snap.data() as OnlineOrder;
+      } catch {
+        // Ignore
+      }
+    }
+    if (!target || target.status === status) return target;
+
+    const updated: OnlineOrder = {
+      ...target,
+      status,
+      paymentStatus: 'VERIFIED_PAID',
+      staffNote: staffNote.trim() || target.staffNote || '',
+      updatedAt: now,
+    };
+
+    writeLocal(STORAGE_KEYS.onlineOrders, [
+      updated,
+      ...local.filter((o) => o.orderId !== orderId),
+    ]);
+    this.notify();
+
+    if (isFirebaseConfigured() && db) {
+      try {
+        await updateDoc(doc(db, 'onlineOrders', orderId), {
+          status: updated.status,
+          paymentStatus: updated.paymentStatus,
+          staffNote: updated.staffNote,
+          updatedAt: updated.updatedAt,
+        });
+      } catch {
+        // Non-blocking Firestore update
+      }
+    }
+
+    return updated;
+  }
+
   public async updateOnlineOrderStatus(
     orderId: string,
     status: OnlineOrderStatus,
@@ -1461,6 +1596,85 @@ class WebsiteRepositoryService {
         });
       } catch (err) {
         console.warn('[WebsiteRepository] Could not update online order status:', err);
+      }
+    }
+
+    // Automatically dispatch to Kitchen KDS on Confirm (or Preparing if confirmed directly)
+    if (status === 'CONFIRMED' || status === 'PREPARING') {
+      try {
+        await dbAdapter.dispatchOnlineOrderToKitchenAsync(updated);
+      } catch (err) {
+        console.warn('[WebsiteRepository] Could not dispatch confirmed online order to Kitchen:', err);
+      }
+    }
+
+    // Keep linked Kitchen order & tickets in sync for subsequent status actions
+    if (
+      status === 'PREPARING' ||
+      status === 'OUT_FOR_DELIVERY' ||
+      status === 'COMPLETED' ||
+      status === 'CANCELLED'
+    ) {
+      try {
+        await dbAdapter.syncOnlineOrderStatusToKitchenAsync(updated.orderId, status, staffNote);
+      } catch (err) {
+        console.warn('[WebsiteRepository] Could not sync online order status to Kitchen:', err);
+      }
+    }
+
+    // When online order is handed over / marked Ready for Pickup or Out for Delivery -> notify Cashier ONLY (never Waiter!)
+    if (status === 'OUT_FOR_DELIVERY') {
+      const linkedOrderId = buildOnlineOrderId(updated.orderId);
+      const tableTag = buildOnlineOrderTableTag(updated.fulfillmentType, updated.orderCode);
+      const isPickup = updated.fulfillmentType === 'PICKUP';
+      const title = isPickup
+        ? `Online Pickup Ready at Counter (${updated.orderCode})`
+        : `Online Delivery Handover (${updated.orderCode})`;
+      const body = `${updated.customerName} (${updated.mobileNumber}) • ${updated.itemCount} item(s) • ₹${updated.totalAmount.toFixed(0)} — ${isPickup ? 'Ready for Customer Pickup at Counter' : 'Handed over for Delivery Dispatch'}.`;
+
+      try {
+        dbAdapter.addNotification({
+          recipient_role: 'counter',
+          title,
+          message: body,
+          event_type: 'ORDER_READY',
+          reference_id: linkedOrderId,
+          sound_type: 'CHIME',
+        });
+      } catch {
+        // Non-blocking local notification
+      }
+
+      try {
+        await notificationEventService.emitPersistentEvent(
+          {
+            eventId: `evt_ONLINE_HANDOVER_${linkedOrderId}`,
+            restaurantId: updated.restaurantId,
+            eventType: 'ORDER_READY',
+            recipientRole: 'counter',
+            recipientRoles: ['counter', 'admin', 'owner'],
+            orderId: linkedOrderId,
+            tableId: ONLINE_WEBSITE_TABLE_ID,
+            tableNumber: tableTag,
+            title,
+            body,
+            spokenText: `Attention Cashier! Online ${isPickup ? 'pickup' : 'delivery'} order ${updated.orderCode} is ready for counter handover.`,
+            clickAction: '/counter',
+            eventPayload: {
+              order_id: linkedOrderId,
+              order_number: updated.orderCode,
+              order_code: updated.orderCode,
+              table_id: ONLINE_WEBSITE_TABLE_ID,
+              table_number: tableTag,
+              order_source: 'ONLINE_WEBSITE',
+              fulfillment_type: updated.fulfillmentType,
+              notify_counter: true,
+            },
+          },
+          { dispatchBackgroundPush: true }
+        );
+      } catch {
+        // Non-blocking persistent notification
       }
     }
 

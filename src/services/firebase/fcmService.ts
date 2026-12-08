@@ -58,7 +58,9 @@ export class FCMService {
       return undefined;
     }
     try {
-      const reg = await navigator.serviceWorker.register(this.buildServiceWorkerUrl());
+      const reg = await navigator.serviceWorker.register(this.buildServiceWorkerUrl(), {
+        scope: '/firebase-cloud-messaging-push-scope',
+      });
       this.swRegistration = reg;
       return reg;
     } catch (swErr) {

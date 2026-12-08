@@ -30,6 +30,7 @@ import { StaffRoleType, VoiceSettings } from '../../types';
 import { audioService } from '../audioService';
 import { voiceAnnouncementService } from '../voiceAnnouncementService';
 import { deviceRegistrationService } from './deviceRegistrationService';
+import { isOnlineWebsiteOrderPayload } from '../../utils/orderSource';
 
 export type DeviceRoleContext = StaffRoleType | 'customer';
 
@@ -160,10 +161,16 @@ export class NotificationEventService {
    * Customer devices NEVER play waiter bells, kitchen chimes, or counter alerts.
    */
   public getRoutingPolicy(
-    eventType: PersistentNotificationEventType,
+    eventType: PersistentNotificationEventType | string,
     role: DeviceRoleContext,
-    orderId?: string | null
+    orderId?: string | null,
+    eventPayload?: Record<string, any> | null
   ): RoleRouteDirective {
+    const isOnlineOrder = isOnlineWebsiteOrderPayload({
+      orderId,
+      ...(eventPayload || {}),
+    });
+
     if (role === 'customer') {
       // Customer devices only receive silent UI status updates — NEVER staff sounds or vibration
       const trackPath = orderId ? `/order/track/${orderId}` : '/orders';
@@ -231,6 +238,18 @@ export class NotificationEventService {
     }
 
     if (role === 'waiter') {
+      // Waiter strictly handles restaurant dine-in table orders/calls — NEVER online website orders
+      if (isOnlineOrder) {
+        return {
+          notify: false,
+          sound: 'NONE',
+          vibrate: false,
+          browserPush: false,
+          voiceAnnounce: false,
+          clickAction: '/waiter',
+        };
+      }
+
       switch (eventType) {
         case 'ORDER_CONFIRMATION_NEEDED':
         case 'ORDER_READY':
@@ -275,6 +294,20 @@ export class NotificationEventService {
     }
 
     if (role === 'counter') {
+      if (
+        (eventType === 'ORDER_READY' || eventType === 'ORDER_SERVED') &&
+        (isOnlineOrder || eventPayload?.notify_counter === true)
+      ) {
+        return {
+          notify: true,
+          sound: 'COUNTER_CHIME',
+          vibrate: true,
+          browserPush: true,
+          voiceAnnounce: true,
+          clickAction: '/counter',
+        };
+      }
+
       switch (eventType) {
         case 'NEW_ORDER':
         case 'ORDER_CONFIRMED':
@@ -527,9 +560,29 @@ export class NotificationEventService {
     input: EmitPersistentEventInput,
     options: { dispatchBackgroundPush?: boolean } = {}
   ): Promise<{ persisted: boolean; event: FirestoreNotificationEvent; error?: string }> {
-    const targetRoles = input.recipientRoles || this.getTargetRolesForEvent(input.eventType);
-    const primaryRecipientRole =
+    const isOnlineOrder = isOnlineWebsiteOrderPayload({
+      orderId: input.orderId,
+      tableId: input.tableId,
+      tableNumber: input.tableNumber,
+      ...(input.eventPayload || {}),
+    });
+
+    let targetRoles = input.recipientRoles || this.getTargetRolesForEvent(input.eventType);
+    if (isOnlineOrder) {
+      targetRoles = targetRoles.filter((r) => r !== 'waiter');
+      if ((input.eventType === 'ORDER_READY' || input.eventType === 'ORDER_SERVED') && !targetRoles.includes('counter')) {
+        targetRoles = ['counter', ...targetRoles];
+      }
+    }
+
+    const rawPrimaryRole =
       input.recipientRole || (targetRoles.length === 1 ? (targetRoles[0] as StaffRoleType | 'customer') : 'all');
+    const primaryRecipientRole =
+      isOnlineOrder && rawPrimaryRole === 'waiter'
+        ? targetRoles.includes('counter')
+          ? 'counter'
+          : ((targetRoles[0] as StaffRoleType | 'customer') || 'counter')
+        : rawPrimaryRole;
 
     const referenceKey = input.orderId || input.callId || input.tableId || Date.now();
     const stableEventId =
@@ -537,7 +590,9 @@ export class NotificationEventService {
 
     const defaultClickAction =
       input.clickAction ||
-      (input.eventType === 'NEW_ORDER'
+      (isOnlineOrder && (input.eventType === 'ORDER_READY' || input.eventType === 'ORDER_SERVED')
+        ? '/counter'
+        : input.eventType === 'NEW_ORDER'
         ? '/kitchen'
         : input.eventType === 'ORDER_READY' || input.eventType === 'CALL_WAITER'
         ? '/waiter'
@@ -567,6 +622,7 @@ export class NotificationEventService {
         table_number: input.tableNumber,
         order_id: input.orderId,
         call_id: input.callId,
+        ...(isOnlineOrder ? { order_source: 'ONLINE_WEBSITE', notify_counter: true } : {}),
       },
       spokenText: input.spokenText || input.body,
       language: input.language || 'en',
@@ -595,7 +651,11 @@ export class NotificationEventService {
       if (options.dispatchBackgroundPush && typeof window !== 'undefined') {
         const pushRoles = targetRoles.filter((r) => r !== 'customer') as StaffRoleType[];
         if (pushRoles.length > 0) {
-          this.dispatchServerPush(input.restaurantId, pushRoles[0], eventDoc).catch(() => {});
+          const preferredRole =
+            isOnlineOrder && (input.eventType === 'ORDER_READY' || input.eventType === 'ORDER_SERVED')
+              ? 'counter'
+              : pushRoles[0];
+          this.dispatchServerPush(input.restaurantId, preferredRole, eventDoc).catch(() => {});
         }
       }
 
@@ -806,10 +866,21 @@ export class NotificationEventService {
 
         // Process newly arrived or unacknowledged events relevant to this device's role
         events.forEach((evt) => {
+          const isOnlineEvt = isOnlineWebsiteOrderPayload({
+            orderId: evt.orderId,
+            tableId: evt.tableId,
+            tableNumber: evt.tableNumber,
+            ...(evt.eventPayload || {}),
+          });
+
+          // Waiter strictly NEVER receives online website order notifications
+          if (params.role === 'waiter' && isOnlineEvt) return;
+
+          const hasExplicitRoles = Array.isArray(evt.recipientRoles) && evt.recipientRoles.length > 0;
           const isForThisRole =
-            evt.recipientRole === 'all' ||
+            (hasExplicitRoles && evt.recipientRoles!.includes(params.role)) ||
+            (!hasExplicitRoles && evt.recipientRole === 'all') ||
             evt.recipientRole === params.role ||
-            (Array.isArray(evt.recipientRoles) && evt.recipientRoles.includes(params.role)) ||
             params.role === 'admin' ||
             params.role === 'owner';
 
@@ -860,7 +931,13 @@ export class NotificationEventService {
         ? this.activeStationRole
         : role;
 
-    const directive = this.getRoutingPolicy(evt.eventType, effectiveRole, evt.orderId);
+    const mergedPayload = {
+      ...(evt.eventPayload || {}),
+      orderId: evt.orderId,
+      tableId: evt.tableId,
+      tableNumber: evt.tableNumber,
+    };
+    const directive = this.getRoutingPolicy(evt.eventType, effectiveRole, evt.orderId, mergedPayload);
     if (!directive.notify) return;
 
     // Customer devices strictly NEVER play audio bells, speech, or vibration

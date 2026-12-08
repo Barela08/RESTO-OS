@@ -1,21 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { QRService } from '../../services/qrService';
 import { isFirebaseConfigured } from '../../lib/firebase';
 import { OrderRepository } from '../../services/firebase/orderRepository';
-import { BillingRepository } from '../../services/firebase/billingRepository';
 import { Order, Payment, Invoice, PaymentSettings, PaymentVerificationRequest } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { Button } from '../../components/ui/Button';
 import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import {
-  CreditCard,
   Banknote,
   QrCode,
   CheckCircle2,
   AlertTriangle,
-  Receipt,
   Sparkles,
   ArrowLeft,
   Clock,
@@ -24,7 +21,6 @@ import {
   ExternalLink,
   ShieldCheck,
   XCircle,
-  HelpCircle,
 } from 'lucide-react';
 
 export const CustomerPaymentPage: React.FC = () => {
@@ -50,6 +46,8 @@ export const CustomerPaymentPage: React.FC = () => {
   const [activeMethods, setActiveMethods] = useState(() =>
     dbAdapter.getActivePaymentMethodsForCustomer()
   );
+  const receiptSectionRef = useRef<HTMLDivElement | null>(null);
+  const wasPaidRef = useRef(false);
 
   useEffect(() => {
     const updateData = () => {
@@ -69,12 +67,16 @@ export const CustomerPaymentPage: React.FC = () => {
         );
         if (existingPay) {
           setPayment({ ...existingPay });
-          const inv = dbAdapter.getInvoices().find(i => i.payment_id === existingPay.id || i.table_session_id === ord.table_session_id);
-          if (inv) {
-            setInvoice({ ...inv });
-            if (ord.total_amount >= dbAdapter.getSettings().loyalty_min_order_amount) {
-              setStampWon(true);
-            }
+        }
+        const inv = dbAdapter.getInvoices().find(
+          i =>
+            (existingPay && i.payment_id === existingPay.id) ||
+            i.table_session_id === ord.table_session_id
+        );
+        if (inv) {
+          setInvoice({ ...inv });
+          if (ord.total_amount >= dbAdapter.getSettings().loyalty_min_order_amount) {
+            setStampWon(true);
           }
         }
 
@@ -200,6 +202,47 @@ export const CustomerPaymentPage: React.FC = () => {
     };
   }, [order, payableAmount, paymentSettings.upi_id, paymentSettings.merchant_name, restaurant.name, upiQrRetryNonce]);
 
+  const isPaidConfirmed = Boolean(
+    order &&
+      (order.payment_status === 'PAID' ||
+        payment?.payment_status === 'PAID' ||
+        (invoice && remainingBalance <= 0.01))
+  );
+
+  const resolvedPaidInvoice: Invoice | null =
+    isPaidConfirmed && order
+      ? invoice || {
+          id: `inv-${order.id}`,
+          restaurant_id: order.restaurant_id,
+          invoice_number: `INV-${order.order_number.replace(/[^A-Z0-9]/gi, '').slice(-6) || order.id.slice(-6)}`,
+          payment_id: payment?.id || `pay-${order.id}`,
+          table_session_id: order.table_session_id,
+          table_id: order.table_id,
+          order_id: order.id,
+          customer_name: order.customer_name,
+          customer_phone: order.customer_phone,
+          subtotal_amount: order.subtotal_amount,
+          cgst_rate: dbAdapter.getSettings().cgst_rate ?? 2.5,
+          cgst_amount: order.cgst_amount,
+          sgst_rate: dbAdapter.getSettings().sgst_rate ?? 2.5,
+          sgst_amount: order.sgst_amount,
+          service_charge_amount: order.service_charge_amount ?? 0,
+          discount_amount: order.discount_amount || 0,
+          total_amount: effectiveTotal > 0 ? effectiveTotal : order.total_amount,
+          payment_method: payment?.payment_method || (selectedMethod === 'CASH' ? 'CASH' : 'UPI'),
+          transaction_ref: payment?.transaction_ref,
+          issued_at:
+            payment?.confirmed_at || payment?.updated_at || payment?.created_at || order.updated_at || order.created_at,
+        }
+      : null;
+
+  useEffect(() => {
+    if (resolvedPaidInvoice && !wasPaidRef.current) {
+      wasPaidRef.current = true;
+      receiptSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [resolvedPaidInvoice]);
+
   if (!order) {
     return (
       <div className="text-center py-12 bg-white rounded-3xl p-8 border border-slate-100">
@@ -299,13 +342,13 @@ export const CustomerPaymentPage: React.FC = () => {
       {/* ============================================================== */}
       {/* 1. PAYMENT CONFIRMED / TAX INVOICE STATE                       */}
       {/* ============================================================== */}
-      {invoice && (payment?.payment_status === 'PAID' || remainingBalance <= 0.01) ? (
-        <div className="space-y-4">
-          <div className="p-6 bg-green-50 border border-green-200 rounded-3xl text-center">
-            <CheckCircle2 className="w-12 h-12 text-green-600 mx-auto mb-2 animate-bounce" />
-            <h3 className="text-lg font-extrabold text-green-950">Payment Confirmed & Verified!</h3>
+      {resolvedPaidInvoice ? (
+        <div ref={receiptSectionRef} className="space-y-4 scroll-mt-20">
+          <div className="p-4 sm:p-6 bg-green-50 border border-green-200 rounded-3xl text-center">
+            <CheckCircle2 className="w-11 h-11 sm:w-12 sm:h-12 text-green-600 mx-auto mb-2 animate-bounce" />
+            <h3 className="text-base sm:text-lg font-extrabold text-green-950">Payment Confirmed &amp; Verified!</h3>
             <p className="text-xs text-green-800 mt-0.5">
-              Thank you for dining at {restaurant.name}. Your tax invoice has been officially generated.
+              Thank you for dining at {restaurant.name}. Printing your verified tax invoice below.
             </p>
 
             {stampWon && (
@@ -316,12 +359,12 @@ export const CustomerPaymentPage: React.FC = () => {
             )}
           </div>
 
-          <PrintableInvoice invoice={invoice} restaurant={restaurant} order={order} />
+          <PrintableInvoice invoice={resolvedPaidInvoice} restaurant={restaurant} order={order} />
 
           <div className="text-center pt-2">
             <Link to="/my-rewards">
               <Button variant="orange" className="w-full">
-                View My Loyalty Stamps & Rewards
+                View My Loyalty Stamps &amp; Rewards
               </Button>
             </Link>
           </div>
@@ -606,12 +649,12 @@ export const CustomerPaymentPage: React.FC = () => {
                 </div>
 
                 {/* QR Code Presentation */}
-                <div className="p-5 bg-gradient-to-b from-slate-50 to-orange-50/30 border border-orange-100 rounded-3xl text-center space-y-3">
+                <div className="p-4 sm:p-5 bg-gradient-to-b from-slate-50 to-orange-50/30 border border-orange-100 rounded-3xl text-center space-y-3">
                   <span className="text-xs font-extrabold text-slate-800 block">
                     Scan with any UPI Application
                   </span>
 
-                  <div className="w-48 h-48 mx-auto bg-white p-3 rounded-2xl shadow-sm border border-slate-200 flex items-center justify-center">
+                  <div className="w-40 h-40 sm:w-48 sm:h-48 mx-auto bg-white p-2.5 sm:p-3 rounded-2xl shadow-sm border border-slate-200 flex items-center justify-center">
                     {upiQrStatus === 'ready' && dynamicQrUrl ? (
                       <img src={dynamicQrUrl} alt="UPI Payment QR" className="w-full h-full object-contain bg-white" />
                     ) : paymentSettings.qr_image_url ? (
