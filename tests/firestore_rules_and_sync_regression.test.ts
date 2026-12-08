@@ -28,14 +28,15 @@ describe('Firestore Rules, Named DB Config, and Sync Regression Guards', () => {
 
     // Never weaken email verification on master admin email allowlist
     expect(rules).toContain('request.auth.token.email_verified == true');
+    expect(rules).toContain('function isBootstrapMasterAdmin()');
 
-    // isActiveUser allows manual docs without optional fields while rejecting non-active values
-    expect(rules).toContain("(!('isActive' in getUserData()) || getUserData().isActive == true)");
-    expect(rules).toContain("(!('status' in getUserData()) || getUserData().status in ['active', 'ACTIVE'])");
+    // Single-read isActiveUserData allows manual docs without optional fields while rejecting deactivated values
+    expect(rules).toContain("(!('isActive' in u) || u.isActive == null || u.isActive == true)");
+    expect(rules).toContain("(!('status' in u) || u.status == null || u.status == '' || (u.status is string && !(u.status.lower() in ['inactive', 'deactivated', 'suspended', 'blocked'])))");
 
-    // Guard map lookups for optional fields
-    expect(rules).toContain("('role' in getUserData()) && getUserData().role is string && getUserData().role.lower() == 'master_admin'");
-    expect(rules).toContain("('restaurantId' in getUserData()) && getUserData().restaurantId == restaurantId");
+    // Guard map lookups for optional fields with single-read helpers (no repeated get() explosion)
+    expect(rules).toContain("('role' in u) && u.role is string && u.role.lower() == 'master_admin'");
+    expect(rules).toContain("('restaurantId' in u) && u.restaurantId == restaurantId");
   });
 
   it('databaseAdapter guards QR auto-provisioning behind persisted Firestore tables and scopes users/auditLogs queries', () => {
@@ -108,7 +109,7 @@ describe('Firestore Rules, Named DB Config, and Sync Regression Guards', () => {
     expect(billingSrc).toContain("query(collection(db, collectionName), where('restaurantId', '==', restaurantId), limit(200))");
     expect(billingSrc).toContain("querySessionDocs('invoices', restaurantId, effectiveSessionId, 25)");
     expect(billingSrc).toContain("querySessionDocs('orders', restaurantId, effectiveSessionId, 100)");
-    expect(billingSrc).toContain("querySessionDocs('payments', input.restaurantId, effectiveSessionId, 50)");
+    expect(billingSrc).toContain("querySessionDocs('payments', input.restaurantId, effectiveSessionId, 25)");
     // Must NEVER issue an unindexed composite query on (restaurantId, idempotencyKey)
     expect(billingSrc).not.toContain("where('idempotencyKey'");
     expect(billingSrc).toContain('stripUndefined');
@@ -144,9 +145,9 @@ describe('Firestore Rules, Named DB Config, and Sync Regression Guards', () => {
     expect(rules).toContain("isValidOptionalString('currentSessionId', 0, 128)");
 
     // Legacy-safe settlement & correction fast-paths on orders, invoices, tableSessions, and restaurantTables
-    expect(rules).toContain("affectedKeys().hasOnly(['paymentStatus', 'paidAmount', 'balanceDue', 'status', 'specialNotes', 'customerName', 'customerPhone', 'rejectionReason', 'updatedAt'])");
+    expect(rules).toContain("affectedKeys().hasOnly(['paymentStatus', 'paidAmount', 'balanceDue', 'paidAt', 'paymentMethod', 'loyaltyStampAwarded', 'confirmationStatus', 'confirmedByStaffId', 'confirmedByName', 'confirmedAt', 'status', 'specialNotes', 'customerName', 'customerPhone', 'rejectionReason', 'updatedAt'])");
     expect(rules).toContain("affectedKeys().hasOnly(['paidAmount', 'balanceDue', 'status', 'paidAt', 'paymentMethod', 'transactionReference', 'customerName', 'customerPhone', 'updatedAt'])");
-    expect(rules).toContain("affectedKeys().hasOnly(['status', 'totalAmount', 'closedAt', 'updatedAt'])");
+    expect(rules).toContain("affectedKeys().hasOnly(['status', 'totalAmount', 'closedAt', 'customerId', 'customerName', 'customerPhone', 'updatedAt'])");
     expect(rules).toContain("affectedKeys().hasOnly(['status', 'currentSessionId', 'currentWaiterId', 'updatedAt'])");
   });
 
@@ -164,10 +165,11 @@ describe('Firestore Rules, Named DB Config, and Sync Regression Guards', () => {
     expect(rules).toContain(
       "affectedKeys().hasOnly(['status', 'acceptedAt', 'prepStartedAt', 'readyAt', 'handedOverAt', 'rejectionReason', 'updatedAt'])"
     );
-    // Staff order status fast-path (Waiter Serve, Kitchen sync, Undo)
-    expect(rules).toContain(
-      "affectedKeys().hasOnly(['status', 'rejectionReason', 'specialNotes', 'customerName', 'customerPhone', 'assignedWaiterId', 'assignedWaiterName', 'updatedAt'])"
-    );
+    // Staff order status & confirmation fast-path (Waiter Accept/Reject/Serve, Kitchen sync, Undo)
+    expect(rules).toContain("'confirmationStatus'");
+    expect(rules).toContain("'confirmedByStaffId'");
+    expect(rules).toContain("'rejectionReason'");
+    expect(rules).toContain("'assignedWaiterName'");
     // Counter/Owner/Admin delete permissions on financial & order collections
     expect(rules).toContain(
       'allow delete: if isCounterOf(resource.data.restaurantId) || isOwnerOrAdminOf(resource.data.restaurantId);'

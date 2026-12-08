@@ -2,17 +2,24 @@ import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { Link } from 'react-router-dom';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { abuseProtectionService } from '../../services/abuseProtectionService';
+import { websiteRepository } from '../../services/firebase/websiteRepository';
+import {
+  computeOwnerExecutiveMetrics,
+  OwnerDateRange,
+} from '../../services/ownerAnalytics';
 import { useAuthStore } from '../../store/authStore';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
+import { OrderStatusBadge, PaymentStatusBadge } from '../../components/ui/Badge';
 import { WebsiteBookingsAndOrdersPanel } from '../../components/common/WebsiteBookingsAndOrdersPanel';
 import { QRAnalyticsAndSecurityPanel } from '../../components/common/QRAnalyticsAndSecurityPanel';
+import { CouponManagerPanel } from '../../components/common/CouponManagerPanel';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime } from '../../utils/date';
-import { CustomerAbuseRecord, Order } from '../../types';
+import { CustomerAbuseRecord, Order, OrderStatus } from '../../types';
+import { OnlineOrder, TableReservation } from '../../types/website';
 import {
-  ArrowUpRight,
   ShieldAlert,
   Users,
   CheckCircle2,
@@ -30,20 +37,41 @@ import {
   CreditCard,
   ChefHat,
   BarChart3,
+  Tag,
+  Receipt,
+  Search,
+  Edit3,
+  Trash2,
+  Eye,
+  UtensilsCrossed,
+  Settings,
+  AlertTriangle,
+  Stamp,
+  RefreshCw,
 } from 'lucide-react';
 
 const OwnerRevenueChart = React.lazy(() => import('./OwnerRevenueChart'));
 
-const HOURLY_SLOTS = [
-  { label: '12 PM', hour: 12 },
-  { label: '1 PM', hour: 13 },
-  { label: '2 PM', hour: 14 },
-  { label: '3 PM', hour: 15 },
-  { label: '4 PM', hour: 16 },
-  { label: '7 PM', hour: 19 },
-  { label: '8 PM', hour: 20 },
-  { label: '9 PM', hour: 21 },
-  { label: '10 PM', hour: 22 },
+type OwnerWorkspaceTab =
+  | 'OVERVIEW'
+  | 'LIVE_ORDERS'
+  | 'WEBSITE_ORDERS'
+  | 'CUSTOMERS_COUPONS'
+  | 'QR_SECURITY';
+
+type OrderFilterMode = 'ALL' | 'PENDING_CONFIRMATION' | 'ACTIVE' | 'UNPAID' | 'PAID' | 'COMPLETED';
+
+const EDITABLE_ORDER_STATUSES: OrderStatus[] = [
+  'PENDING_CONFIRMATION',
+  'ACCEPTED',
+  'PREPARING',
+  'READY',
+  'READY_FOR_HANDOVER',
+  'PICKED_UP',
+  'SERVED',
+  'COMPLETED',
+  'CANCELLED',
+  'REJECTED',
 ];
 
 export const OwnerDashboard: React.FC = () => {
@@ -56,21 +84,50 @@ export const OwnerDashboard: React.FC = () => {
     role: role || currentProfile?.role_id || 'owner',
   };
 
+  // Core live operational state
   const [payments, setPayments] = useState(dbAdapter.getPayments());
   const [orders, setOrders] = useState(dbAdapter.getOrders());
   const [items, setItems] = useState(dbAdapter.getMenuItems());
+  const [tables, setTables] = useState(dbAdapter.getTables());
+  const [inventoryItems, setInventoryItems] = useState(dbAdapter.getInventoryItems());
+  const [customers, setCustomers] = useState(dbAdapter.getCustomers());
+  const [loyaltyAccounts, setLoyaltyAccounts] = useState(dbAdapter.getLoyaltyAccounts());
+  const [loyaltyRewards, setLoyaltyRewards] = useState(dbAdapter.getLoyaltyRewards());
   const [settings, setSettings] = useState(dbAdapter.getSettings());
   const [waiterRoster, setWaiterRoster] = useState(dbAdapter.getWaiterAvailabilityRoster());
   const [abuseRecords, setAbuseRecords] = useState(dbAdapter.getCustomerAbuseRecords());
   const [abuseLogs, setAbuseLogs] = useState(dbAdapter.getAbuseAuditLogs());
+  const [onlineOrders, setOnlineOrders] = useState<OnlineOrder[]>([]);
+  const [reservations, setReservations] = useState<TableReservation[]>([]);
 
-  const [ownerTab, setOwnerTab] = useState<'OVERVIEW' | 'WEBSITE_ORDERS' | 'QR_SECURITY'>('OVERVIEW');
+  // Workspace navigation & filters
+  const [ownerTab, setOwnerTab] = useState<OwnerWorkspaceTab>('OVERVIEW');
+  const [dateRange, setDateRange] = useState<OwnerDateRange>('ALL');
+  const [customerSubTab, setCustomerSubTab] = useState<'CUSTOMERS' | 'COUPONS'>('CUSTOMERS');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderFilter, setOrderFilter] = useState<OrderFilterMode>('ALL');
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Feedback & action modals
   const [ownerFeedback, setOwnerFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [assignWaiterMap, setAssignWaiterMap] = useState<Record<string, string>>({});
   const [rejectingOrder, setRejectingOrder] = useState<Order | null>(null);
   const [rejectReason, setRejectReason] = useState('Unverified order rejected by Owner');
 
-  // Moderation modal state
+  // Order inspect / edit / delete modal state
+  const [inspectingOrder, setInspectingOrder] = useState<Order | null>(null);
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [editOrderStatus, setEditOrderStatus] = useState<OrderStatus>('ACCEPTED');
+  const [editOrderPaymentStatus, setEditOrderPaymentStatus] = useState<'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | 'REFUNDED'>('UNPAID');
+  const [editCustomerName, setEditCustomerName] = useState('');
+  const [editCustomerPhone, setEditCustomerPhone] = useState('');
+  const [editSpecialNotes, setEditSpecialNotes] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+  const [deletingOrder, setDeletingOrder] = useState<Order | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  // Device moderation modal state
   const [moderatingRecord, setModeratingRecord] = useState<CustomerAbuseRecord | null>(null);
   const [moderationAction, setModerationAction] = useState<
     'REVIEWED' | 'TEMP_RESTRICTED' | 'PERMANENT_BLOCK' | 'UNBLOCKED' | 'FALSE_POSITIVE'
@@ -79,28 +136,73 @@ export const OwnerDashboard: React.FC = () => {
   const [moderationMinutes, setModerationMinutes] = useState(30);
   const [moderationScope, setModerationScope] = useState<'RESTAURANT' | 'GLOBAL'>('RESTAURANT');
 
+  const loadWebsiteData = async () => {
+    try {
+      const [fetchedOrders, fetchedReservations] = await Promise.all([
+        websiteRepository.getOnlineOrdersForRestaurant(restaurantId),
+        websiteRepository.getReservationsForRestaurant(restaurantId),
+      ]);
+      setOnlineOrders(fetchedOrders);
+      setReservations(fetchedReservations);
+    } catch {
+      // Keep previous snapshot cleanly on transient read error
+    }
+  };
+
   useEffect(() => {
     const updateMetrics = () => {
       setPayments([...dbAdapter.getPayments()]);
       setOrders([...dbAdapter.getOrders()]);
       setItems([...dbAdapter.getMenuItems()]);
+      setTables([...dbAdapter.getTables()]);
+      setInventoryItems([...dbAdapter.getInventoryItems()]);
+      setCustomers([...dbAdapter.getCustomers()]);
+      setLoyaltyAccounts([...dbAdapter.getLoyaltyAccounts()]);
+      setLoyaltyRewards([...dbAdapter.getLoyaltyRewards()]);
       setSettings(dbAdapter.getSettings());
       setWaiterRoster(dbAdapter.getWaiterAvailabilityRoster());
       setAbuseRecords([...dbAdapter.getCustomerAbuseRecords()]);
       setAbuseLogs([...dbAdapter.getAbuseAuditLogs()]);
     };
+
     updateMetrics();
+    void loadWebsiteData();
+
     const unsubDb = dbAdapter.subscribe(updateMetrics);
     const unsubAbuse = abuseProtectionService.subscribe(updateMetrics);
+    const unsubWeb = websiteRepository.subscribe(() => {
+      void loadWebsiteData();
+    });
     const routingInterval = setInterval(() => {
       dbAdapter.processPendingOrderRoutingTick();
     }, 5000);
+
     return () => {
       unsubDb();
       unsubAbuse();
+      unsubWeb();
       clearInterval(routingInterval);
     };
   }, [restaurantId]);
+
+  const totalTaxPct = Number(settings.cgst_rate || 0) + Number(settings.sgst_rate || 0);
+
+  const metrics = useMemo(
+    () =>
+      computeOwnerExecutiveMetrics({
+        payments,
+        orders,
+        onlineOrders,
+        reservations,
+        tables,
+        inventoryItems,
+        menuItems: items,
+        abuseRecords,
+        totalTaxPct,
+        range: dateRange,
+      }),
+    [payments, orders, onlineOrders, reservations, tables, inventoryItems, items, abuseRecords, totalTaxPct, dateRange]
+  );
 
   const pendingQrOrders = useMemo(
     () => orders.filter((o) => o.status === 'PENDING_CONFIRMATION'),
@@ -119,6 +221,86 @@ export const OwnerDashboard: React.FC = () => {
       ),
     [abuseRecords]
   );
+
+  const filteredLiveOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderFilter === 'PENDING_CONFIRMATION' && o.status !== 'PENDING_CONFIRMATION') return false;
+      if (
+        orderFilter === 'ACTIVE' &&
+        !['NEW', 'PLACED', 'ACCEPTED', 'PREPARING', 'READY', 'READY_FOR_HANDOVER', 'PICKED_UP'].includes(o.status)
+      ) {
+        return false;
+      }
+      if (
+        orderFilter === 'UNPAID' &&
+        (o.payment_status === 'PAID' || ['CANCELLED', 'REJECTED', 'EXPIRED', 'PENDING_CONFIRMATION'].includes(o.status))
+      ) {
+        return false;
+      }
+      if (orderFilter === 'PAID' && o.payment_status !== 'PAID') return false;
+      if (orderFilter === 'COMPLETED' && o.status !== 'COMPLETED' && o.status !== 'SERVED') return false;
+
+      if (q) {
+        const tbl = (o.table?.table_number || (o as any).table_number || '').toLowerCase();
+        const num = (o.order_number || '').toLowerCase();
+        const name = (o.customer_name || '').toLowerCase();
+        const phone = (o.customer_phone || '').toLowerCase();
+        if (!tbl.includes(q) && !num.includes(q) && !name.includes(q) && !phone.includes(q)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [orders, orderFilter, orderSearch]);
+
+  const customerDirectory = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    const accByCust = new Map(loyaltyAccounts.map((a) => [a.customer_id, a]));
+    const rewardsByAcc = new Map<string, { unlocked: number; redeemed: number }>();
+    loyaltyRewards.forEach((r) => {
+      const cur = rewardsByAcc.get(r.loyalty_account_id) || { unlocked: 0, redeemed: 0 };
+      cur.unlocked += 1;
+      if (r.is_redeemed) cur.redeemed += 1;
+      rewardsByAcc.set(r.loyalty_account_id, cur);
+    });
+
+    return customers
+      .map((c) => {
+        const account = accByCust.get(c.id);
+        const rewardStats = account ? rewardsByAcc.get(account.id) : undefined;
+        return {
+          customer: c,
+          activeStamps: account?.current_active_stamps ?? 0,
+          totalStamps: account?.total_stamps_earned ?? 0,
+          rewardsUnlocked: account?.total_rewards_unlocked ?? rewardStats?.unlocked ?? 0,
+          rewardsRedeemed: account?.total_rewards_redeemed ?? rewardStats?.redeemed ?? 0,
+        };
+      })
+      .filter((entry) => {
+        if (!q) return true;
+        return (
+          entry.customer.full_name.toLowerCase().includes(q) ||
+          entry.customer.phone.toLowerCase().includes(q) ||
+          (entry.customer.email || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.totalStamps - a.totalStamps);
+  }, [customers, loyaltyAccounts, loyaltyRewards, customerSearch]);
+
+  const handleManualRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await loadWebsiteData();
+      setPayments([...dbAdapter.getPayments()]);
+      setOrders([...dbAdapter.getOrders()]);
+      setTables([...dbAdapter.getTables()]);
+      setInventoryItems([...dbAdapter.getInventoryItems()]);
+      setCustomers([...dbAdapter.getCustomers()]);
+    } finally {
+      setTimeout(() => setRefreshing(false), 300);
+    }
+  };
 
   const handleConfirmPendingOrder = async (order: Order) => {
     try {
@@ -151,9 +333,95 @@ export const OwnerDashboard: React.FC = () => {
     if (!waiterId) return;
     try {
       dbAdapter.manualAssignPendingOrder(orderId, waiterId, ownerActor);
-      setOwnerFeedback({ type: 'success', message: 'Pending order assigned to waiter.' });
+      setOwnerFeedback({ type: 'success', message: 'Pending order assigned to selected waiter.' });
     } catch (err: unknown) {
       setOwnerFeedback({ type: 'error', message: (err as Error).message || 'Assignment failed.' });
+    }
+  };
+
+  const openEditOrderModal = (order: Order) => {
+    setEditingOrder(order);
+    setEditOrderStatus(order.status);
+    setEditOrderPaymentStatus(
+      order.payment_status === 'PAID' ||
+        order.payment_status === 'PARTIALLY_PAID' ||
+        order.payment_status === 'REFUNDED'
+        ? order.payment_status
+        : 'UNPAID'
+    );
+    setEditCustomerName(order.customer_name || '');
+    setEditCustomerPhone(order.customer_phone || '');
+    setEditSpecialNotes(order.special_notes || '');
+  };
+
+  const handleSaveOrderEdit = async () => {
+    if (!editingOrder) return;
+    setEditBusy(true);
+    try {
+      await dbAdapter.editOrderTransactionAsync(editingOrder.id, {
+        status: editOrderStatus,
+        payment_status: editOrderPaymentStatus,
+        customer_name: editCustomerName,
+        customer_phone: editCustomerPhone,
+        special_notes: editSpecialNotes,
+      });
+      setOwnerFeedback({
+        type: 'success',
+        message: `Updated order ${editingOrder.order_number} successfully.`,
+      });
+      setEditingOrder(null);
+    } catch (err: unknown) {
+      setOwnerFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not update order.',
+      });
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteOrder = async () => {
+    if (!deletingOrder) return;
+    setDeleteBusy(true);
+    try {
+      await dbAdapter.deleteOrderTransactionAsync(deletingOrder.id);
+      setOwnerFeedback({
+        type: 'success',
+        message: `Order ${deletingOrder.order_number} permanently deleted.`,
+      });
+      setDeletingOrder(null);
+    } catch (err: unknown) {
+      setOwnerFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not delete order.',
+      });
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const handleAwardOwnerStamp = (customerId: string, customerName: string, customerPhone: string) => {
+    try {
+      const res = dbAdapter.awardStampForConfirmedOrder({
+        orderId: `owner-manual-${Date.now()}`,
+        customerId,
+        customerPhone,
+        customerName,
+        confirmedByName: ownerActor.name,
+      });
+      if (res.awarded) {
+        setOwnerFeedback({
+          type: 'success',
+          message: res.rewardUnlocked
+            ? `Awarded +1 stamp to ${customerName} — reward voucher unlocked (${res.rewardUnlocked.voucher_code}).`
+            : `Awarded +1 loyalty stamp to ${customerName}.`,
+        });
+      }
+    } catch (err: unknown) {
+      setOwnerFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Failed to award loyalty stamp.',
+      });
     }
   };
 
@@ -171,7 +439,7 @@ export const OwnerDashboard: React.FC = () => {
         : action === 'UNBLOCKED'
         ? 'Cleared by restaurant owner'
         : action === 'PERMANENT_BLOCK'
-        ? 'Repeated fake/unconfirmed QR order spam'
+        ? 'Repeated fake or spam QR order submissions'
         : action === 'TEMP_RESTRICTED'
         ? 'Temporary cooldown for rapid unconfirmed submissions'
         : 'Reviewed by restaurant owner'
@@ -203,645 +471,1288 @@ export const OwnerDashboard: React.FC = () => {
     }
   };
 
-  const totalTaxPct = Number(settings.cgst_rate || 0) + Number(settings.sgst_rate || 0);
-
-  const { grossSales, totalTax, netProfit, aov } = useMemo(() => {
-    const paidPayments = payments.filter((p) => p.payment_status === 'PAID');
-    const gross = paidPayments.reduce((sum, p) => sum + p.amount, 0);
-    const taxMultiplier = 1 + totalTaxPct / 100;
-    const tax = taxMultiplier > 1 ? gross - gross / taxMultiplier : 0;
-    const net = gross - tax;
-    const expenses = net * 0.42; // standard F&B COGS + labor ratio
-    const profit = net - expenses;
-    const completed = orders.filter((o) => o.status === 'COMPLETED' || o.status === 'SERVED').length;
-    const avg = completed > 0 ? gross / completed : gross > 0 && orders.length > 0 ? gross / orders.length : 0;
-    return { grossSales: gross, totalTax: tax, netProfit: profit, aov: avg };
-  }, [payments, orders, totalTaxPct]);
-
-  // Authoritative hourly ordering data derived from live orders (single-pass O(N))
-  const hourlyData = useMemo(() => {
-    const hourBuckets = new Map<number, { orders: number; sales: number }>();
-    orders.forEach((o) => {
-      const hour = new Date(o.created_at).getHours();
-      const bucket = hourBuckets.get(hour) || { orders: 0, sales: 0 };
-      bucket.orders += 1;
-      bucket.sales += o.total_amount;
-      hourBuckets.set(hour, bucket);
-    });
-    return HOURLY_SLOTS.map((slot) => {
-      const bucket = hourBuckets.get(slot.hour) || { orders: 0, sales: 0 };
-      return {
-        time: slot.label,
-        orders: bucket.orders,
-        sales: Math.round(bucket.sales),
-      };
-    });
-  }, [orders]);
-
-  // Authoritative top selling dishes derived from actual order items
-  const topDishes = useMemo(() => {
-    const dishSalesMap = new Map<string, { name: string; sales: number; revenue: number }>();
-    orders.forEach((order) => {
-      (order.items || []).forEach((item) => {
-        const existing = dishSalesMap.get(item.item_name) || { name: item.item_name, sales: 0, revenue: 0 };
-        existing.sales += item.quantity;
-        existing.revenue += item.total_price || item.unit_price * item.quantity;
-        dishSalesMap.set(item.item_name, existing);
-      });
-    });
-
-    const sorted = Array.from(dishSalesMap.values())
-      .sort((a, b) => b.revenue - a.revenue)
-      .slice(0, 5);
-
-    if (sorted.length === 0) {
-      items.slice(0, 5).forEach((m) => {
-        sorted.push({ name: m.name, sales: 0, revenue: 0 });
-      });
-    }
-    return sorted;
-  }, [orders, items]);
+  const totalWebsitePending = metrics.pendingWebsiteOrdersCount + metrics.pendingReservationsCount;
+  const availableWaitersCount = waiterRoster.filter((w) => w.effectiveStatus === 'AVAILABLE').length;
+  const stampsRequired = Number(settings.loyalty_stamps_for_reward || 5);
 
   return (
     <AdminLayout>
       <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Executive Business Analytics</h1>
-            <p className="text-xs text-slate-500 mt-0.5">Authoritative revenue, live waiter routing oversight, and fake-order protection</p>
+        {/* Executive Header: Clean 3-Zone Hierarchy */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
+              <span>{restaurant?.name || 'RESTO OS'}</span>
+              <span>·</span>
+              <span>Owner Command Center</span>
+              <span>·</span>
+              <span className="text-slate-700 font-semibold">HackifyPro</span>
+            </div>
+            <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-0.5">
+              Executive Operations & Revenue
+            </h1>
           </div>
+
           <div className="flex flex-wrap items-center gap-2">
+            {/* Date Range Segmented Control */}
+            <div className="inline-flex items-center rounded-xl bg-slate-100 p-1 border border-slate-200">
+              {(
+                [
+                  { id: 'TODAY', label: 'Today' },
+                  { id: '7D', label: '7 Days' },
+                  { id: 'ALL', label: 'All Time' },
+                ] as { id: OwnerDateRange; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDateRange(opt.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    dateRange === opt.id
+                      ? 'bg-white text-slate-900 border border-slate-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              title="Refresh live data"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+
             <Link
               to="/owner/website"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-purple text-white text-xs font-bold hover:opacity-95 transition-opacity shadow-sm"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-purple text-white text-xs font-semibold hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
             >
-              <Globe className="w-4 h-4" />
-              <span>Manage Public Website</span>
+              <Globe className="w-3.5 h-3.5" />
+              <span>Website CMS</span>
             </Link>
+
             <Link
               to="/"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 text-xs font-bold hover:bg-slate-50 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 text-xs font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span>View Live Site</span>
+              <span>Live Site</span>
             </Link>
           </div>
         </div>
 
+        {/* Inline Feedback Alert */}
         {ownerFeedback && (
           <div
-            className={`px-4 py-3 rounded-2xl border text-xs font-semibold flex items-center justify-between ${
+            className={`px-4 py-3 rounded-xl border text-xs font-semibold flex items-center justify-between ${
               ownerFeedback.type === 'error'
                 ? 'bg-red-50 border-red-200 text-red-700'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-700'
             }`}
           >
             <span>{ownerFeedback.message}</span>
-            <button onClick={() => setOwnerFeedback(null)} className="underline ml-4">
+            <button
+              type="button"
+              onClick={() => setOwnerFeedback(null)}
+              className="underline ml-4 whitespace-nowrap shrink-0"
+            >
               Dismiss
             </button>
           </div>
         )}
 
-        {/* Owner Executive Workspace Tabs */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2.5">
-          <button
-            type="button"
-            onClick={() => setOwnerTab('OVERVIEW')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
-              ownerTab === 'OVERVIEW'
-                ? 'bg-slate-900 text-white shadow-sm'
-                : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <BarChart3 className="w-3.5 h-3.5" />
-            <span>Executive Overview & Control Hub</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setOwnerTab('WEBSITE_ORDERS')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
-              ownerTab === 'WEBSITE_ORDERS'
-                ? 'bg-brand-purple text-white shadow-sm'
-                : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ShoppingBag className="w-3.5 h-3.5" />
-            <span>Website Bookings & Online Orders</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setOwnerTab('QR_SECURITY')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
-              ownerTab === 'QR_SECURITY'
-                ? 'bg-brand-orange text-white shadow-sm'
-                : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span>QR Scan Analytics & Device Block</span>
-          </button>
+        {/* Primary Owner Workspace Navigation Tabs */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-slate-200">
+          {(
+            [
+              { id: 'OVERVIEW', label: 'Overview & Financials', icon: BarChart3, count: 0 },
+              {
+                id: 'LIVE_ORDERS',
+                label: 'Live Orders & Billing',
+                icon: Receipt,
+                count: metrics.pendingQrCount,
+              },
+              {
+                id: 'WEBSITE_ORDERS',
+                label: 'Website & Bookings',
+                icon: ShoppingBag,
+                count: totalWebsitePending,
+              },
+              {
+                id: 'CUSTOMERS_COUPONS',
+                label: 'Customers & Coupons',
+                icon: Tag,
+                count: 0,
+              },
+              {
+                id: 'QR_SECURITY',
+                label: 'QR & Device Security',
+                icon: QrCode,
+                count: metrics.flaggedDevicesCount,
+              },
+            ] as { id: OwnerWorkspaceTab; label: string; icon: React.ElementType; count: number }[]
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = ownerTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setOwnerTab(tab.id)}
+                className={`px-3.5 py-2.5 rounded-t-xl text-xs font-semibold transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 border-b-2 -mb-[5px] ${
+                  active
+                    ? 'border-slate-900 text-slate-900 bg-white'
+                    : 'border-transparent text-slate-500 hover:text-slate-900 hover:bg-slate-100/70'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
+                {tab.count > 0 && (
+                  <span className="tabular-nums text-[11px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-md">
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
-        {/* Owner Full-Control Quick Navigation Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-          <Link
-            to="/admin/staff"
-            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
-          >
-            <Users className="w-4 h-4 text-brand-purple shrink-0" />
-            <span>Staff & Roles</span>
-          </Link>
-          <Link
-            to="/admin/inventory"
-            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
-          >
-            <Package className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>Inventory CRUD</span>
-          </Link>
-          <Link
-            to="/admin/loyalty"
-            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
-          >
-            <Award className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Customers & Stamps</span>
-          </Link>
-          <Link
-            to="/counter"
-            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
-          >
-            <CreditCard className="w-4 h-4 text-blue-600 shrink-0" />
-            <span>Cash Counter</span>
-          </Link>
-          <Link
-            to="/waiter"
-            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
-          >
-            <UserCheck className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span>Waiter Desk</span>
-          </Link>
-          <Link
-            to="/kitchen"
-            className="p-3 rounded-2xl bg-white border border-slate-200 hover:border-brand-purple hover:shadow-sm transition-all flex items-center gap-2.5 text-xs font-bold text-slate-800"
-          >
-            <ChefHat className="w-4 h-4 text-brand-orange shrink-0" />
-            <span>Kitchen (KDS)</span>
-          </Link>
-        </div>
-
-        {ownerTab === 'WEBSITE_ORDERS' && <WebsiteBookingsAndOrdersPanel theme="light" />}
-        {ownerTab === 'QR_SECURITY' && <QRAnalyticsAndSecurityPanel />}
-
+        {/* ============================================================ */}
+        {/* TAB 1: OVERVIEW & FINANCIALS                                 */}
+        {/* ============================================================ */}
         {ownerTab === 'OVERVIEW' && (
-        <>
-        {/* Financial KPI Matrix */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Gross Sales</span>
-            <p className="text-2xl font-extrabold text-slate-900 mt-1">{formatCurrency(grossSales)}</p>
-            <span className="text-[11px] text-green-600 font-semibold flex items-center gap-0.5 mt-1">
-              <ArrowUpRight className="w-3.5 h-3.5" /> +14.2% vs last week
-            </span>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Estimated Net Profit</span>
-            <p className="text-2xl font-extrabold text-brand-purple mt-1">{formatCurrency(netProfit)}</p>
-            <span className="text-[11px] text-slate-500 mt-1 block">Margin: ~58% Net Sales</span>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">GST Collected ({totalTaxPct}%)</span>
-            <p className="text-2xl font-extrabold text-slate-900 mt-1">{formatCurrency(totalTax)}</p>
-            <span className="text-[11px] text-slate-500 mt-1 block">CGST + SGST breakdown</span>
-          </div>
-
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-5">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Average Order Value (AOV)</span>
-            <p className="text-2xl font-extrabold text-brand-orange mt-1">{formatCurrency(aov)}</p>
-            <span className="text-[11px] text-slate-500 mt-1 block">Across dine-in sessions</span>
-          </div>
-        </div>
-
-        {/* Peak Ordering Hours Chart */}
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
-          <div className="flex items-center justify-between mb-6 pb-2 border-b border-slate-100">
-            <div>
-              <h3 className="font-extrabold text-slate-900 text-sm">Peak Ordering & Revenue Hours</h3>
-              <p className="text-xs text-slate-500">Hourly sales volume across lunch and dinner services</p>
-            </div>
-            <span className="px-2.5 py-1 bg-purple-50 text-brand-purple rounded-full text-xs font-bold">
-              Peak: 8:00 PM - 9:30 PM
-            </span>
-          </div>
-
-          <div className="h-64 w-full">
-            <Suspense
-              fallback={
-                <div className="h-full w-full flex items-center justify-center rounded-xl bg-slate-50 text-xs text-slate-400 font-medium">
-                  Loading revenue chart...
-                </div>
-              }
-            >
-              <OwnerRevenueChart data={hourlyData} />
-            </Suspense>
-          </div>
-        </div>
-
-        {/* Top Selling Items & Waiter Performance */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Top Selling Dishes */}
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">
-            <h3 className="font-extrabold text-slate-900 text-sm mb-4">Top Revenue Generating Dishes</h3>
-            <div className="space-y-3">
-              {topDishes.map((dish, idx) => (
-                <div key={dish.name} className="flex items-center justify-between text-xs p-2 rounded-xl hover:bg-slate-50">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-600 font-extrabold flex items-center justify-center text-[10px]">
-                      {idx + 1}
-                    </span>
-                    <div>
-                      <p className="font-bold text-slate-900">{dish.name}</p>
-                      <p className="text-[10px] text-slate-400">{dish.sales} portions served</p>
-                    </div>
+          <div className="space-y-6">
+            {/* Actionable Operational Attention Strip (only renders real items needing attention) */}
+            {(metrics.pendingQrCount > 0 ||
+              totalWebsitePending > 0 ||
+              metrics.lowStockItems.length > 0 ||
+              metrics.unpaidBalanceTotal > 0) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setOwnerTab('LIVE_ORDERS')}
+                  className="text-left p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-400 transition-colors flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Pending QR Approvals
+                    </p>
+                    <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {metrics.pendingQrCount}
+                    </p>
                   </div>
-                  <strong className="text-slate-900 font-extrabold">{formatCurrency(dish.revenue)}</strong>
-                </div>
-              ))}
-            </div>
-          </div>
+                  <UserCheck
+                    className={`w-5 h-5 shrink-0 ${
+                      metrics.pendingQrCount > 0 ? 'text-amber-600' : 'text-slate-300'
+                    }`}
+                  />
+                </button>
 
-          {/* Service & Operational Speed */}
-          <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-4">
-            <h3 className="font-extrabold text-slate-900 text-sm">Kitchen & Service Turnaround</h3>
+                <button
+                  type="button"
+                  onClick={() => setOwnerTab('WEBSITE_ORDERS')}
+                  className="text-left p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-400 transition-colors flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Website Orders & Bookings
+                    </p>
+                    <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {totalWebsitePending}
+                    </p>
+                  </div>
+                  <ShoppingBag
+                    className={`w-5 h-5 shrink-0 ${
+                      totalWebsitePending > 0 ? 'text-brand-purple' : 'text-slate-300'
+                    }`}
+                  />
+                </button>
 
-            <div className="space-y-3 text-xs">
-              <div>
-                <div className="flex justify-between mb-1">
-                  <span className="font-semibold text-slate-700">Average Kitchen Ticket Prep Time</span>
-                  <strong className="text-green-600">14.2 min (Target: 18 min)</strong>
-                </div>
-                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-green-500 rounded-full w-[78%]" />
-                </div>
+                <Link
+                  to="/admin/inventory"
+                  className="p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-400 transition-colors flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Low Stock Alerts
+                    </p>
+                    <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {metrics.lowStockItems.length}
+                    </p>
+                  </div>
+                  <AlertTriangle
+                    className={`w-5 h-5 shrink-0 ${
+                      metrics.lowStockItems.length > 0 ? 'text-red-600' : 'text-slate-300'
+                    }`}
+                  />
+                </Link>
+
+                <Link
+                  to="/counter"
+                  className="p-3.5 rounded-xl bg-white border border-slate-200 hover:border-slate-400 transition-colors flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Open Unpaid Bills
+                    </p>
+                    <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                      {formatCurrency(metrics.unpaidBalanceTotal)}
+                    </p>
+                  </div>
+                  <CreditCard
+                    className={`w-5 h-5 shrink-0 ${
+                      metrics.unpaidBalanceTotal > 0 ? 'text-brand-orange' : 'text-slate-300'
+                    }`}
+                  />
+                </Link>
+              </div>
+            )}
+
+            {/* Primary 4-Card Executive Financial KPI Matrix */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white rounded-2xl border border-slate-200 p-5">
+                <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Gross Revenue
+                </span>
+                <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                  {formatCurrency(metrics.grossSales)}
+                </p>
+                <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
+                  {metrics.paidTransactionsCount} settled payment{metrics.paidTransactionsCount === 1 ? '' : 's'} · Dine-in {formatCurrency(metrics.dineInRevenue)}
+                </p>
               </div>
 
-              <div>
-                <div className="flex justify-between mb-1">
-                  <span className="font-semibold text-slate-700">Waiter Ready-to-Serve Delivery Speed</span>
-                  <strong className="text-brand-purple">2.4 min (Target: 3 min)</strong>
-                </div>
-                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-brand-purple rounded-full w-[85%]" />
-                </div>
+              <div className="bg-white rounded-2xl border border-slate-200 p-5">
+                <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Est. Net Contribution
+                </span>
+                <p className="text-2xl font-bold text-brand-purple tabular-nums mt-1.5">
+                  {formatCurrency(metrics.netProfit)}
+                </p>
+                <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
+                  Net sales {formatCurrency(metrics.netSales)} · 58% F&amp;B margin
+                </p>
               </div>
 
-              <div>
-                <div className="flex justify-between mb-1">
-                  <span className="font-semibold text-slate-700">Table Dining Session Turnover</span>
-                  <strong className="text-brand-orange">52 min (Target: 60 min)</strong>
-                </div>
-                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-brand-orange rounded-full w-[70%]" />
-                </div>
+              <div className="bg-white rounded-2xl border border-slate-200 p-5">
+                <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  GST Collected ({totalTaxPct}%)
+                </span>
+                <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                  {formatCurrency(metrics.totalTax)}
+                </p>
+                <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
+                  CGST {settings.cgst_rate || 0}% · SGST {settings.sgst_rate || 0}%
+                </p>
               </div>
-            </div>
 
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-100 text-xs text-slate-600 space-y-1">
-              <p className="font-bold text-slate-900">Owner Audit Statement:</p>
-              <p className="text-[11px] leading-relaxed text-slate-500">
-                All metrics are derived directly from verified Cloud Firestore transactional records without artificial inflation.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* ============================================================== */}
-        {/* LIVE WAITER AVAILABILITY & ESCALATED QR ORDERS DESK            */}
-        {/* ============================================================== */}
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
-            <div className="flex items-center gap-2">
-              <Users className="w-5 h-5 text-brand-purple" />
-              <div>
-                <h3 className="font-extrabold text-slate-900 text-sm">
-                  Live Waiter Availability & Escalated QR Confirmations
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Real-time floor roster and unconfirmed QR orders escalated when waiters are busy or offline
+              <div className="bg-white rounded-2xl border border-slate-200 p-5">
+                <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Average Order Value
+                </span>
+                <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1.5">
+                  {formatCurrency(metrics.aov)}
+                </p>
+                <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
+                  {metrics.completedOrdersCount} completed · {metrics.cancelledOrRejectedCount} cancelled/rejected
                 </p>
               </div>
             </div>
-            <span className="text-[11px] font-mono bg-slate-100 text-slate-600 px-2.5 py-1 rounded-lg">
-              {waiterRoster.filter((w) => w.effectiveStatus === 'AVAILABLE').length} Available •{' '}
-              {pendingQrOrders.length} Pending QR
-            </span>
-          </div>
 
-          {/* Waiter Roster Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {waiterRoster.length === 0 ? (
-              <p className="text-xs text-slate-400 col-span-full">No waiter profiles configured yet.</p>
-            ) : (
-              waiterRoster.map((w) => (
-                <div
-                  key={w.staffId}
-                  className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5 text-xs"
-                >
-                  <div className="flex items-center justify-between">
-                    <strong className="text-slate-900 truncate">{w.name}</strong>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
-                        w.effectiveStatus === 'AVAILABLE'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : w.effectiveStatus === 'BUSY'
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {w.effectiveStatus}
-                    </span>
+            {/* Payment Channel Mix + Live Floor & Inventory Snapshot */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              {/* Payment Channel Breakdown */}
+              <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">Payment Channel Mix</h2>
+                    <p className="text-xs text-slate-500">
+                      Settled revenue split across Cash Desk, UPI, Card, and Website Online Checkout
+                    </p>
                   </div>
-                  <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span>Pending: {w.activePendingCount}</span>
-                    <span>Tables: {w.activeTableCount}</span>
-                  </div>
-                  {w.isStaleHeartbeat && (
-                    <span className="inline-block text-[10px] text-amber-700 bg-amber-100 px-2 py-0.5 rounded font-semibold">
-                      Stale Heartbeat (&gt;90s)
-                    </span>
+                  <span className="text-xs font-semibold text-slate-700 tabular-nums">
+                    Total {formatCurrency(metrics.channels.total)}
+                  </span>
+                </div>
+
+                {/* Single clean stacked proportion bar */}
+                <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden flex">
+                  {metrics.channels.cash.sharePct > 0 && (
+                    <div
+                      className="h-full bg-emerald-600"
+                      style={{ width: `${metrics.channels.cash.sharePct}%` }}
+                      title={`Cash: ${metrics.channels.cash.sharePct}%`}
+                    />
+                  )}
+                  {metrics.channels.upi.sharePct > 0 && (
+                    <div
+                      className="h-full bg-brand-purple"
+                      style={{ width: `${metrics.channels.upi.sharePct}%` }}
+                      title={`UPI: ${metrics.channels.upi.sharePct}%`}
+                    />
+                  )}
+                  {metrics.channels.card.sharePct > 0 && (
+                    <div
+                      className="h-full bg-blue-600"
+                      style={{ width: `${metrics.channels.card.sharePct}%` }}
+                      title={`Card: ${metrics.channels.card.sharePct}%`}
+                    />
+                  )}
+                  {metrics.channels.online.sharePct > 0 && (
+                    <div
+                      className="h-full bg-brand-orange"
+                      style={{ width: `${metrics.channels.online.sharePct}%` }}
+                      title={`Online Website: ${metrics.channels.online.sharePct}%`}
+                    />
                   )}
                 </div>
-              ))
-            )}
-          </div>
 
-          {/* Escalated / Pending Orders */}
-          {pendingQrOrders.length > 0 && (
-            <div className="space-y-3 pt-2 border-t border-slate-100">
-              <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-700 flex items-center gap-1.5">
-                <UserCheck className="w-4 h-4" />
-                <span>Orders Awaiting Staff Confirmation ({pendingQrOrders.length})</span>
-              </h4>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {pendingQrOrders.map((ord) => (
-                  <div
-                    key={ord.id}
-                    className={`p-4 rounded-xl border space-y-2.5 text-xs ${
-                      ord.escalated_to_owner
-                        ? 'bg-red-50/60 border-red-200'
-                        : 'bg-amber-50/50 border-amber-200'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-extrabold text-slate-900">
-                        Table {ord.table?.table_number || (ord as any).table_number || 'T-00'} • {ord.order_number}
-                      </span>
-                      {ord.escalated_to_owner ? (
-                        <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-black uppercase">
-                          Escalated
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-slate-500">
-                          Assigned: {ord.assigned_waiter_name || 'Unassigned'}
-                        </span>
-                      )}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                  {[
+                    { label: 'Cash Desk', color: 'bg-emerald-600', data: metrics.channels.cash },
+                    { label: 'UPI Verified', color: 'bg-brand-purple', data: metrics.channels.upi },
+                    { label: 'Card POS', color: 'bg-blue-600', data: metrics.channels.card },
+                    { label: 'Online Orders', color: 'bg-brand-orange', data: metrics.channels.online },
+                  ].map((ch) => (
+                    <div key={ch.label} className="p-3 rounded-xl border border-slate-200 bg-slate-50/60">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                        <span className={`w-2.5 h-2.5 rounded-sm ${ch.color} shrink-0`} />
+                        <span>{ch.label}</span>
+                      </div>
+                      <p className="text-base font-bold text-slate-900 tabular-nums mt-1.5">
+                        {formatCurrency(ch.data.amount)}
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                        {ch.data.count} txn · {ch.data.sharePct}%
+                      </p>
                     </div>
-                    <p className="text-slate-600">
-                      {ord.items.map((i) => `${i.quantity}x ${i.item_name}`).join(', ')} •{' '}
-                      <strong className="text-slate-900">{formatCurrency(ord.total_amount)}</strong>
-                    </p>
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        value={assignWaiterMap[ord.id] || ''}
-                        onChange={(e) =>
-                          setAssignWaiterMap((prev) => ({ ...prev, [ord.id]: e.target.value }))
-                        }
-                        className="flex-1 p-1.5 border border-slate-300 rounded-lg text-[11px] bg-white"
-                      >
-                        <option value="">Assign to waiter...</option>
-                        {waiterRoster.map((w) => (
-                          <option key={w.staffId} value={w.staffId}>
-                            {w.name} ({w.effectiveStatus})
-                          </option>
-                        ))}
-                      </select>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="text-[11px] py-1"
-                        disabled={!assignWaiterMap[ord.id]}
-                        onClick={() => handleAssignWaiter(ord.id)}
-                      >
-                        Assign
-                      </Button>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        className="text-xs py-1"
-                        leftIcon={<X className="w-3.5 h-3.5" />}
-                        onClick={() => {
-                          setRejectingOrder(ord);
-                          setRejectReason('Unverified order rejected by Owner');
-                        }}
-                      >
-                        Reject
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="success"
-                        className="text-xs py-1"
-                        leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
-                        onClick={() => handleConfirmPendingOrder(ord)}
-                      >
-                        Confirm Order
-                      </Button>
-                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Floor Occupancy & Business Readiness Summary */}
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between space-y-4">
+                <div className="space-y-4">
+                  <div className="pb-3 border-b border-slate-100">
+                    <h2 className="text-sm font-bold text-slate-900">Floor & Resource Snapshot</h2>
+                    <p className="text-xs text-slate-500">Live operational capacity across restaurant</p>
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
 
-        {/* ============================================================== */}
-        {/* FAKE ORDER PROTECTION & DEVICE MODERATION PANEL                */}
-        {/* ============================================================== */}
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="w-5 h-5 text-brand-orange" />
-              <div>
-                <h3 className="font-extrabold text-slate-900 text-sm">
-                  Fake Order Protection & Device Moderation
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Review suspicious devices, apply restaurant-scoped restrictions, unblock false positives, and inspect audit logs
-                </p>
-              </div>
-            </div>
-            <span className="text-[11px] font-mono text-slate-500">
-              {flaggedOrBlockedRecords.length} Monitored Device(s)
-            </span>
-          </div>
+                  <div className="space-y-3 text-xs">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="font-semibold text-slate-700">Dining Floor Occupancy</span>
+                        <span className="font-bold text-slate-900 tabular-nums">
+                          {metrics.occupiedTablesCount} / {metrics.totalTablesCount} tables ({metrics.occupancyPct}%)
+                        </span>
+                      </div>
+                      <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-slate-900 rounded-full transition-all"
+                          style={{ width: `${metrics.occupancyPct}%` }}
+                        />
+                      </div>
+                    </div>
 
-          {flaggedOrBlockedRecords.length === 0 ? (
-            <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 text-xs text-slate-500">
-              <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-60" />
-              <p className="font-semibold text-slate-700">No suspicious or blocked devices recorded yet.</p>
-              <p className="mt-0.5">
-                Normal guest cancellations or single rejections never lock out real diners.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {flaggedOrBlockedRecords.map((rec) => (
-                <div
-                  key={rec.id}
-                  className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-extrabold text-slate-900">
-                        {rec.masked_device_id}
+                    <div className="flex items-center justify-between py-2 border-t border-slate-100">
+                      <span className="text-slate-600">Waiters Available On Floor</span>
+                      <span className="font-bold text-slate-900 tabular-nums">
+                        {availableWaitersCount} / {waiterRoster.length}
                       </span>
+                    </div>
+
+                    <div className="flex items-center justify-between py-2 border-t border-slate-100">
+                      <span className="text-slate-600">Registered Customers</span>
+                      <span className="font-bold text-slate-900 tabular-nums">
+                        {customers.length}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between py-2 border-t border-slate-100">
+                      <span className="text-slate-600">Active Menu Dishes</span>
+                      <span className="font-bold text-slate-900 tabular-nums">
+                        {items.filter((i) => i.is_available).length} / {items.length}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between py-2 border-t border-slate-100">
+                      <span className="text-slate-600">Inventory Low-Stock Alerts</span>
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                          rec.is_blocked || rec.risk_level === 'BLOCKED'
-                            ? 'bg-red-100 text-red-800'
-                            : rec.risk_level === 'TEMPORARILY_RESTRICTED'
-                            ? 'bg-orange-100 text-orange-800'
-                            : rec.risk_level === 'FLAGGED'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-slate-200 text-slate-700'
+                        className={`font-bold tabular-nums ${
+                          metrics.lowStockItems.length > 0 ? 'text-red-600' : 'text-emerald-700'
                         }`}
                       >
-                        {rec.risk_level} ({rec.risk_score}/100)
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">
-                        Scope: {rec.block_scope}
+                        {metrics.lowStockItems.length === 0
+                          ? 'All healthy'
+                          : `${metrics.lowStockItems.length} item${metrics.lowStockItems.length === 1 ? '' : 's'}`}
                       </span>
                     </div>
-                    <span className="text-[11px] text-slate-500">
-                      Last Table: <strong>{rec.last_table_number || rec.last_table_id || '—'}</strong> •{' '}
-                      {formatDateTime(rec.last_event_at)}
-                    </span>
                   </div>
+                </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] bg-white p-2.5 rounded-lg border border-slate-200">
-                    <span>Rejected: <strong>{rec.rejected_orders_count}</strong></span>
-                    <span>Abandoned: <strong>{rec.abandoned_orders_count}</strong></span>
-                    <span>Cancelled: <strong>{rec.cancelled_orders_count}</strong></span>
-                    <span>Rapid Bursts: <strong>{rec.rapid_attempts_count}</strong></span>
+                {metrics.lowStockItems.length > 0 && (
+                  <Link
+                    to="/admin/inventory"
+                    className="block text-center py-2 px-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-100 transition-colors"
+                  >
+                    Restock {metrics.lowStockItems[0].name}
+                    {metrics.lowStockItems.length > 1 ? ` + ${metrics.lowStockItems.length - 1} more` : ''}
+                  </Link>
+                )}
+              </div>
+            </div>
+
+            {/* Revenue Trend Chart + Top Performing Dishes */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-5 pb-3 border-b border-slate-100">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">Hourly Order & Revenue Volume</h2>
+                    <p className="text-xs text-slate-500">
+                      Live distribution across dining and website orders
+                    </p>
                   </div>
+                  <span className="text-xs font-semibold text-slate-700 tabular-nums">
+                    Peak: {metrics.peakHourLabel}
+                  </span>
+                </div>
 
-                  {rec.trigger_reason && (
-                    <p className="text-[11px] text-slate-600">
-                      <strong>Trigger:</strong> {rec.trigger_reason}
-                    </p>
-                  )}
+                <div className="h-64 w-full">
+                  <Suspense
+                    fallback={
+                      <div className="h-full w-full flex items-center justify-center rounded-xl bg-slate-50 text-xs text-slate-400">
+                        Loading revenue chart...
+                      </div>
+                    }
+                  >
+                    <OwnerRevenueChart data={metrics.hourlyData} />
+                  </Suspense>
+                </div>
+              </div>
 
-                  {rec.restricted_until && (
-                    <p className="text-[11px] text-orange-700 flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5" />
-                      <span>Cooldown until {formatDateTime(rec.restricted_until)}</span>
-                    </p>
-                  )}
+              <div className="bg-white rounded-2xl border border-slate-200 p-6">
+                <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-100">
+                  <h2 className="text-sm font-bold text-slate-900">Top Revenue Dishes</h2>
+                  <Link to="/admin/menu" className="text-xs font-semibold text-brand-purple hover:underline">
+                    Manage Menu
+                  </Link>
+                </div>
 
-                  {rec.blocked_by_staff_name && (
-                    <p className="text-[10px] text-slate-500">
-                      Moderated by: {rec.blocked_by_staff_name}
-                    </p>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="text-[11px] py-1"
-                      onClick={() => openModerationModal(rec, 'REVIEWED')}
-                    >
-                      Mark Reviewed
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="text-[11px] py-1 border-orange-300 text-orange-700"
-                      onClick={() => openModerationModal(rec, 'TEMP_RESTRICTED')}
-                    >
-                      Temp Restrict
-                    </Button>
-                    {!rec.is_blocked ? (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        className="text-[11px] py-1"
-                        leftIcon={<Ban className="w-3 h-3" />}
-                        onClick={() => openModerationModal(rec, 'PERMANENT_BLOCK')}
+                {metrics.topDishes.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-500">
+                    No dish sales recorded in the selected date range yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {metrics.topDishes.map((dish, idx) => (
+                      <div
+                        key={dish.name}
+                        className="flex items-center justify-between gap-3 py-2.5 text-xs"
                       >
-                        Block Device
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="success"
-                        className="text-[11px] py-1"
-                        leftIcon={<RotateCcw className="w-3 h-3" />}
-                        onClick={() => openModerationModal(rec, 'UNBLOCKED')}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-5 h-5 rounded-md bg-slate-100 text-slate-600 font-bold flex items-center justify-center text-[11px] tabular-nums shrink-0">
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">{dish.name}</p>
+                            <p className="text-[11px] text-slate-500 tabular-nums">
+                              {dish.sales} sold
+                            </p>
+                          </div>
+                        </div>
+                        <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                          {formatCurrency(dish.revenue)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Live Waiter Floor Roster & Escalated QR Confirmations */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Waiter Floor Roster & Pending QR Confirmations
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {availableWaitersCount} available · {pendingQrOrders.length} awaiting confirmation
+                  </p>
+                </div>
+                <Link
+                  to="/admin/staff"
+                  className="text-xs font-semibold text-brand-purple hover:underline whitespace-nowrap shrink-0"
+                >
+                  Manage Staff & Custom Roles →
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {waiterRoster.length === 0 ? (
+                  <p className="text-xs text-slate-500 col-span-full">
+                    No floor waiter accounts configured yet. Add staff from Staff &amp; Custom Roles.
+                  </p>
+                ) : (
+                  waiterRoster.map((w) => (
+                    <div
+                      key={w.staffId}
+                      className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-slate-900 truncate">{w.name}</strong>
+                        <span
+                          className={`text-[11px] font-bold uppercase ${
+                            w.effectiveStatus === 'AVAILABLE'
+                              ? 'text-emerald-700'
+                              : w.effectiveStatus === 'BUSY'
+                              ? 'text-amber-700'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {w.effectiveStatus}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        Pending {w.activePendingCount} · Tables {w.activeTableCount}
+                        {w.isStaleHeartbeat ? ' · Stale signal' : ''}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {pendingQrOrders.length > 0 && (
+                <div className="space-y-3 pt-3 border-t border-slate-100">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-amber-700">
+                    Orders Awaiting Confirmation ({pendingQrOrders.length})
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {pendingQrOrders.map((ord) => (
+                      <div
+                        key={ord.id}
+                        className={`p-4 rounded-xl border space-y-3 text-xs ${
+                          ord.escalated_to_owner
+                            ? 'bg-red-50/50 border-red-200'
+                            : 'bg-amber-50/40 border-amber-200'
+                        }`}
                       >
-                        Unblock
-                      </Button>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">
+                            Table {ord.table?.table_number || (ord as any).table_number || 'T-00'} · {ord.order_number}
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold uppercase ${
+                              ord.escalated_to_owner ? 'text-red-700' : 'text-slate-600'
+                            }`}
+                          >
+                            {ord.escalated_to_owner
+                              ? 'Escalated'
+                              : ord.assigned_waiter_name || 'Unassigned'}
+                          </span>
+                        </div>
+                        <p className="text-slate-600">
+                          {ord.items.map((i) => `${i.quantity}x ${i.item_name}`).join(', ')} ·{' '}
+                          <strong className="text-slate-900 tabular-nums">{formatCurrency(ord.total_amount)}</strong>
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={assignWaiterMap[ord.id] || ''}
+                            onChange={(e) =>
+                              setAssignWaiterMap((prev) => ({ ...prev, [ord.id]: e.target.value }))
+                            }
+                            className="flex-1 p-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                          >
+                            <option value="">Assign waiter...</option>
+                            {waiterRoster.map((w) => (
+                              <option key={w.staffId} value={w.staffId}>
+                                {w.name} ({w.effectiveStatus})
+                              </option>
+                            ))}
+                          </select>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!assignWaiterMap[ord.id]}
+                            onClick={() => handleAssignWaiter(ord.id)}
+                          >
+                            Assign
+                          </Button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            leftIcon={<X className="w-3.5 h-3.5" />}
+                            onClick={() => {
+                              setRejectingOrder(ord);
+                              setRejectReason('Unverified order rejected by Owner');
+                            }}
+                          >
+                            Reject
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="success"
+                            leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                            onClick={() => handleConfirmPendingOrder(ord)}
+                          >
+                            Confirm &amp; Send
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Clean Quick-Jump Operations Dock */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-3">
+                Direct Terminal &amp; Department Controls
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                {[
+                  { to: '/counter', label: 'Cash Counter', icon: CreditCard },
+                  { to: '/waiter', label: 'Waiter Desk', icon: UserCheck },
+                  { to: '/kitchen', label: 'Kitchen KDS', icon: ChefHat },
+                  { to: '/admin/menu', label: 'Menu Manager', icon: UtensilsCrossed },
+                  { to: '/admin/staff', label: 'Staff & Roles', icon: Users },
+                  { to: '/admin/inventory', label: 'Inventory CRUD', icon: Package },
+                  { to: '/admin/settings', label: 'Settings', icon: Settings },
+                ].map((link) => {
+                  const Icon = link.icon;
+                  return (
+                    <Link
+                      key={link.to}
+                      to={link.to}
+                      className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-slate-200 hover:border-slate-400 hover:bg-slate-50 transition-colors text-xs font-semibold text-slate-800 whitespace-nowrap"
+                    >
+                      <Icon className="w-4 h-4 text-slate-500 shrink-0" />
+                      <span className="truncate">{link.label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 2: LIVE ORDERS & BILLING CONTROL                         */}
+        {/* ============================================================ */}
+        {ownerTab === 'LIVE_ORDERS' && (
+          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Live Dine-In Orders &amp; Transaction Control ({filteredLiveOrders.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Inspect, confirm, edit status or payment state, or remove invalid transactions
+                </p>
+              </div>
+              <div className="relative w-full md:w-72">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Search order #, table, or guest..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-brand-purple"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'ALL', label: `All (${orders.length})` },
+                  { id: 'PENDING_CONFIRMATION', label: `Pending (${pendingQrOrders.length})` },
+                  { id: 'ACTIVE', label: 'Active Kitchen' },
+                  { id: 'UNPAID', label: 'Unpaid Bills' },
+                  { id: 'PAID', label: 'Paid' },
+                  { id: 'COMPLETED', label: 'Completed' },
+                ] as { id: OrderFilterMode; label: string }[]
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setOrderFilter(f.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    orderFilter === f.id
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {filteredLiveOrders.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                No orders match the current filter.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <th className="py-3 pr-3">Order</th>
+                      <th className="py-3 px-3">Table &amp; Guest</th>
+                      <th className="py-3 px-3">Items</th>
+                      <th className="py-3 px-3 text-right">Total</th>
+                      <th className="py-3 px-3">Order Status</th>
+                      <th className="py-3 px-3">Payment</th>
+                      <th className="py-3 pl-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredLiveOrders.map((ord) => (
+                      <tr key={ord.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 pr-3">
+                          <p className="font-bold text-slate-900">{ord.order_number}</p>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            {formatDateTime(ord.created_at)}
+                          </p>
+                        </td>
+                        <td className="py-3 px-3">
+                          <p className="font-semibold text-slate-900">
+                            Table {ord.table?.table_number || (ord as any).table_number || '—'}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {ord.customer_name || 'Walk-in Guest'}
+                            {ord.customer_phone ? ` · ${ord.customer_phone}` : ''}
+                          </p>
+                        </td>
+                        <td className="py-3 px-3 max-w-[220px]">
+                          <p className="truncate text-slate-700">
+                            {(ord.items || []).map((i) => `${i.quantity}x ${i.item_name}`).join(', ') || '—'}
+                          </p>
+                        </td>
+                        <td className="py-3 px-3 text-right font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                          {formatCurrency(ord.total_amount)}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <OrderStatusBadge status={ord.status} />
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <PaymentStatusBadge status={ord.payment_status || 'UNPAID'} />
+                        </td>
+                        <td className="py-3 pl-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {ord.status === 'PENDING_CONFIRMATION' && (
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmPendingOrder(ord)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700"
+                              >
+                                Confirm
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setInspectingOrder(ord)}
+                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                              title="Inspect items"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditOrderModal(ord)}
+                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                              title="Edit / fix status"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeletingOrder(ord)}
+                              className="p-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50"
+                              title="Delete transaction"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 3: WEBSITE BOOKINGS & ONLINE ORDERS                      */}
+        {/* ============================================================ */}
+        {ownerTab === 'WEBSITE_ORDERS' && <WebsiteBookingsAndOrdersPanel theme="light" />}
+
+        {/* ============================================================ */}
+        {/* TAB 4: REGISTERED CUSTOMERS, LOYALTY & PROMO COUPONS         */}
+        {/* ============================================================ */}
+        {ownerTab === 'CUSTOMERS_COUPONS' && (
+          <div className="space-y-5">
+            <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-white border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setCustomerSubTab('CUSTOMERS')}
+                className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
+                  customerSubTab === 'CUSTOMERS'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>Registered Customers &amp; Stamps ({customers.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCustomerSubTab('COUPONS')}
+                className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 ${
+                  customerSubTab === 'COUPONS'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Tag className="w-3.5 h-3.5" />
+                <span>Promo Coupons &amp; Limits</span>
+              </button>
+            </div>
+
+            {customerSubTab === 'COUPONS' ? (
+              <CouponManagerPanel
+                theme="light"
+                actorName={ownerActor.name}
+                actorRole={ownerActor.role}
+              />
+            ) : (
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Registered Customer &amp; Loyalty Directory
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      {stampsRequired} stamps unlock {settings.loyalty_reward_name || 'Complimentary Reward'} · Auto-stamped on confirmed orders
+                    </p>
+                  </div>
+                  <div className="relative w-full sm:w-72">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={customerSearch}
+                      onChange={(e) => setCustomerSearch(e.target.value)}
+                      placeholder="Search name, phone, or email..."
+                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-brand-purple"
+                    />
+                  </div>
+                </div>
+
+                {customerDirectory.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                    No registered customers found yet. Customers appear automatically when they order or join loyalty.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                          <th className="py-3 pr-3">Customer</th>
+                          <th className="py-3 px-3">Phone</th>
+                          <th className="py-3 px-3">Active Stamps</th>
+                          <th className="py-3 px-3">Lifetime Stamps</th>
+                          <th className="py-3 px-3">Rewards</th>
+                          <th className="py-3 pl-3 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {customerDirectory.map((row) => (
+                          <tr key={row.customer.id} className="hover:bg-slate-50/70">
+                            <td className="py-3 pr-3">
+                              <p className="font-semibold text-slate-900">{row.customer.full_name}</p>
+                              {row.customer.email && (
+                                <p className="text-[11px] text-slate-500">{row.customer.email}</p>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 font-mono text-slate-700 tabular-nums">
+                              {row.customer.phone || '—'}
+                            </td>
+                            <td className="py-3 px-3 font-bold text-brand-purple tabular-nums">
+                              {row.activeStamps} / {stampsRequired}
+                            </td>
+                            <td className="py-3 px-3 text-slate-700 tabular-nums">
+                              {row.totalStamps}
+                            </td>
+                            <td className="py-3 px-3 text-slate-700 tabular-nums">
+                              {row.rewardsUnlocked} unlocked · {row.rewardsRedeemed} redeemed
+                            </td>
+                            <td className="py-3 pl-3 text-right">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                leftIcon={<Stamp className="w-3.5 h-3.5" />}
+                                onClick={() =>
+                                  handleAwardOwnerStamp(
+                                    row.customer.id,
+                                    row.customer.full_name,
+                                    row.customer.phone
+                                  )
+                                }
+                              >
+                                +1 Stamp
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 5: QR ANALYTICS & DEVICE SECURITY                        */}
+        {/* ============================================================ */}
+        {ownerTab === 'QR_SECURITY' && (
+          <div className="space-y-6">
+            <QRAnalyticsAndSecurityPanel />
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="w-5 h-5 text-brand-orange" />
+                  <div>
+                    <h2 className="font-bold text-slate-900 text-sm">
+                      Fake Order Protection &amp; Device Moderation
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Review flagged devices, apply restrictions or blocks, and inspect moderation audit logs
+                    </p>
+                  </div>
+                </div>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {flaggedOrBlockedRecords.length} monitored device{flaggedOrBlockedRecords.length === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              {flaggedOrBlockedRecords.length === 0 ? (
+                <div className="p-8 text-center rounded-xl border border-dashed border-slate-200 text-xs text-slate-500">
+                  <CheckCircle2 className="w-7 h-7 text-emerald-500 mx-auto mb-2 opacity-70" />
+                  <p className="font-semibold text-slate-700">No suspicious or blocked devices recorded.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {flaggedOrBlockedRecords.map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-slate-900">{rec.masked_device_id}</span>
+                          <span className="text-slate-400">·</span>
+                          <span
+                            className={`font-bold uppercase ${
+                              rec.is_blocked || rec.risk_level === 'BLOCKED'
+                                ? 'text-red-700'
+                                : rec.risk_level === 'TEMPORARILY_RESTRICTED'
+                                ? 'text-orange-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {rec.risk_level} ({rec.risk_score}/100)
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span className="text-slate-600">Scope: {rec.block_scope}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          Table {rec.last_table_number || rec.last_table_id || '—'} · {formatDateTime(rec.last_event_at)}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] bg-white p-2.5 rounded-lg border border-slate-200 tabular-nums">
+                        <span>Rejected: <strong>{rec.rejected_orders_count}</strong></span>
+                        <span>Abandoned: <strong>{rec.abandoned_orders_count}</strong></span>
+                        <span>Cancelled: <strong>{rec.cancelled_orders_count}</strong></span>
+                        <span>Rapid Bursts: <strong>{rec.rapid_attempts_count}</strong></span>
+                      </div>
+
+                      {rec.trigger_reason && (
+                        <p className="text-[11px] text-slate-600">
+                          <strong>Reason:</strong> {rec.trigger_reason}
+                        </p>
+                      )}
+
+                      {rec.restricted_until && (
+                        <p className="text-[11px] text-orange-700 flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>Cooldown until {formatDateTime(rec.restricted_until)}</span>
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <Button size="sm" variant="outline" onClick={() => openModerationModal(rec, 'REVIEWED')}>
+                          Mark Reviewed
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => openModerationModal(rec, 'TEMP_RESTRICTED')}>
+                          Temp Restrict
+                        </Button>
+                        {!rec.is_blocked ? (
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            leftIcon={<Ban className="w-3.5 h-3.5" />}
+                            onClick={() => openModerationModal(rec, 'PERMANENT_BLOCK')}
+                          >
+                            Block Device
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="success"
+                            leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+                            onClick={() => openModerationModal(rec, 'UNBLOCKED')}
+                          >
+                            Unblock
+                          </Button>
+                        )}
+                        <Button size="sm" variant="secondary" onClick={() => openModerationModal(rec, 'FALSE_POSITIVE')}>
+                          False Positive
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {abuseLogs.length > 0 && (
+                <div className="pt-4 border-t border-slate-100 space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Recent Moderation Audit Log ({abuseLogs.length})
+                  </h3>
+                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-slate-50/50 text-[11px]">
+                    {abuseLogs.slice(0, 15).map((entry) => (
+                      <div key={entry.id} className="p-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono font-bold text-slate-800 mr-2">{entry.masked_device_id}</span>
+                          <span className="font-bold text-slate-700 mr-2">{entry.action}</span>
+                          <span className="text-slate-600">{entry.reason}</span>
+                        </div>
+                        <span className="text-slate-500 tabular-nums">
+                          {entry.actor_name ? `${entry.actor_name} · ` : ''}{formatDateTime(entry.created_at)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Inspect Order Modal */}
+      <Modal
+        isOpen={Boolean(inspectingOrder)}
+        onClose={() => setInspectingOrder(null)}
+        title={inspectingOrder ? `Order ${inspectingOrder.order_number}` : 'Order Details'}
+        description={
+          inspectingOrder
+            ? `Table ${inspectingOrder.table?.table_number || (inspectingOrder as any).table_number || '—'} · ${formatDateTime(inspectingOrder.created_at)}`
+            : undefined
+        }
+      >
+        {inspectingOrder && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <div>
+                <p className="text-slate-500">Customer</p>
+                <p className="font-semibold text-slate-900 mt-0.5">
+                  {inspectingOrder.customer_name || 'Walk-in Guest'}
+                </p>
+                {inspectingOrder.customer_phone && (
+                  <p className="text-slate-500 font-mono">{inspectingOrder.customer_phone}</p>
+                )}
+              </div>
+              <div className="text-right">
+                <p className="text-slate-500">Status</p>
+                <div className="mt-1 flex justify-end gap-1.5">
+                  <OrderStatusBadge status={inspectingOrder.status} />
+                  <PaymentStatusBadge status={inspectingOrder.payment_status || 'UNPAID'} />
+                </div>
+              </div>
+            </div>
+
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
+              {(inspectingOrder.items || []).map((item, idx) => (
+                <div key={`${item.id}-${idx}`} className="p-3 flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-900">
+                      {item.quantity}x {item.item_name}
+                    </p>
+                    {item.special_instructions && (
+                      <p className="text-[11px] text-slate-500">Note: {item.special_instructions}</p>
                     )}
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      className="text-[11px] py-1"
-                      onClick={() => openModerationModal(rec, 'FALSE_POSITIVE')}
-                    >
-                      False Positive
-                    </Button>
                   </div>
+                  <span className="font-bold text-slate-900 tabular-nums">
+                    {formatCurrency(item.total_price || item.unit_price * item.quantity)}
+                  </span>
                 </div>
               ))}
             </div>
-          )}
 
-          {/* Abuse Audit Log History */}
-          {abuseLogs.length > 0 && (
-            <div className="pt-3 border-t border-slate-100 space-y-2">
-              <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
-                Recent Moderation & Risk Audit Log ({abuseLogs.length})
-              </h4>
-              <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl bg-slate-50/50 text-[11px]">
-                {abuseLogs.slice(0, 15).map((entry) => (
-                  <div key={entry.id} className="p-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="font-mono font-bold text-slate-800 mr-2">{entry.masked_device_id}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-bold text-[10px] mr-2">
-                        {entry.action}
-                      </span>
-                      <span className="text-slate-600">{entry.reason}</span>
-                    </div>
-                    <span className="text-slate-400 font-mono text-[10px]">
-                      {entry.actor_name ? `${entry.actor_name} • ` : ''}{formatDateTime(entry.created_at)}
-                    </span>
-                  </div>
-                ))}
+            <div className="flex items-center justify-between pt-2 border-t border-slate-200 text-sm font-bold text-slate-900 tabular-nums">
+              <span>Grand Total</span>
+              <span>{formatCurrency(inspectingOrder.total_amount)}</span>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="outline" onClick={() => setInspectingOrder(null)}>
+                Close
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  const target = inspectingOrder;
+                  setInspectingOrder(null);
+                  openEditOrderModal(target);
+                }}
+              >
+                Edit Order
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Edit / Fix Order Modal */}
+      <Modal
+        isOpen={Boolean(editingOrder)}
+        onClose={() => setEditingOrder(null)}
+        title={editingOrder ? `Edit Order ${editingOrder.order_number}` : 'Edit Order'}
+        description="Update order fulfillment status, payment state, or guest details"
+      >
+        {editingOrder && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Order Status</label>
+                <select
+                  value={editOrderStatus}
+                  onChange={(e) => setEditOrderStatus(e.target.value as OrderStatus)}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl bg-white"
+                >
+                  {EDITABLE_ORDER_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st.replace(/_/g, ' ')}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Payment Status</label>
+                <select
+                  value={editOrderPaymentStatus}
+                  onChange={(e) => setEditOrderPaymentStatus(e.target.value as any)}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl bg-white"
+                >
+                  <option value="UNPAID">UNPAID</option>
+                  <option value="PARTIALLY_PAID">PARTIALLY PAID</option>
+                  <option value="PAID">PAID</option>
+                  <option value="REFUNDED">REFUNDED</option>
+                </select>
               </div>
             </div>
-          )}
 
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
-            <strong>Firebase Spark Infrastructure Note:</strong> Device risk tracking uses an app-scoped browser identifier (<span className="font-mono">resto_app_device_id</span>) and never accesses hardware IMEI/MAC/contacts. Waiter timeout routing ticks run while Waiter/Counter/Owner tabs remain active; backend IP rate-limiting and hardware attestation require Cloud Functions + App Check.
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Guest Name</label>
+                <input
+                  type="text"
+                  value={editCustomerName}
+                  onChange={(e) => setEditCustomerName(e.target.value)}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Guest Phone</label>
+                <input
+                  type="text"
+                  value={editCustomerPhone}
+                  onChange={(e) => setEditCustomerPhone(e.target.value)}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Notes</label>
+              <input
+                type="text"
+                value={editSpecialNotes}
+                onChange={(e) => setEditSpecialNotes(e.target.value)}
+                className="w-full p-2.5 border border-slate-300 rounded-xl"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <Button size="sm" variant="outline" onClick={() => setEditingOrder(null)}>
+                Cancel
+              </Button>
+              <Button size="sm" variant="primary" disabled={editBusy} onClick={handleSaveOrderEdit}>
+                {editBusy ? 'Saving...' : 'Save Changes'}
+              </Button>
+            </div>
           </div>
-        </div>
-        </>
         )}
-      </div>
+      </Modal>
+
+      {/* Delete Order Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(deletingOrder)}
+        onClose={() => setDeletingOrder(null)}
+        title="Delete Order Transaction?"
+        description="This permanently removes the order and linked kitchen tickets from Firestore."
+      >
+        {deletingOrder && (
+          <div className="space-y-4 text-xs">
+            <p className="text-slate-600">
+              Permanently delete <strong>{deletingOrder.order_number}</strong> (
+              <strong className="tabular-nums">{formatCurrency(deletingOrder.total_amount)}</strong>)?
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="outline" onClick={() => setDeletingOrder(null)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={deleteBusy}
+                onClick={handleConfirmDeleteOrder}
+              >
+                {deleteBusy ? 'Deleting...' : 'Delete Permanently'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Reject Pending Order Modal */}
       <Modal
@@ -884,7 +1795,7 @@ export const OwnerDashboard: React.FC = () => {
         {moderatingRecord && (
           <div className="space-y-4 text-xs">
             <div>
-              <label className="block font-bold text-slate-700 mb-1">Action</label>
+              <label className="block font-semibold text-slate-700 mb-1">Action</label>
               <select
                 value={moderationAction}
                 onChange={(e) => setModerationAction(e.target.value as any)}
@@ -894,13 +1805,13 @@ export const OwnerDashboard: React.FC = () => {
                 <option value="TEMP_RESTRICTED">Temporarily Restrict</option>
                 <option value="PERMANENT_BLOCK">Permanently Block Device</option>
                 <option value="UNBLOCKED">Unblock / Clear Restrictions</option>
-                <option value="FALSE_POSITIVE">Mark False Positive & Reset Score</option>
+                <option value="FALSE_POSITIVE">Mark False Positive &amp; Reset Score</option>
               </select>
             </div>
 
             {moderationAction === 'TEMP_RESTRICTED' && (
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Cooldown Duration (Minutes)</label>
+                <label className="block font-semibold text-slate-700 mb-1">Cooldown Duration (Minutes)</label>
                 <input
                   type="number"
                   min="1"
@@ -914,7 +1825,7 @@ export const OwnerDashboard: React.FC = () => {
 
             {moderationAction === 'PERMANENT_BLOCK' && ownerActor.role === 'master_admin' && (
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Block Scope (Master Admin)</label>
+                <label className="block font-semibold text-slate-700 mb-1">Block Scope (Master Admin)</label>
                 <select
                   value={moderationScope}
                   onChange={(e) => setModerationScope(e.target.value as 'RESTAURANT' | 'GLOBAL')}
@@ -927,7 +1838,7 @@ export const OwnerDashboard: React.FC = () => {
             )}
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">Audit Reason</label>
+              <label className="block font-semibold text-slate-700 mb-1">Audit Reason</label>
               <input
                 type="text"
                 value={moderationReason}
@@ -941,7 +1852,7 @@ export const OwnerDashboard: React.FC = () => {
                 Cancel
               </Button>
               <Button size="sm" variant="primary" onClick={handleSubmitModeration}>
-                Apply & Log Action
+                Apply &amp; Log Action
               </Button>
             </div>
           </div>

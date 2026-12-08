@@ -25,6 +25,8 @@ import {
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
+import { DeviceBlockedScreen } from '../common/DeviceBlockedScreen';
+import { abuseProtectionService } from '../../services/abuseProtectionService';
 
 export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
@@ -35,6 +37,12 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
   const { customer, isLoggedIn, logout } = useCustomerAuthStore();
   const [restaurant, setRestaurant] = useState(() => dbAdapter.getRestaurant());
   const [qrScanError, setQrScanError] = useState<string | null>(null);
+  const [deviceRestriction, setDeviceRestriction] = useState(() =>
+    abuseProtectionService.getActiveRestriction(
+      dbAdapter.getRestaurant().id,
+      abuseProtectionService.getOrCreateAppDeviceId()
+    )
+  );
 
   // Keep restaurant info reactive when synced from a scanned Restaurant / Menu QR link
   useEffect(() => {
@@ -42,6 +50,16 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
       setRestaurant({ ...dbAdapter.getRestaurant() });
     });
   }, []);
+
+  // Real-time cross-device block/suspension listener for this customer device
+  useEffect(() => {
+    const devId = abuseProtectionService.getOrCreateAppDeviceId();
+    const restId = restaurant?.id || dbAdapter.getRestaurant().id;
+    if (!restId || !devId) return;
+    return abuseProtectionService.subscribeToCustomerDeviceRestriction(restId, devId, (next) => {
+      setDeviceRestriction(next);
+    });
+  }, [restaurant?.id]);
 
   // Detect and verify Restaurant QR, Menu QR, or Table QR query params on any customer page
   useEffect(() => {
@@ -174,6 +192,25 @@ export const CustomerLayout: React.FC<{ children: React.ReactNode }> = ({ childr
     if (aliases && aliases.includes(location.pathname)) return true;
     return false;
   };
+
+  if (deviceRestriction.blocked || deviceRestriction.temporarilyRestricted) {
+    return (
+      <DeviceBlockedScreen
+        restaurantId={restaurant.id}
+        restaurantName={restaurant.name}
+        restaurantPhone={restaurant.phone}
+        blocked={deviceRestriction.blocked}
+        temporarilyRestricted={deviceRestriction.temporarilyRestricted}
+        restrictedUntil={deviceRestriction.restrictedUntil}
+        message={deviceRestriction.message}
+        record={deviceRestriction.record}
+        onStatusRefreshed={() => {
+          const devId = abuseProtectionService.getOrCreateAppDeviceId();
+          setDeviceRestriction(abuseProtectionService.getActiveRestriction(restaurant.id, devId));
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF7F2] text-slate-800 flex flex-col font-sans pb-24 lg:pb-8">

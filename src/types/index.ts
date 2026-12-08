@@ -470,6 +470,8 @@ export interface Order {
   risk_flags?: string[];
   idempotency_key?: string | null;
   preferred_payment_mode?: 'PAY_AT_COUNTER' | 'CASH' | 'UPI_AT_COUNTER' | 'ONLINE_PREPAID';
+  coupon_code?: string;
+  loyalty_stamp_awarded?: boolean;
   special_notes?: string;
   items: OrderItem[];
   created_at: string;
@@ -593,6 +595,7 @@ export interface LoyaltyAccount {
   current_active_stamps: number;
   total_rewards_unlocked: number;
   total_rewards_redeemed: number;
+  stamped_order_ids?: string[];
   created_at: string;
 }
 
@@ -985,4 +988,33 @@ export interface StaffAttendance {
   created_at: string;
   updated_at?: string;
 }
+
+export interface PromoCoupon {
+  id: string;
+  restaurant_id: string;
+  code: string;
+  title: string;
+  description?: string;
+  discount_type: 'PERCENT' | 'FLAT';
+  discount_value: number;
+  min_order_amount: number;
+  max_discount_amount?: number | null;
+  max_uses: number;
+  used_count: number;
+  valid_from: string;
+  valid_until: string;
+  is_active: boolean;
+  created_by?: string;
+  created_by_role?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface CouponValidationResult {
+  valid: boolean;
+  coupon?: PromoCoupon;
+  discountAmount: number;
+  message: string;
+}
+
 

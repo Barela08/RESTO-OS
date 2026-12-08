@@ -11,7 +11,7 @@
 //   attestation require upgrading to a backend API or Cloud Functions + App Check.
 // ====================================================================
 
-import { db, isFirebaseConfigured } from '../lib/firebase';
+import { auth, db, isFirebaseConfigured } from '../lib/firebase';
 import {
   collection,
   doc,
@@ -67,19 +67,20 @@ export interface ActorIdentity {
 
 export class AbuseProtectionService {
   private static records = new Map<string, CustomerAbuseRecord>();
+  private static remoteSyncedRecordIds = new Set<string>();
   private static auditLogs: AbuseAuditEntry[] = [];
   private static listeners = new Set<() => void>();
   private static hydrated = false;
+  private static storageListenerBound = false;
 
-  private static hydrateFromStorage() {
-    if (this.hydrated) return;
-    this.hydrated = true;
+  private static reloadRecordsFromStorage() {
     try {
       if (typeof localStorage !== 'undefined') {
         const rawRecs = localStorage.getItem(ABUSE_RECORDS_CACHE_KEY);
         if (rawRecs) {
           const parsed = JSON.parse(rawRecs) as CustomerAbuseRecord[];
           if (Array.isArray(parsed)) {
+            this.records.clear();
             parsed.forEach((r) => {
               if (r?.id) this.records.set(r.id, r);
             });
@@ -95,6 +96,28 @@ export class AbuseProtectionService {
       }
     } catch {
       // Ignore storage deserialization errors
+    }
+  }
+
+  private static hydrateFromStorage() {
+    if (!this.hydrated) {
+      this.hydrated = true;
+      this.reloadRecordsFromStorage();
+    }
+    if (!this.storageListenerBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      this.storageListenerBound = true;
+      window.addEventListener('storage', (evt) => {
+        if (evt.key === ABUSE_RECORDS_CACHE_KEY || evt.key === ABUSE_LOGS_CACHE_KEY) {
+          this.reloadRecordsFromStorage();
+          this.listeners.forEach((fn) => {
+            try {
+              fn();
+            } catch {
+              // Ignore subscriber error
+            }
+          });
+        }
+      });
     }
   }
 
@@ -136,6 +159,7 @@ export class AbuseProtectionService {
 
   public static resetMemoryStateForTests() {
     this.records.clear();
+    this.remoteSyncedRecordIds.clear();
     this.auditLogs = [];
     this.hydrated = true;
     try {
@@ -700,7 +724,9 @@ export class AbuseProtectionService {
       createdAt: nowIso,
     });
     this.notify();
-    await this.syncRecordToFirestore(updated).catch(() => {});
+    if (db && isFirebaseConfigured() && auth?.currentUser) {
+      await this.syncRecordToFirestore(updated);
+    }
     return updated;
   }
 
@@ -749,7 +775,18 @@ export class AbuseProtectionService {
     try {
       const recordId = this.buildRecordId(restaurantId, deviceId);
       const snap = await getDoc(doc(db, 'customerAbuseRecords', recordId));
-      if (!snap.exists()) return null;
+      if (!snap.exists()) {
+        // Only clear cached record if it previously existed remotely and was deleted
+        if (this.remoteSyncedRecordIds.has(recordId)) {
+          this.remoteSyncedRecordIds.delete(recordId);
+          if (this.records.has(recordId)) {
+            this.records.delete(recordId);
+            this.notify();
+          }
+        }
+        return null;
+      }
+      this.remoteSyncedRecordIds.add(recordId);
       const d = snap.data() as any;
       const mapped = this.mapFirestoreRecord(d, snap.id);
       this.records.set(mapped.id, mapped);
@@ -758,6 +795,58 @@ export class AbuseProtectionService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Real-time Firestore listener for a specific customer device so Admin/Owner
+   * suspend/block actions immediately display the blocked screen on the customer's device.
+   */
+  public static subscribeToCustomerDeviceRestriction(
+    restaurantId: string,
+    deviceId: string,
+    callback: (restriction: ReturnType<typeof AbuseProtectionService.getActiveRestriction>) => void
+  ): Unsubscribe {
+    this.hydrateFromStorage();
+    const emitCurrent = () => {
+      callback(this.getActiveRestriction(restaurantId, deviceId));
+    };
+    emitCurrent();
+
+    const unsubLocal = this.subscribe(emitCurrent);
+    if (!db || !isFirebaseConfigured() || !restaurantId || !deviceId) {
+      return unsubLocal;
+    }
+
+    const recordId = this.buildRecordId(restaurantId, deviceId);
+    const unsubRemote = onSnapshot(
+      doc(db, 'customerAbuseRecords', recordId),
+      (snap) => {
+        if (!snap.exists()) {
+          if (this.remoteSyncedRecordIds.has(recordId)) {
+            this.remoteSyncedRecordIds.delete(recordId);
+            if (this.records.has(recordId)) {
+              this.records.delete(recordId);
+              this.notify();
+              return;
+            }
+          }
+          emitCurrent();
+          return;
+        }
+        this.remoteSyncedRecordIds.add(recordId);
+        const mapped = this.mapFirestoreRecord(snap.data(), snap.id);
+        this.records.set(mapped.id, mapped);
+        this.notify();
+      },
+      () => {
+        // Non-fatal: retain local restriction state
+      }
+    );
+
+    return () => {
+      unsubLocal();
+      unsubRemote();
+    };
   }
 
   public static subscribeToRestaurantAbuseRecords(

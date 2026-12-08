@@ -1240,6 +1240,8 @@ class WebsiteRepositoryService {
     address: OnlineOrderDeliveryAddress;
     cgstRate?: number;
     sgstRate?: number;
+    couponCode?: string;
+    discountAmount?: number;
   }): Promise<OnlineOrder> {
     const { abuseProtectionService } = await import('../abuseProtectionService');
     const deviceId = abuseProtectionService.getOrCreateAppDeviceId();
@@ -1259,11 +1261,14 @@ class WebsiteRepositoryService {
       params.address.fulfillmentType
     );
 
+    const safeDiscount = Math.max(0, Math.min(Number(params.discountAmount || 0), Math.max(0, totals.totalAmount - 1)));
+    const finalTotalAmount = Math.round((totals.totalAmount - safeDiscount) * 100) / 100;
+
     const payCheck = validateOnlinePaymentInput({
       paymentMethod: params.paymentMethod,
       paymentReference: params.paymentReference,
       paymentConfirmed: params.paymentConfirmed,
-      totalAmount: totals.totalAmount,
+      totalAmount: finalTotalAmount,
     });
     if (!payCheck.valid) {
       throw new Error(payCheck.errors[0]);
@@ -1288,7 +1293,9 @@ class WebsiteRepositoryService {
       cgstAmount: totals.cgstAmount,
       sgstAmount: totals.sgstAmount,
       deliveryFee: totals.deliveryFee,
-      totalAmount: totals.totalAmount,
+      discountAmount: safeDiscount,
+      ...(params.couponCode ? { couponCode: params.couponCode.trim().toUpperCase() } : {}),
+      totalAmount: finalTotalAmount,
       paymentMethod: params.paymentMethod,
       paymentReference: params.paymentReference.trim().toUpperCase(),
       paymentStatus: 'SUBMITTED_ONLINE',
@@ -1454,6 +1461,21 @@ class WebsiteRepositoryService {
         });
       } catch (err) {
         console.warn('[WebsiteRepository] Could not update online order status:', err);
+      }
+    }
+
+    // Automatically award +1 loyalty stamp when an online order is confirmed
+    if (status === 'CONFIRMED' && target.mobileNumber) {
+      try {
+        dbAdapter.awardStampForConfirmedOrder({
+          orderId: updated.orderId,
+          customerPhone: updated.mobileNumber,
+          customerName: updated.customerName,
+          totalAmount: updated.totalAmount,
+          confirmedByName: 'Online Order Desk',
+        });
+      } catch {
+        // Non-blocking loyalty stamp award
       }
     }
 

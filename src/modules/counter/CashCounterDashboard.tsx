@@ -28,6 +28,7 @@ import { PrintableInvoice } from '../../components/common/PrintableInvoice';
 import { TableDetailModal } from '../../components/common/TableDetailModal';
 import { WebsiteBookingsAndOrdersPanel } from '../../components/common/WebsiteBookingsAndOrdersPanel';
 import { CounterCustomersAndStampsPanel } from '../../components/common/CounterCustomersAndStampsPanel';
+import { CouponManagerPanel } from '../../components/common/CouponManagerPanel';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
 import {
   CreditCard,
@@ -70,7 +71,7 @@ export const CashCounterDashboard: React.FC = () => {
   const [repeatScanRequests, setRepeatScanRequests] = useState<RepeatScanRequest[]>([]);
   const [verificationRequests, setVerificationRequests] = useState<PaymentVerificationRequest[]>([]);
   const [selectedDetailTable, setSelectedDetailTable] = useState<RestaurantTable | null>(null);
-  const [counterWorkspaceTab, setCounterWorkspaceTab] = useState<'POS' | 'CUSTOMERS_LOYALTY' | 'WEBSITE_ORDERS'>('POS');
+  const [counterWorkspaceTab, setCounterWorkspaceTab] = useState<'POS' | 'CUSTOMERS_LOYALTY' | 'COUPONS' | 'WEBSITE_ORDERS'>('POS');
   const [customersCount, setCustomersCount] = useState<number>(() => dbAdapter.getCustomers().length);
   const [pendingWebsiteCount, setPendingWebsiteCount] = useState<number>(0);
 
@@ -877,6 +878,19 @@ export const CashCounterDashboard: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setCounterWorkspaceTab('COUPONS')}
+            className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 ${
+              counterWorkspaceTab === 'COUPONS'
+                ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <Tag className="w-3.5 h-3.5" />
+            <span>Coupons & Promos</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setCounterWorkspaceTab('WEBSITE_ORDERS')}
             className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 ${
               counterWorkspaceTab === 'WEBSITE_ORDERS'
@@ -898,6 +912,14 @@ export const CashCounterDashboard: React.FC = () => {
           <CounterCustomersAndStampsPanel
             staffId={activeCounterId}
             staffName={currentProfile?.full_name || 'Cash Counter'}
+          />
+        )}
+
+        {counterWorkspaceTab === 'COUPONS' && (
+          <CouponManagerPanel
+            theme="dark"
+            actorName={currentProfile?.full_name || 'Cash Counter'}
+            actorRole={currentProfile?.role_id || 'counter'}
           />
         )}
 

@@ -20,6 +20,8 @@ import { PublicOffersAndGallery } from './PublicOffersAndGallery';
 import { PublicReservationAndReviews } from './PublicReservationAndReviews';
 import { PublicHoursContactFooter } from './PublicHoursContactFooter';
 import { OnlineOrderDrawer } from './OnlineOrderDrawer';
+import { DeviceBlockedScreen } from '../../components/common/DeviceBlockedScreen';
+import { abuseProtectionService } from '../../services/abuseProtectionService';
 
 export const PublicRestaurantWebsite: React.FC = () => {
   const { slug } = useParams<{ slug?: string }>();
@@ -42,6 +44,12 @@ export const PublicRestaurantWebsite: React.FC = () => {
   // Live menu catalog synced with staff edits, photo uploads, deletions, and out-of-stock toggles
   const [menuCategories, setMenuCategories] = useState(() => dbAdapter.getCategories());
   const [menuItems, setMenuItems] = useState(() => dbAdapter.getMenuItems());
+  const [deviceRestriction, setDeviceRestriction] = useState(() =>
+    abuseProtectionService.getActiveRestriction(
+      dbAdapter.getRestaurant().id,
+      abuseProtectionService.getOrCreateAppDeviceId()
+    )
+  );
 
   useEffect(() => {
     const syncMenu = () => {
@@ -51,6 +59,16 @@ export const PublicRestaurantWebsite: React.FC = () => {
     syncMenu();
     return dbAdapter.subscribe(syncMenu);
   }, []);
+
+  // Live cross-device block/suspension listener on public website & online ordering
+  useEffect(() => {
+    const restId = bundle?.config?.restaurantId || dbAdapter.getRestaurant().id;
+    const devId = abuseProtectionService.getOrCreateAppDeviceId();
+    if (!restId || !devId) return;
+    return abuseProtectionService.subscribeToCustomerDeviceRestriction(restId, devId, (next) => {
+      setDeviceRestriction(next);
+    });
+  }, [bundle?.config?.restaurantId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -257,6 +275,27 @@ export const PublicRestaurantWebsite: React.FC = () => {
     content.timezone,
     content.holidayHours
   );
+
+  if (deviceRestriction.blocked || deviceRestriction.temporarilyRestricted) {
+    return (
+      <DeviceBlockedScreen
+        restaurantId={bundle.config.restaurantId}
+        restaurantName={content.restaurantName}
+        restaurantPhone={content.publicPhone}
+        blocked={deviceRestriction.blocked}
+        temporarilyRestricted={deviceRestriction.temporarilyRestricted}
+        restrictedUntil={deviceRestriction.restrictedUntil}
+        message={deviceRestriction.message}
+        record={deviceRestriction.record}
+        onStatusRefreshed={() => {
+          const devId = abuseProtectionService.getOrCreateAppDeviceId();
+          setDeviceRestriction(
+            abuseProtectionService.getActiveRestriction(bundle.config.restaurantId, devId)
+          );
+        }}
+      />
+    );
+  }
 
   return (
     <div

@@ -102,6 +102,19 @@ export const CustomerLoyaltyPage: React.FC = () => {
     };
 
     updateCustomerData();
+    if (typeof window !== 'undefined') {
+      const raw = localStorage.getItem('resto_customer_auth');
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as Customer;
+          if (parsed?.phone) {
+            dbAdapter.fetchCustomerLoyaltyByPhoneAsync(parsed.phone).catch(() => {});
+          }
+        } catch {
+          // Ignore malformed local auth
+        }
+      }
+    }
     return dbAdapter.subscribe(updateCustomerData);
   }, []);
 
@@ -186,6 +199,9 @@ export const CustomerLoyaltyPage: React.FC = () => {
     if (currentSession) {
       dbAdapter.linkSessionToCustomer(currentSession.id, cust.id);
     }
+
+    // Fetch live cloud stamps & unlocked rewards for this phone number
+    dbAdapter.fetchCustomerLoyaltyByPhoneAsync(cust.phone).catch(() => {});
   };
 
   const handleLogout = () => {
@@ -701,8 +717,8 @@ export const CustomerLoyaltyPage: React.FC = () => {
               <span>Loyalty Rules & Fair Play</span>
             </h4>
             <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-500">
-              <li>1 stamp awarded per eligible completed dining order (minimum order ₹{settings.loyalty_min_order_amount}).</li>
-              <li>Stamps are awarded automatically after authorized cash or verified UPI payment confirmation.</li>
+              <li>1 stamp awarded automatically as soon as your dine-in or online order is confirmed with your mobile number.</li>
+              <li>Stamps sync instantly to your phone number across all visits and devices.</li>
               <li>A single order never generates duplicate stamps.</li>
               <li>Each reward voucher is valid for {settings.loyalty_reward_validity_days || 30} days from date of unlocking.</li>
             </ul>

@@ -17,7 +17,7 @@ import {
   Truck,
   X,
 } from 'lucide-react';
-import { MenuCategory, MenuItem } from '../../types';
+import { MenuCategory, MenuItem, PromoCoupon } from '../../types';
 import {
   OnlineOrder,
   OnlineOrderFulfillmentType,
@@ -26,6 +26,7 @@ import {
   RestaurantWebsiteContent,
 } from '../../types/website';
 import { dbAdapter } from '../../services/databaseAdapter';
+import { couponService } from '../../services/couponService';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
 import { QRService } from '../../services/qrService';
 import {
@@ -87,6 +88,13 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
   const [upiQrDataUrl, setUpiQrDataUrl] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Promo Coupon state
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<PromoCoupon | null>(null);
+  const [couponDiscount, setCouponDiscount] = useState(0);
+  const [couponStatusMsg, setCouponStatusMsg] = useState<string | null>(null);
+  const [applyingCoupon, setApplyingCoupon] = useState(false);
+
   // Delivery Address Step state
   const [fullName, setFullName] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
@@ -139,21 +147,31 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
     [orderItems, cgstRate, sgstRate, fulfillmentType]
   );
 
+  const safeCouponDiscount = useMemo(
+    () => Math.max(0, Math.min(couponDiscount, Math.max(0, totals.totalAmount - 1))),
+    [couponDiscount, totals.totalAmount]
+  );
+
+  const payableTotalAmount = useMemo(
+    () => Math.round((totals.totalAmount - safeCouponDiscount) * 100) / 100,
+    [totals.totalAmount, safeCouponDiscount]
+  );
+
   const upiUri = useMemo(
     () =>
       buildOnlineUpiUri({
         upiId: merchantUpiId,
         merchantName: content.restaurantName,
-        amount: totals.totalAmount,
+        amount: payableTotalAmount,
         orderNote: `${content.restaurantName} Online Order`,
       }),
-    [merchantUpiId, content.restaurantName, totals.totalAmount]
+    [merchantUpiId, content.restaurantName, payableTotalAmount]
   );
 
   // Generate real scannable UPI QR whenever entering Payment step or amount changes
   useEffect(() => {
     let active = true;
-    if (!isOpen || step !== 'PAYMENT' || !upiUri || totals.totalAmount <= 0) {
+    if (!isOpen || step !== 'PAYMENT' || !upiUri || payableTotalAmount <= 0) {
       return;
     }
     QRService.generateQRAssets(upiUri, { width: 280 })
@@ -168,7 +186,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
     return () => {
       active = false;
     };
-  }, [isOpen, step, upiUri, totals.totalAmount]);
+  }, [isOpen, step, upiUri, payableTotalAmount]);
 
   const filteredMenu = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -216,13 +234,52 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
     setStep('PAYMENT');
   };
 
+  const handleApplyCoupon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = couponInput.trim().toUpperCase();
+    if (!clean) {
+      setCouponStatusMsg('Enter a promo coupon code.');
+      return;
+    }
+    setApplyingCoupon(true);
+    try {
+      const res = await couponService.validateAndLookupCouponAsync(
+        restaurantId,
+        clean,
+        totals.subtotal
+      );
+      if (res.valid && res.coupon) {
+        setAppliedCoupon(res.coupon);
+        setCouponDiscount(res.discountAmount);
+        setCouponStatusMsg(res.message);
+      } else {
+        setAppliedCoupon(null);
+        setCouponDiscount(0);
+        setCouponStatusMsg(res.message);
+      }
+    } catch {
+      setAppliedCoupon(null);
+      setCouponDiscount(0);
+      setCouponStatusMsg('Unable to validate coupon right now.');
+    } finally {
+      setApplyingCoupon(false);
+    }
+  };
+
+  const handleRemoveCoupon = () => {
+    setAppliedCoupon(null);
+    setCouponDiscount(0);
+    setCouponInput('');
+    setCouponStatusMsg(null);
+  };
+
   const handleProceedToAddress = () => {
     setErrorMsg(null);
     const check = validateOnlinePaymentInput({
       paymentMethod,
       paymentReference,
       paymentConfirmed,
-      totalAmount: totals.totalAmount,
+      totalAmount: payableTotalAmount,
     });
     if (!check.valid) {
       setErrorMsg(check.errors[0]);
@@ -252,6 +309,26 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
 
     setSubmitting(true);
     try {
+      let validatedDiscount = safeCouponDiscount;
+      let validatedCoupon = appliedCoupon;
+      if (appliedCoupon) {
+        const recheck = await couponService.validateAndLookupCouponAsync(
+          restaurantId,
+          appliedCoupon.code,
+          totals.subtotal
+        );
+        if (!recheck.valid) {
+          setAppliedCoupon(null);
+          setCouponDiscount(0);
+          setCouponStatusMsg(recheck.message);
+          setErrorMsg(recheck.message);
+          setSubmitting(false);
+          return;
+        }
+        validatedDiscount = recheck.discountAmount;
+        validatedCoupon = recheck.coupon || appliedCoupon;
+      }
+
       const created = await websiteRepository.createOnlineOrder({
         restaurantId,
         items: orderItems,
@@ -260,6 +337,8 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
         paymentConfirmed,
         cgstRate,
         sgstRate,
+        couponCode: validatedCoupon?.code,
+        discountAmount: validatedDiscount,
         address: {
           fullName,
           mobileNumber,
@@ -271,10 +350,17 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
           deliveryNotes,
         },
       });
+      if (validatedCoupon) {
+        await couponService.incrementCouponUsageAsync(restaurantId, validatedCoupon.id).catch(() => {});
+      }
       setPlacedOrder(created);
       setTrackCode(created.orderCode);
       setTrackedOrder(created);
       setQuantities({});
+      setAppliedCoupon(null);
+      setCouponDiscount(0);
+      setCouponInput('');
+      setCouponStatusMsg(null);
       setPaymentReference('');
       setPaymentConfirmed(false);
       setStep('CONFIRMED');
@@ -676,13 +762,63 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                       {totals.deliveryFee === 0 ? 'FREE' : formatCurrency(totals.deliveryFee)}
                     </span>
                   </div>
+                  {safeCouponDiscount > 0 && appliedCoupon && (
+                    <div className="flex justify-between text-emerald-700 font-semibold">
+                      <span>Coupon Discount ({appliedCoupon.code})</span>
+                      <span className="tabular-nums">-{formatCurrency(safeCouponDiscount)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between pt-2 border-t border-stone-200 text-sm font-bold text-stone-900">
                     <span>Total Payable Online</span>
                     <span className="tabular-nums" style={{ color: primaryColor }}>
-                      {formatCurrency(totals.totalAmount)}
+                      {formatCurrency(payableTotalAmount)}
                     </span>
                   </div>
                 </div>
+
+                {/* Promo Coupon Code Form */}
+                <form onSubmit={handleApplyCoupon} className="pt-2.5 border-t border-stone-100 space-y-1.5">
+                  <label className="block text-[11px] font-semibold text-stone-700">
+                    Have a Promo Coupon?
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={couponInput}
+                      onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                      placeholder="Enter coupon code"
+                      disabled={Boolean(appliedCoupon)}
+                      className="flex-1 px-3 py-1.5 text-xs font-mono uppercase rounded-md border border-stone-300 bg-stone-50 text-stone-900 focus:outline-none focus:border-stone-500 disabled:opacity-70"
+                    />
+                    {appliedCoupon ? (
+                      <button
+                        type="button"
+                        onClick={handleRemoveCoupon}
+                        className="px-3 py-1.5 text-xs font-semibold rounded-md border border-stone-300 text-stone-700 hover:bg-stone-100"
+                      >
+                        Remove
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        disabled={applyingCoupon}
+                        className="px-3.5 py-1.5 text-xs font-semibold rounded-md text-white transition-opacity disabled:opacity-60"
+                        style={{ backgroundColor: primaryColor }}
+                      >
+                        {applyingCoupon ? '...' : 'Apply'}
+                      </button>
+                    )}
+                  </div>
+                  {couponStatusMsg && (
+                    <p
+                      className={`text-[11px] font-medium ${
+                        safeCouponDiscount > 0 ? 'text-emerald-700' : 'text-red-600'
+                      }`}
+                    >
+                      {couponStatusMsg}
+                    </p>
+                  )}
+                </form>
               </div>
 
               {/* Payment Method Tabs */}
@@ -728,7 +864,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
 
                   <div className="space-y-2 text-xs flex-1 text-center sm:text-left">
                     <p className="font-semibold text-stone-900">
-                      Scan & Pay {formatCurrency(totals.totalAmount)}
+                      Scan & Pay {formatCurrency(payableTotalAmount)}
                     </p>
                     <p className="text-stone-600">
                       Pay directly to <strong>{content.restaurantName}</strong> using GPay, PhonePe, Paytm, or any UPI app.

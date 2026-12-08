@@ -681,17 +681,19 @@ export class OrderRepository {
         throw new Error(`Order is already ${orderData.status} and cannot be confirmed again.`);
       }
 
-      const sessionRef = doc(firestore, 'tableSessions', orderData.tableSessionId);
-      const sessionSnap = await tx.get(sessionRef);
-      if (sessionSnap.exists()) {
+      const hasSessionId = Boolean(orderData.tableSessionId && orderData.tableSessionId.trim().length > 0);
+      const sessionRef = hasSessionId ? doc(firestore, 'tableSessions', orderData.tableSessionId) : null;
+      const sessionSnap = sessionRef ? await tx.get(sessionRef) : null;
+      if (sessionSnap && sessionSnap.exists()) {
         const sesStatus = sessionSnap.data()?.status;
         if (sesStatus && !['ACTIVE', 'PAYMENT_PENDING'].includes(sesStatus)) {
           throw new Error('Table session has closed. Order cannot be confirmed.');
         }
       }
 
-      const tableRef = doc(firestore, 'restaurantTables', orderData.tableId);
-      const tableSnap = await tx.get(tableRef);
+      const hasTableId = Boolean(orderData.tableId && orderData.tableId.trim().length > 0);
+      const tableRef = hasTableId ? doc(firestore, 'restaurantTables', orderData.tableId) : null;
+      const tableSnap = tableRef ? await tx.get(tableRef) : null;
 
       tx.update(orderRef, {
         status: 'ACCEPTED',
@@ -717,7 +719,7 @@ export class OrderRepository {
       }
 
       Object.keys(stationMap).forEach((stId) => {
-        const ticketId = `tkt-${params.orderId}-${stId}`;
+        const ticketId = `tkt-${params.orderId}-${stId}`.slice(0, 128);
         const ticketPayload: FirestoreKitchenTicket = {
           ticketId,
           ticketNumber: `KOT-${Math.floor(100 + Math.random() * 900)}`,
@@ -725,7 +727,7 @@ export class OrderRepository {
           orderId: params.orderId,
           stationId: stId,
           stationName: stId.toUpperCase(),
-          tableNumber: orderData.tableNumber,
+          tableNumber: orderData.tableNumber || 'T-00',
           status: 'NEW',
           items: stationMap[stId].map((item) => ({
             orderItemId: item.orderItemId,
@@ -738,7 +740,7 @@ export class OrderRepository {
         tx.set(doc(firestore, 'kitchenTickets', ticketId), ticketPayload);
       });
 
-      const historyId = `osh-${params.orderId}-confirm-${Date.now()}`;
+      const historyId = `osh-${params.orderId.slice(-24)}-confirm-${Date.now()}`.slice(0, 128);
       tx.set(doc(firestore, 'orderStatusHistory', historyId), {
         historyId,
         orderId: params.orderId,
@@ -747,21 +749,21 @@ export class OrderRepository {
         newStatus: 'ACCEPTED',
         changedByUserId: params.staffId,
         changedByRole: params.staffRole,
-        reason: `Confirmed by ${params.staffName} (${params.staffRole})`,
+        reason: `Confirmed by ${params.staffName} (${params.staffRole})`.slice(0, 300),
         timestamp: serverTimestamp(),
       });
 
-      if (tableSnap.exists()) {
+      if (tableRef && tableSnap && tableSnap.exists() && tableSnap.data()?.restaurantId === params.restaurantId) {
         const td = tableSnap.data();
         tx.update(tableRef, {
           status: 'OCCUPIED',
-          currentSessionId: orderData.tableSessionId,
+          currentSessionId: orderData.tableSessionId || null,
           currentWaiterId: td?.currentWaiterId || params.staffId,
           updatedAt: serverTimestamp(),
         });
       }
 
-      if (sessionSnap.exists()) {
+      if (sessionRef && sessionSnap && sessionSnap.exists() && sessionSnap.data()?.restaurantId === params.restaurantId) {
         const curTotal = Number(sessionSnap.data()?.totalAmount || 0);
         tx.update(sessionRef, {
           totalAmount: Math.round((curTotal + Number(orderData.totalAmount || 0)) * 100) / 100,

@@ -2,12 +2,15 @@ import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { Customer, LoyaltyAccount, LoyaltyReward, RewardRedemption } from '../../types';
 import { AdminLayout } from '../../components/layout/AdminLayout';
+import { CouponManagerPanel } from '../../components/common/CouponManagerPanel';
+import { useAuthStore } from '../../store/authStore';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { formatDate, formatDateTime } from '../../utils/date';
 import { Award, Users, Gift, Sparkles, CheckCircle2, Sliders, Save, Tag } from 'lucide-react';
 
 export const AdminLoyalty: React.FC = () => {
+  const { currentProfile, role } = useAuthStore();
   const settings = dbAdapter.getSettings();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [accounts, setAccounts] = useState<LoyaltyAccount[]>([]);
@@ -121,6 +124,13 @@ export const AdminLoyalty: React.FC = () => {
             />
           </div>
         </form>
+
+        {/* Promo Coupons & Discount Codes Manager */}
+        <CouponManagerPanel
+          theme="light"
+          actorName={currentProfile?.full_name || 'Admin'}
+          actorRole={role || currentProfile?.role_id || 'admin'}
+        />
 
         {/* Member Stamp Accounts */}
         <div className="bg-white rounded-2xl border border-slate-100 shadow-card p-6">

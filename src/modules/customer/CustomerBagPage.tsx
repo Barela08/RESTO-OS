@@ -5,6 +5,8 @@ import { useCartStore } from '../../store/cartStore';
 import { useCustomerAuthStore } from '../../store/customerAuthStore';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { abuseProtectionService } from '../../services/abuseProtectionService';
+import { couponService } from '../../services/couponService';
+import { PromoCoupon } from '../../types';
 import { formatCurrency } from '../../utils/currency';
 import { Button } from '../../components/ui/Button';
 import { DishImage } from '../../components/ui/DishImage';
@@ -83,7 +85,9 @@ export const CustomerBagPage: React.FC = () => {
   const [customerPhone, setCustomerPhone] = useState(customer?.phone || currentSession?.customer_phone || '');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [couponCode, setCouponCode] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<PromoCoupon | null>(null);
   const [appliedDiscount, setAppliedDiscount] = useState<number>(0);
+  const [applyingCoupon, setApplyingCoupon] = useState(false);
   const [couponMessage, setCouponMessage] = useState<string | null>(null);
   const [recognitionNote, setRecognitionNote] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
@@ -113,23 +117,40 @@ export const CustomerBagPage: React.FC = () => {
   const finalTotal = Math.max(0, rawTotal - appliedDiscount);
   const itemCount = getItemCount();
 
-  const handleApplyCoupon = (e: React.FormEvent) => {
+  const handleApplyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     const code = couponCode.trim().toUpperCase();
-    if (code === 'WELCOME50') {
-      const discount = Math.min(50, Math.round(subtotal * 0.1));
-      setAppliedDiscount(discount);
-      setCouponMessage(`Promo code applied! You saved ${formatCurrency(discount)}`);
-    } else if (code === 'BISTRO100') {
-      if (subtotal >= 600) {
-        setAppliedDiscount(100);
-        setCouponMessage(`VIP promo applied! ₹100 discount added.`);
-      } else {
-        setCouponMessage(`Minimum order amount of ₹600 required for BISTRO100.`);
-      }
-    } else {
-      setCouponMessage('Invalid or expired coupon code.');
+    if (!code) {
+      setCouponMessage('Please enter a coupon code.');
+      return;
     }
+    setApplyingCoupon(true);
+    try {
+      const restId = dbAdapter.getRestaurant().id;
+      const result = await couponService.validateAndLookupCouponAsync(restId, code, subtotal);
+      if (result.valid && result.coupon) {
+        setAppliedCoupon(result.coupon);
+        setAppliedDiscount(result.discountAmount);
+        setCouponMessage(result.message);
+      } else {
+        setAppliedCoupon(null);
+        setAppliedDiscount(0);
+        setCouponMessage(result.message);
+      }
+    } catch {
+      setAppliedCoupon(null);
+      setAppliedDiscount(0);
+      setCouponMessage('Could not verify coupon right now. Please try again.');
+    } finally {
+      setApplyingCoupon(false);
+    }
+  };
+
+  const handleRemoveCoupon = () => {
+    setAppliedCoupon(null);
+    setAppliedDiscount(0);
+    setCouponCode('');
+    setCouponMessage(null);
   };
 
   const handlePlaceOrder = async () => {
@@ -140,10 +161,17 @@ export const CustomerBagPage: React.FC = () => {
     }
     if (cartItems.length === 0) return;
 
-    if (restrictionState.blocked || restrictionState.temporarilyRestricted) {
+    const restId = dbAdapter.getRestaurant().id;
+    const deviceId = abuseProtectionService.getOrCreateAppDeviceId();
+
+    // Always re-check live Firestore device restriction before submitting an order
+    await abuseProtectionService.fetchRemoteRestrictionForCustomer(restId, deviceId).catch(() => null);
+    const liveRestriction = abuseProtectionService.getActiveRestriction(restId, deviceId);
+    setRestrictionState(liveRestriction);
+    if (liveRestriction.blocked || liveRestriction.temporarilyRestricted) {
       setOrderError(
-        restrictionState.message ||
-          'Mobile ordering from this device is temporarily restricted. Please ask a waiter to place your order.'
+        liveRestriction.message ||
+          'Mobile ordering from this device is currently restricted. Please contact the restaurant counter.'
       );
       return;
     }
@@ -157,6 +185,26 @@ export const CustomerBagPage: React.FC = () => {
 
     setIsSubmitting(true);
     try {
+      let validatedDiscount = appliedDiscount;
+      let validatedCoupon = appliedCoupon;
+      if (appliedCoupon) {
+        const recheck = await couponService.validateAndLookupCouponAsync(
+          restId,
+          appliedCoupon.code,
+          subtotal
+        );
+        if (!recheck.valid) {
+          setAppliedCoupon(null);
+          setAppliedDiscount(0);
+          setCouponMessage(recheck.message);
+          setOrderError(recheck.message);
+          setIsSubmitting(false);
+          return;
+        }
+        validatedDiscount = recheck.discountAmount;
+        validatedCoupon = recheck.coupon || appliedCoupon;
+      }
+
       const idempotencyKey = getOrCreateCheckoutIdempotencyKey(currentSession.id);
       const order = await dbAdapter.placeOrderAsync({
         tableSessionId: currentSession.id,
@@ -169,9 +217,11 @@ export const CustomerBagPage: React.FC = () => {
         })),
         customerName: customerName.trim() || customer?.full_name || undefined,
         customerPhone: customerPhone.trim() || customer?.phone || undefined,
-        specialNotes: specialInstructions.trim() || undefined,
+        specialNotes: validatedCoupon
+          ? `${specialInstructions.trim() ? `${specialInstructions.trim()} | ` : ''}Coupon: ${validatedCoupon.code}`
+          : specialInstructions.trim() || undefined,
         idempotencyKey,
-        discountAmount: appliedDiscount,
+        discountAmount: validatedDiscount,
         preferredPaymentMode,
         onlinePaymentVerified: Boolean(
           paymentMethods.requireAdvancePayment && onlinePrepaidRef.trim().length >= 6
@@ -179,6 +229,10 @@ export const CustomerBagPage: React.FC = () => {
         onlinePaymentRef: onlinePrepaidRef.trim() || undefined,
         orderSource: 'CUSTOMER_QR',
       });
+
+      if (validatedCoupon) {
+        await couponService.incrementCouponUsageAsync(restId, validatedCoupon.id).catch(() => {});
+      }
 
       clearCart();
       navigate(`/order/track/${order.id}`);
@@ -388,13 +442,20 @@ export const CustomerBagPage: React.FC = () => {
                 <input
                   type="text"
                   value={couponCode}
-                  onChange={(e) => setCouponCode(e.target.value)}
-                  placeholder="Promo Code (e.g. WELCOME50)"
-                  className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 uppercase focus:outline-none focus:border-brand-orange"
+                  onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                  placeholder="Enter Promo Coupon Code"
+                  disabled={Boolean(appliedCoupon)}
+                  className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 font-mono uppercase focus:outline-none focus:border-brand-orange disabled:opacity-70"
                 />
-                <Button type="submit" variant="outline" size="sm">
-                  Apply
-                </Button>
+                {appliedCoupon ? (
+                  <Button type="button" variant="outline" size="sm" onClick={handleRemoveCoupon}>
+                    Remove
+                  </Button>
+                ) : (
+                  <Button type="submit" variant="outline" size="sm" isLoading={applyingCoupon}>
+                    Apply
+                  </Button>
+                )}
               </div>
               {couponMessage && (
                 <p className={`text-[10px] font-semibold ${appliedDiscount > 0 ? 'text-green-600' : 'text-red-500'}`}>

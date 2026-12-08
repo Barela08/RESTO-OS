@@ -71,6 +71,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -1364,6 +1365,166 @@ class DatabaseAdapter {
         );
       }
 
+      // Sync ALL Registered Customers, Loyalty Accounts & Rewards for Counter, Waiter, Admin, Owner
+      if (ctx.role === 'counter' || ctx.role === 'waiter' || ctx.role === 'admin' || ctx.role === 'owner' || ctx.role === 'master_admin') {
+        const firestore = db;
+        if (firestore) {
+          pushUnsub(
+            'customers',
+            onSnapshot(
+              query(collection(firestore, 'customers'), where('restaurantId', '==', restId), limit(300)),
+              (snap) => {
+                const remoteCustomers: Customer[] = snap.docs.map((d) => {
+                  const data = d.data() as Record<string, any>;
+                  return {
+                    id: String(data.customerId || d.id),
+                    restaurant_id: String(data.restaurantId || restId),
+                    phone: String(data.phone || ''),
+                    full_name: String(data.fullName || data.full_name || 'Guest'),
+                    email: data.email ? String(data.email) : undefined,
+                    is_phone_verified: data.isPhoneVerified !== false,
+                    created_at: this.parseFirestoreTimestamp(data.createdAt),
+                  };
+                });
+                const byPhone = new Map<string, Customer>();
+                this.customers.forEach((c) => {
+                  const key = this.normalizePhoneNumber(c.phone) || c.id;
+                  byPhone.set(key, c);
+                });
+                remoteCustomers.forEach((c) => {
+                  const key = this.normalizePhoneNumber(c.phone) || c.id;
+                  byPhone.set(key, c);
+                });
+                this.customers = Array.from(byPhone.values());
+                this.notify(false);
+              },
+              (err) => notificationEventService.reportSyncError('subscribeToCustomers', err)
+            )
+          );
+
+          pushUnsub(
+            'loyaltyAccounts',
+            onSnapshot(
+              query(collection(firestore, 'loyaltyAccounts'), where('restaurantId', '==', restId), limit(300)),
+              (snap) => {
+                const remoteAccounts: LoyaltyAccount[] = snap.docs.map((d) => {
+                  const data = d.data() as Record<string, any>;
+                  return {
+                    id: String(data.accountId || d.id),
+                    restaurant_id: String(data.restaurantId || restId),
+                    customer_id: String(data.customerId || ''),
+                    total_stamps_earned: Number(data.totalStampsEarned || 0),
+                    current_active_stamps: Number(data.currentActiveStamps || 0),
+                    total_rewards_unlocked: Number(data.totalRewardsUnlocked || 0),
+                    total_rewards_redeemed: Number(data.totalRewardsRedeemed || 0),
+                    stamped_order_ids: Array.isArray(data.stampedOrderIds)
+                      ? data.stampedOrderIds.map(String)
+                      : [],
+                    created_at: this.parseFirestoreTimestamp(data.createdAt),
+                  };
+                });
+                const byCust = new Map<string, LoyaltyAccount>();
+                this.loyaltyAccounts.forEach((l) => byCust.set(l.customer_id, l));
+                remoteAccounts.forEach((l) => byCust.set(l.customer_id, l));
+                this.loyaltyAccounts = Array.from(byCust.values());
+                this.notify(false);
+              },
+              (err) => notificationEventService.reportSyncError('subscribeToLoyaltyAccounts', err)
+            )
+          );
+
+          pushUnsub(
+            'loyaltyRewards',
+            onSnapshot(
+              query(collection(firestore, 'loyaltyRewards'), where('restaurantId', '==', restId), limit(300)),
+              (snap) => {
+                const remoteRewards: LoyaltyReward[] = snap.docs.map((d) => {
+                  const data = d.data() as Record<string, any>;
+                  return {
+                    id: String(data.rewardId || d.id),
+                    restaurant_id: String(data.restaurantId || restId),
+                    loyalty_account_id: String(data.loyaltyAccountId || ''),
+                    voucher_code: String(data.voucherCode || ''),
+                    redemption_code: data.redemptionCode ? String(data.redemptionCode) : String(data.voucherCode || ''),
+                    title: String(data.title || this.settings.loyalty_reward_name || 'Complimentary Reward'),
+                    reward_title: String(data.title || this.settings.loyalty_reward_name || 'Complimentary Reward'),
+                    reward_name: String(data.title || this.settings.loyalty_reward_name || 'Complimentary Reward'),
+                    description: data.description ? String(data.description) : undefined,
+                    is_redeemed: Boolean(data.isRedeemed),
+                    redeemed_at: data.redeemedAt ? this.parseFirestoreTimestamp(data.redeemedAt) : undefined,
+                    expires_at: String(data.expiresAt || new Date(Date.now() + 30 * 86400000).toISOString()),
+                    created_at: this.parseFirestoreTimestamp(data.createdAt),
+                  };
+                });
+                const byId = new Map<string, LoyaltyReward>();
+                this.loyaltyRewards.forEach((r) => byId.set(r.id, r));
+                remoteRewards.forEach((r) => byId.set(r.id, r));
+                this.loyaltyRewards = Array.from(byId.values());
+                this.notify(false);
+              },
+              (err) => notificationEventService.reportSyncError('subscribeToLoyaltyRewards', err)
+            )
+          );
+        }
+      }
+
+      // Also sync registered customer-role accounts from `users` for Counter, Admin, and Owner
+      if (ctx.role === 'counter' || ctx.role === 'admin' || ctx.role === 'owner' || ctx.role === 'master_admin') {
+        const firestore = db;
+        if (firestore) {
+          const customerUsersQuery =
+            ctx.role === 'master_admin'
+              ? query(collection(firestore, 'users'), where('role', '==', 'customer'), limit(200))
+              : query(
+                  collection(firestore, 'users'),
+                  where('restaurantId', '==', restId),
+                  where('role', '==', 'customer'),
+                  limit(200)
+                );
+          pushUnsub(
+            'registeredCustomerUsers',
+            onSnapshot(
+              customerUsersQuery,
+              (snap) => {
+                const byPhone = new Map<string, Customer>();
+                this.customers.forEach((c) => {
+                  const key = this.normalizePhoneNumber(c.phone) || c.id;
+                  byPhone.set(key, c);
+                });
+                snap.docs.forEach((d) => {
+                  const u = d.data() as Record<string, any>;
+                  const phoneRaw = String(u.phone || '').trim();
+                  const key = phoneRaw ? this.normalizePhoneNumber(phoneRaw) : `uid-${d.id}`;
+                  if (!byPhone.has(key)) {
+                    byPhone.set(key, {
+                      id: String(u.userId || d.id),
+                      restaurant_id: String(u.restaurantId || restId),
+                      phone: phoneRaw || String(u.email || d.id),
+                      full_name: String(u.fullName || u.name || 'Registered Customer'),
+                      email: u.email ? String(u.email) : undefined,
+                      is_phone_verified: Boolean(phoneRaw),
+                      created_at: this.parseFirestoreTimestamp(u.createdAt),
+                    });
+                  }
+                });
+                this.customers = Array.from(byPhone.values());
+                this.notify(false);
+              },
+              (err) => notificationEventService.reportSyncError('subscribeToRegisteredCustomerUsers', err)
+            )
+          );
+        }
+      }
+
+      if (ctx.role === 'owner' || ctx.role === 'admin' || ctx.role === 'master_admin' || ctx.role === 'waiter' || ctx.role === 'counter') {
+        pushUnsub(
+          'customerAbuseRecords',
+          abuseProtectionService.subscribeToRestaurantAbuseRecords(restId, () => {
+            this.notify(false);
+          })
+        );
+      }
+
       if (ctx.role === 'admin' || ctx.role === 'owner' || ctx.role === 'master_admin') {
         pushUnsub(
           'qrTokens',
@@ -1574,15 +1735,6 @@ class DatabaseAdapter {
             this.notify(false);
           })
         );
-
-        if (ctx.role === 'owner' || ctx.role === 'admin' || ctx.role === 'master_admin' || ctx.role === 'waiter' || ctx.role === 'counter') {
-          pushUnsub(
-            'customerAbuseRecords',
-            abuseProtectionService.subscribeToRestaurantAbuseRecords(restId, () => {
-              this.notify(false);
-            })
-          );
-        }
 
         if (ctx.role === 'owner' || ctx.role === 'master_admin') {
           const auditQuery =
@@ -3387,6 +3539,22 @@ class DatabaseAdapter {
       }).catch((err) => notificationEventService.reportSyncError('confirmPendingOrder', err));
     }
 
+    // Auto-award +1 Loyalty Stamp immediately upon order confirmation when phone/customer is linked
+    if (order.customer_phone || order.customer_id) {
+      try {
+        this.awardStampForConfirmedOrder({
+          orderId: order.id,
+          customerId: order.customer_id,
+          customerPhone: order.customer_phone,
+          customerName: order.customer_name,
+          totalAmount: order.total_amount,
+          confirmedByName: actor.name,
+        });
+      } catch {
+        // Non-blocking loyalty award
+      }
+    }
+
     this.notify();
     return order;
   }
@@ -3404,13 +3572,30 @@ class DatabaseAdapter {
         staffRole: actor.role,
       });
       const existing = this.orders.find((o) => o.id === orderId);
-      if (existing && existing.status === 'PENDING_CONFIRMATION') {
-        existing.status = 'ACCEPTED';
-        existing.confirmation_status = 'CONFIRMED';
-        existing.confirmed_by_staff_id = actor.staffId;
-        existing.confirmed_by_name = actor.name;
-        existing.confirmed_by_staff_name = actor.name;
-        existing.confirmed_at = new Date().toISOString();
+      if (existing) {
+        if (existing.status === 'PENDING_CONFIRMATION') {
+          existing.status = 'ACCEPTED';
+          existing.confirmation_status = 'CONFIRMED';
+          existing.confirmed_by_staff_id = actor.staffId;
+          existing.confirmed_by_name = actor.name;
+          existing.confirmed_by_staff_name = actor.name;
+          existing.confirmed_at = new Date().toISOString();
+        }
+        // Auto-award +1 Loyalty Stamp immediately upon order confirmation
+        if (existing.customer_phone || existing.customer_id) {
+          try {
+            this.awardStampForConfirmedOrder({
+              orderId: existing.id,
+              customerId: existing.customer_id,
+              customerPhone: existing.customer_phone,
+              customerName: existing.customer_name,
+              totalAmount: existing.total_amount,
+              confirmedByName: actor.name,
+            });
+          } catch {
+            // Non-blocking loyalty award
+          }
+        }
       }
       this.notify(false);
       return existing!;
@@ -5604,32 +5789,35 @@ class DatabaseAdapter {
 
     this.invoices.unshift(invoice);
 
-    // EVALUATE DIGITAL LOYALTY STAMP
+    // EVALUATE DIGITAL LOYALTY STAMP (Skip if already auto-stamped at order confirmation)
     let stampAwarded = false;
     const customerPhone = sessionOrders[0]?.customer_phone;
-    if (customerPhone && payment.amount >= this.settings.loyalty_min_order_amount) {
+    const customerName = sessionOrders[0]?.customer_name;
+    const unstampedOrders = sessionOrders.filter((o) => !o.loyalty_stamp_awarded);
+    if (
+      customerPhone &&
+      unstampedOrders.length > 0 &&
+      payment.amount >= this.settings.loyalty_min_order_amount
+    ) {
       const normalizedPhone = this.normalizePhoneNumber(customerPhone);
-      const customer = this.customers.find(c => this.normalizePhoneNumber(c.phone) === normalizedPhone);
-      if (customer) {
-        let loyalty = this.loyaltyAccounts.find(l => l.customer_id === customer.id);
-        if (!loyalty) {
-          loyalty = {
-            id: `loy-${Date.now()}`,
-            restaurant_id: this.restaurant.id,
-            customer_id: customer.id,
-            customer,
-            total_stamps_earned: 0,
-            current_active_stamps: 0,
-            total_rewards_unlocked: 0,
-            total_rewards_redeemed: 0,
-            created_at: new Date().toISOString(),
-          };
-          this.loyaltyAccounts.push(loyalty);
-        }
-
-        loyalty.total_stamps_earned += 1;
-        loyalty.current_active_stamps += 1;
-        stampAwarded = true;
+      const existingCustomer = this.customers.find(
+        (c) => this.normalizePhoneNumber(c.phone) === normalizedPhone
+      );
+      const existingLoyalty = existingCustomer
+        ? this.loyaltyAccounts.find((l) => l.customer_id === existingCustomer.id)
+        : undefined;
+      const alreadyStampedIds = new Set(existingLoyalty?.stamped_order_ids || []);
+      const firstUnstamped = unstampedOrders.find((o) => !alreadyStampedIds.has(o.id));
+      if (firstUnstamped) {
+        const res = this.awardStampForConfirmedOrder({
+          orderId: firstUnstamped.id,
+          customerId: existingCustomer?.id,
+          customerPhone,
+          customerName,
+          totalAmount: payment.amount,
+          confirmedByName: 'Cash Counter Settlement',
+        });
+        stampAwarded = res.awarded;
       }
     }
 
@@ -6233,6 +6421,286 @@ class DatabaseAdapter {
     }
   }
 
+  private syncCustomerToFirestore(customer: Customer): void {
+    if (!this.isFirebaseMode() || !db) return;
+    const customerOrders = this.orders.filter(
+      (o) =>
+        o.customer_phone &&
+        this.normalizePhoneNumber(o.customer_phone) === this.normalizePhoneNumber(customer.phone)
+    );
+    const totalSpend = customerOrders.reduce((acc, o) => acc + Number(o.total_amount || 0), 0);
+    const nowIso = new Date().toISOString();
+    const payload: Record<string, any> = {
+      customerId: customer.id,
+      restaurantId: customer.restaurant_id || this.restaurant.id,
+      phone: customer.phone,
+      fullName: customer.full_name || 'Guest',
+      isPhoneVerified: customer.is_phone_verified !== false,
+      totalVisits: Math.max(1, customerOrders.length),
+      totalSpend: Math.max(0, Math.round(totalSpend * 100) / 100),
+      lastVisitAt: nowIso,
+      createdAt: customer.created_at || nowIso,
+      updatedAt: nowIso,
+    };
+    if (customer.email) {
+      payload.email = customer.email;
+    }
+    setDoc(doc(db, 'customers', customer.id), payload, { merge: true }).catch(() => {
+      // Graceful fallback when unauthenticated or offline
+    });
+  }
+
+  private syncLoyaltyAccountToFirestore(loyalty: LoyaltyAccount, phone?: string): void {
+    if (!this.isFirebaseMode() || !db) return;
+    const nowIso = new Date().toISOString();
+    const payload: Record<string, any> = {
+      accountId: loyalty.id,
+      restaurantId: loyalty.restaurant_id || this.restaurant.id,
+      customerId: loyalty.customer_id,
+      totalStampsEarned: Math.max(0, Number(loyalty.total_stamps_earned || 0)),
+      currentActiveStamps: Math.max(0, Number(loyalty.current_active_stamps || 0)),
+      totalRewardsUnlocked: Math.max(0, Number(loyalty.total_rewards_unlocked || 0)),
+      totalRewardsRedeemed: Math.max(0, Number(loyalty.total_rewards_redeemed || 0)),
+      stampedOrderIds: (loyalty.stamped_order_ids || []).slice(-200),
+      createdAt: loyalty.created_at || nowIso,
+      updatedAt: nowIso,
+    };
+    if (phone) {
+      payload.phone = phone;
+    }
+    setDoc(doc(db, 'loyaltyAccounts', loyalty.id), payload, { merge: true }).catch(() => {
+      // Graceful fallback when offline
+    });
+  }
+
+  private syncLoyaltyRewardToFirestore(reward: LoyaltyReward, customerId?: string): void {
+    if (!this.isFirebaseMode() || !db) return;
+    const payload: Record<string, any> = {
+      rewardId: reward.id,
+      restaurantId: reward.restaurant_id || this.restaurant.id,
+      loyaltyAccountId: reward.loyalty_account_id,
+      voucherCode: reward.voucher_code,
+      redemptionCode: reward.redemption_code || reward.voucher_code,
+      title: reward.title || this.settings.loyalty_reward_name || 'Complimentary Reward',
+      description: reward.description || '',
+      isRedeemed: Boolean(reward.is_redeemed),
+      expiresAt: reward.expires_at,
+      createdAt: reward.created_at || new Date().toISOString(),
+    };
+    if (customerId) payload.customerId = customerId;
+    if (reward.redeemed_at) payload.redeemedAt = reward.redeemed_at;
+    setDoc(doc(db, 'loyaltyRewards', reward.id), payload, { merge: true }).catch(() => {
+      // Graceful fallback when offline
+    });
+  }
+
+  /**
+   * Automatically registers customer (by phone) and awards +1 loyalty stamp
+   * as soon as a QR dine-in order or Website online order is confirmed.
+   * Deduplicated per orderId so repeated calls or bill settlement never double-stamp.
+   */
+  public awardStampForConfirmedOrder(params: {
+    orderId: string;
+    customerId?: string;
+    customerPhone?: string;
+    customerName?: string;
+    totalAmount?: number;
+    confirmedByName?: string;
+  }): {
+    awarded: boolean;
+    customer?: Customer;
+    account?: LoyaltyAccount;
+    rewardUnlocked?: LoyaltyReward;
+  } {
+    const rawPhone = (params.customerPhone || '').trim();
+    const digitsOnly = rawPhone.replace(/\D/g, '');
+    let customer: Customer | undefined;
+
+    if (params.customerId) {
+      customer = this.customers.find((c) => c.id === params.customerId);
+    }
+    if (!customer && digitsOnly.length >= 8) {
+      const normalized = this.normalizePhoneNumber(rawPhone);
+      customer = this.customers.find((c) => this.normalizePhoneNumber(c.phone) === normalized);
+      if (!customer) {
+        const cleanDigits = digitsOnly.slice(-10);
+        customer = {
+          id: `cust-${this.restaurant.id}-${cleanDigits}`,
+          restaurant_id: this.restaurant.id,
+          phone: normalized,
+          full_name: (params.customerName || '').trim() || `Guest ${cleanDigits.slice(-4)}`,
+          is_phone_verified: true,
+          created_at: new Date().toISOString(),
+        };
+        this.customers.push(customer);
+      } else if (params.customerName && params.customerName.trim() && customer.full_name.startsWith('Guest')) {
+        customer.full_name = params.customerName.trim();
+      }
+    }
+
+    if (!customer) {
+      return { awarded: false };
+    }
+
+    this.syncCustomerToFirestore(customer);
+
+    let loyalty = this.loyaltyAccounts.find((l) => l.customer_id === customer!.id);
+    if (!loyalty) {
+      loyalty = {
+        id: `loy-${this.restaurant.id}-${customer.id}`,
+        restaurant_id: this.restaurant.id,
+        customer_id: customer.id,
+        customer,
+        total_stamps_earned: 0,
+        current_active_stamps: 0,
+        total_rewards_unlocked: 0,
+        total_rewards_redeemed: 0,
+        stamped_order_ids: [],
+        created_at: new Date().toISOString(),
+      };
+      this.loyaltyAccounts.push(loyalty);
+    }
+
+    const stampedIds = loyalty.stamped_order_ids || [];
+    if (params.orderId && stampedIds.includes(params.orderId)) {
+      return { awarded: false, customer, account: loyalty };
+    }
+
+    loyalty.total_stamps_earned += 1;
+    loyalty.current_active_stamps += 1;
+    if (params.orderId) {
+      loyalty.stamped_order_ids = [...stampedIds, params.orderId];
+    }
+
+    const localOrder = this.orders.find((o) => o.id === params.orderId);
+    if (localOrder) {
+      localOrder.loyalty_stamp_awarded = true;
+      localOrder.customer_id = localOrder.customer_id || customer.id;
+    }
+
+    this.syncLoyaltyAccountToFirestore(loyalty, customer.phone);
+    this.notify();
+    return { awarded: true, customer, account: loyalty };
+  }
+
+  public async fetchCustomerLoyaltyByPhoneAsync(phone: string): Promise<{
+    customer: Customer | null;
+    loyalty: LoyaltyAccount | null;
+    rewards: LoyaltyReward[];
+  }> {
+    const normalized = this.normalizePhoneNumber(phone);
+    if (!normalized || normalized.replace(/\D/g, '').length < 8) {
+      return { customer: null, loyalty: null, rewards: [] };
+    }
+
+    if (this.isFirebaseMode() && db) {
+      try {
+        const custSnap = await getDocs(
+          query(
+            collection(db, 'customers'),
+            where('restaurantId', '==', this.restaurant.id),
+            where('phone', '==', normalized),
+            limit(5)
+          )
+        );
+        if (!custSnap.empty) {
+          const d = custSnap.docs[0];
+          const data = d.data() as Record<string, any>;
+          const remoteCustomer: Customer = {
+            id: String(data.customerId || d.id),
+            restaurant_id: String(data.restaurantId || this.restaurant.id),
+            phone: String(data.phone || normalized),
+            full_name: String(data.fullName || 'Guest'),
+            email: data.email ? String(data.email) : undefined,
+            is_phone_verified: data.isPhoneVerified !== false,
+            created_at: this.parseFirestoreTimestamp(data.createdAt),
+          };
+          this.customers = [
+            remoteCustomer,
+            ...this.customers.filter((c) => this.normalizePhoneNumber(c.phone) !== normalized),
+          ];
+
+          const loySnap = await getDocs(
+            query(
+              collection(db, 'loyaltyAccounts'),
+              where('restaurantId', '==', this.restaurant.id),
+              where('customerId', '==', remoteCustomer.id),
+              limit(5)
+            )
+          );
+          let remoteLoyalty: LoyaltyAccount | null = null;
+          if (!loySnap.empty) {
+            const ld = loySnap.docs[0];
+            const ldata = ld.data() as Record<string, any>;
+            remoteLoyalty = {
+              id: String(ldata.accountId || ld.id),
+              restaurant_id: String(ldata.restaurantId || this.restaurant.id),
+              customer_id: String(ldata.customerId || remoteCustomer.id),
+              customer: remoteCustomer,
+              total_stamps_earned: Number(ldata.totalStampsEarned || 0),
+              current_active_stamps: Number(ldata.currentActiveStamps || 0),
+              total_rewards_unlocked: Number(ldata.totalRewardsUnlocked || 0),
+              total_rewards_redeemed: Number(ldata.totalRewardsRedeemed || 0),
+              stamped_order_ids: Array.isArray(ldata.stampedOrderIds)
+                ? ldata.stampedOrderIds.map(String)
+                : [],
+              created_at: this.parseFirestoreTimestamp(ldata.createdAt),
+            };
+            this.loyaltyAccounts = [
+              remoteLoyalty,
+              ...this.loyaltyAccounts.filter((l) => l.customer_id !== remoteCustomer.id),
+            ];
+
+            const rewSnap = await getDocs(
+              query(
+                collection(db, 'loyaltyRewards'),
+                where('restaurantId', '==', this.restaurant.id),
+                where('loyaltyAccountId', '==', remoteLoyalty.id),
+                limit(20)
+              )
+            );
+            const remoteRewards: LoyaltyReward[] = rewSnap.docs.map((rd) => {
+              const rdata = rd.data() as Record<string, any>;
+              return {
+                id: String(rdata.rewardId || rd.id),
+                restaurant_id: String(rdata.restaurantId || this.restaurant.id),
+                loyalty_account_id: String(rdata.loyaltyAccountId || remoteLoyalty!.id),
+                voucher_code: String(rdata.voucherCode || ''),
+                redemption_code: rdata.redemptionCode ? String(rdata.redemptionCode) : String(rdata.voucherCode || ''),
+                title: String(rdata.title || this.settings.loyalty_reward_name || 'Complimentary Reward'),
+                description: rdata.description ? String(rdata.description) : undefined,
+                is_redeemed: Boolean(rdata.isRedeemed),
+                redeemed_at: rdata.redeemedAt ? this.parseFirestoreTimestamp(rdata.redeemedAt) : undefined,
+                expires_at: String(rdata.expiresAt || new Date(Date.now() + 30 * 86400000).toISOString()),
+                created_at: this.parseFirestoreTimestamp(rdata.createdAt),
+              };
+            });
+            const otherRewards = this.loyaltyRewards.filter(
+              (r) => r.loyalty_account_id !== remoteLoyalty!.id
+            );
+            this.loyaltyRewards = [...remoteRewards, ...otherRewards];
+            this.notify(false);
+            return { customer: remoteCustomer, loyalty: remoteLoyalty, rewards: remoteRewards };
+          }
+          this.notify(false);
+          return { customer: remoteCustomer, loyalty: null, rewards: [] };
+        }
+      } catch {
+        // Fallback to local memory
+      }
+    }
+
+    const localCust =
+      this.customers.find((c) => this.normalizePhoneNumber(c.phone) === normalized) || null;
+    const localLoy = localCust
+      ? this.loyaltyAccounts.find((l) => l.customer_id === localCust.id) || null
+      : null;
+    const localRew = localLoy
+      ? this.loyaltyRewards.filter((r) => r.loyalty_account_id === localLoy.id)
+      : [];
+    return { customer: localCust, loyalty: localLoy, rewards: localRew };
+  }
+
   public awardLoyaltyStampForCustomer(
     customerId: string,
     staffName: string = 'Cash Counter'
@@ -6243,13 +6711,14 @@ class DatabaseAdapter {
     let loyalty = this.loyaltyAccounts.find((l) => l.customer_id === customerId);
     if (!loyalty) {
       loyalty = {
-        id: `loy-${Date.now()}`,
+        id: `loy-${this.restaurant.id}-${customerId}`,
         restaurant_id: this.restaurant.id,
         customer_id: customerId,
         total_stamps_earned: 0,
         current_active_stamps: 0,
         total_rewards_unlocked: 0,
         total_rewards_redeemed: 0,
+        stamped_order_ids: [],
         created_at: new Date().toISOString(),
       };
       this.loyaltyAccounts.push(loyalty);
@@ -6280,8 +6749,11 @@ class DatabaseAdapter {
         created_at: new Date().toISOString(),
       };
       this.loyaltyRewards.unshift(unlockedReward);
+      this.syncLoyaltyRewardToFirestore(unlockedReward, customer.id);
     }
 
+    this.syncCustomerToFirestore(customer);
+    this.syncLoyaltyAccountToFirestore(loyalty, customer.phone);
     this.notify();
     return { account: loyalty, rewardUnlocked: unlockedReward };
   }
@@ -6948,10 +7420,11 @@ class DatabaseAdapter {
     }
 
     const normalized = this.normalizePhoneNumber(rawPhone);
+    const digits = normalized.replace(/\D/g, '').slice(-10);
     let customer = this.customers.find(c => this.normalizePhoneNumber(c.phone) === normalized);
     if (!customer) {
       customer = {
-        id: `cust-${Date.now()}`,
+        id: digits.length >= 8 ? `cust-${this.restaurant.id}-${digits}` : `cust-${Date.now()}`,
         restaurant_id: this.restaurant.id,
         phone: normalized,
         full_name: rawName.trim() || 'Valued Guest',
@@ -6969,7 +7442,7 @@ class DatabaseAdapter {
     let loyalty = this.loyaltyAccounts.find(l => l.customer_id === customer.id);
     if (!loyalty) {
       loyalty = {
-        id: `loy-${Date.now()}`,
+        id: `loy-${this.restaurant.id}-${customer.id}`,
         restaurant_id: this.restaurant.id,
         customer_id: customer.id,
         customer,
@@ -6977,11 +7450,14 @@ class DatabaseAdapter {
         current_active_stamps: 0,
         total_rewards_unlocked: 0,
         total_rewards_redeemed: 0,
+        stamped_order_ids: [],
         created_at: new Date().toISOString(),
       };
       this.loyaltyAccounts.push(loyalty);
     }
 
+    this.syncCustomerToFirestore(customer);
+    this.syncLoyaltyAccountToFirestore(loyalty, customer.phone);
     this.notify();
     return { customer, loyalty };
   }
@@ -7257,6 +7733,10 @@ class DatabaseAdapter {
     this.rewardRedemptions = this.rewardRedemptions.filter(r => r.reward_id !== reward.id);
     this.rewardRedemptions.unshift(redemption);
 
+    this.syncLoyaltyRewardToFirestore(reward, verification.customer?.id);
+    if (account) {
+      this.syncLoyaltyAccountToFirestore(account, verification.customer?.phone);
+    }
     this.notify();
     return { success: true, reward, redemption };
   }

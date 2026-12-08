@@ -284,6 +284,8 @@ export interface OnlineOrder {
   cgstAmount: number;
   sgstAmount: number;
   deliveryFee: number;
+  discountAmount?: number;
+  couponCode?: string;
   totalAmount: number;
   paymentMethod: OnlinePaymentMethod;
   paymentReference: string;

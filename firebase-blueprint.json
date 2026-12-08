@@ -574,6 +574,68 @@
         "required": ["roleId", "restaurantId", "name", "baseRole", "permissions"]
       },
       "description": "Custom staff role templates and granular permission sets"
+    },
+    "loyaltyAccounts": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "accountId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "customerId": { "type": "string" },
+          "phone": { "type": "string" },
+          "totalStampsEarned": { "type": "number" },
+          "currentActiveStamps": { "type": "number" },
+          "totalRewardsUnlocked": { "type": "number" },
+          "totalRewardsRedeemed": { "type": "number" },
+          "stampedOrderIds": { "type": "array" }
+        },
+        "required": ["accountId", "restaurantId", "customerId", "totalStampsEarned", "currentActiveStamps", "totalRewardsUnlocked", "totalRewardsRedeemed"]
+      },
+      "description": "Customer loyalty stamp balances synchronized across devices"
+    },
+    "loyaltyRewards": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "rewardId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "loyaltyAccountId": { "type": "string" },
+          "customerId": { "type": "string" },
+          "voucherCode": { "type": "string" },
+          "redemptionCode": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "isRedeemed": { "type": "boolean" },
+          "expiresAt": { "type": "string" }
+        },
+        "required": ["rewardId", "restaurantId", "loyaltyAccountId", "voucherCode", "title", "isRedeemed", "expiresAt"]
+      },
+      "description": "Unlocked loyalty reward vouchers redeemable at counter or table"
+    },
+    "coupons": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "couponId": { "type": "string" },
+          "restaurantId": { "type": "string" },
+          "code": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "discountType": { "type": "string", "enum": ["PERCENT", "FLAT"] },
+          "discountValue": { "type": "number" },
+          "minOrderAmount": { "type": "number" },
+          "maxDiscountAmount": { "type": "number" },
+          "maxUses": { "type": "number" },
+          "usedCount": { "type": "number" },
+          "validFrom": { "type": "string" },
+          "validUntil": { "type": "string" },
+          "isActive": { "type": "boolean" },
+          "createdBy": { "type": "string" },
+          "createdByRole": { "type": "string" }
+        },
+        "required": ["couponId", "restaurantId", "code", "title", "discountType", "discountValue", "minOrderAmount", "maxUses", "usedCount", "validFrom", "validUntil", "isActive"]
+      },
+      "description": "Promo coupon codes managed by Owner, Admin, and Cash Counter with usage limits and validity dates"
     }
   },
   "firestore": {
@@ -609,6 +671,9 @@
     "/onlineOrders/{orderId}": { "schema": "onlineOrders", "description": "Payment-first online delivery and pickup orders" },
     "/inventoryItems/{itemId}": { "schema": "inventoryItems", "description": "Kitchen ingredient inventory and stock thresholds" },
     "/qrScanLogs/{scanId}": { "schema": "qrScanLogs", "description": "Table QR scan counts, floor locations, and device audit logs" },
-    "/staffRoles/{roleId}": { "schema": "staffRoles", "description": "Custom staff role definitions and permission matrices" }
+    "/staffRoles/{roleId}": { "schema": "staffRoles", "description": "Custom staff role definitions and permission matrices" },
+    "/loyaltyAccounts/{accountId}": { "schema": "loyaltyAccounts", "description": "Customer loyalty stamp accounts synced across devices" },
+    "/loyaltyRewards/{rewardId}": { "schema": "loyaltyRewards", "description": "Unlocked loyalty vouchers redeemable at counter" },
+    "/coupons/{couponId}": { "schema": "coupons", "description": "Promo coupon codes with max usage limits and expiry dates" }
   }
 }
