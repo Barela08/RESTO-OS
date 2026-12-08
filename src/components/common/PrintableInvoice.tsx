@@ -1,7 +1,12 @@
 import React, { useState } from 'react';
 import { Invoice, Order, Restaurant } from '../../types';
+import type { OnlineOrder } from '../../types/website';
 import { formatCurrency } from '../../utils/currency';
 import { formatDateTime } from '../../utils/date';
+import {
+  formatOrderTargetLabel,
+  isOnlineWebsiteOrderPayload,
+} from '../../utils/orderSource';
 import { Button } from '../ui/Button';
 import { Printer, Download } from 'lucide-react';
 import { PDFInvoiceService } from '../../services/pdfService';
@@ -11,6 +16,7 @@ interface PrintableInvoiceProps {
   invoice: Invoice;
   restaurant: Restaurant;
   order?: Order;
+  onlineOrder?: OnlineOrder;
   onClose?: () => void;
   animate?: boolean;
 }
@@ -19,6 +25,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   invoice,
   restaurant,
   order,
+  onlineOrder,
   animate = true,
 }) => {
   const [isExporting, setIsExporting] = useState(false);
@@ -30,15 +37,71 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
   const handleDownloadPDF = async () => {
     setIsExporting(true);
     try {
-      await PDFInvoiceService.generateInvoicePDF(invoice, restaurant, order);
+      await PDFInvoiceService.generateInvoicePDF(invoice, restaurant, order, onlineOrder);
     } finally {
       setIsExporting(false);
     }
   };
 
-  const tableDisplay =
-    order?.table?.table_number ||
-    (invoice.table_id ? `#${invoice.table_id.substring(0, 6)}` : 'Counter');
+  const isOnline =
+    Boolean(onlineOrder) ||
+    isOnlineWebsiteOrderPayload({
+      order_id: order?.id || invoice.order_id,
+      table_id: invoice.table_id,
+      table_number: order?.table?.table_number || (order as any)?.table_number,
+      order_source: order?.order_source,
+      fulfillment_type: order?.fulfillment_type,
+    });
+
+  const tableDisplay = isOnline
+    ? onlineOrder
+      ? `${onlineOrder.fulfillmentType === 'PICKUP' ? 'Self Pickup' : 'Online Delivery'} (${onlineOrder.orderCode})`
+      : formatOrderTargetLabel({
+          order_id: order?.id || invoice.order_id,
+          table_id: invoice.table_id,
+          table_number: order?.table?.table_number || (order as any)?.table_number || order?.order_number,
+          order_source: order?.order_source || 'ONLINE_WEBSITE',
+          fulfillment_type: order?.fulfillment_type,
+        })
+    : order?.table?.table_number ||
+      (invoice.table_id ? `#${invoice.table_id.substring(0, 6)}` : 'Counter');
+
+  const deliveryFee = onlineOrder?.deliveryFee
+    ? onlineOrder.deliveryFee
+    : isOnline
+    ? Math.max(
+        0,
+        Math.round(
+          (invoice.total_amount -
+            (invoice.subtotal_amount +
+              invoice.cgst_amount +
+              invoice.sgst_amount -
+              (invoice.discount_amount || 0))) *
+            100
+        ) / 100
+      )
+    : 0;
+
+  const displayAddress = onlineOrder
+    ? onlineOrder.fulfillmentType === 'PICKUP'
+      ? 'Self Pickup at Restaurant Counter'
+      : [onlineOrder.deliveryAddress, onlineOrder.landmark, onlineOrder.city, onlineOrder.pincode]
+          .filter(Boolean)
+          .join(', ')
+    : '';
+
+  const lineItems =
+    order && order.items && order.items.length > 0
+      ? order.items
+      : onlineOrder && onlineOrder.items && onlineOrder.items.length > 0
+      ? onlineOrder.items.map((it, idx) => ({
+          id: `web-ln-${idx}`,
+          item_name: it.name,
+          quantity: it.quantity,
+          unit_price: it.unitPrice,
+          total_price: it.totalPrice,
+        }))
+      : null;
 
   return (
     <ThermalReceiptMachine
@@ -106,7 +169,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             <span className="text-slate-800">{formatDateTime(invoice.issued_at)}</span>
           </p>
           <p>
-            <span className="text-slate-500">Table:</span>{' '}
+            <span className="text-slate-500">{isOnline ? 'Order:' : 'Table:'}</span>{' '}
             <strong className="text-slate-900">{tableDisplay}</strong>
           </p>
         </div>
@@ -131,6 +194,12 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             </p>
           )}
         </div>
+        {displayAddress && (
+          <div className="col-span-full pt-1 text-[10px] text-slate-600 border-t border-slate-200/70">
+            <span className="font-semibold text-slate-700">Fulfillment: </span>
+            {displayAddress}
+          </div>
+        )}
       </div>
 
       {/* Itemized Receipt Lines */}
@@ -145,8 +214,8 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200/70">
-            {order && order.items && order.items.length > 0 ? (
-              order.items.map((item) => (
+            {lineItems ? (
+              lineItems.map((item) => (
                 <tr key={item.id}>
                   <td className="py-1.5 pr-2 font-medium text-slate-900">{item.item_name}</td>
                   <td className="py-1.5 px-1 text-center tabular-nums">{item.quantity}</td>
@@ -190,6 +259,12 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
           <span>SGST ({invoice.sgst_rate}%)</span>
           <span className="tabular-nums">{formatCurrency(invoice.sgst_amount)}</span>
         </div>
+        {deliveryFee > 0 && (
+          <div className="flex justify-between text-slate-600">
+            <span>Delivery Fee</span>
+            <span className="tabular-nums">{formatCurrency(deliveryFee)}</span>
+          </div>
+        )}
         {invoice.discount_amount > 0 && (
           <div className="flex justify-between text-emerald-700 font-semibold">
             <span>Discount</span>
@@ -207,7 +282,7 @@ export const PrintableInvoice: React.FC<PrintableInvoiceProps> = ({
       {/* Thermal Receipt Footer */}
       <div className="mt-4 pt-3 border-t border-dashed border-slate-300 text-center text-[10px] text-slate-500">
         <p className="font-bold text-slate-700 uppercase tracking-wider">
-          *** Thank You For Dining With Us ***
+          *** {isOnline ? 'Thank You For Ordering Online' : 'Thank You For Dining With Us'} ***
         </p>
         <p className="mt-0.5">
           Visit again! For feedback &amp; table bookings, call {restaurant.phone}.

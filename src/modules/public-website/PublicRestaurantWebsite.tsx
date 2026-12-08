@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Eye, RefreshCw, WifiOff } from 'lucide-react';
 import { dbAdapter } from '../../services/databaseAdapter';
 import { PublicWebsiteBundle, websiteRepository } from '../../services/firebase/websiteRepository';
+import { TableRepository } from '../../services/firebase/tableRepository';
+import { RestaurantTable } from '../../types';
 import {
   computeOpeningStatus,
   isValidHexColor,
@@ -16,8 +18,11 @@ import { PublicNavLink, PublicWebsiteHeader } from './PublicWebsiteHeader';
 import { PublicHeroSection } from './PublicHeroSection';
 import { PublicAboutAndHighlights } from './PublicAboutAndHighlights';
 import { PublicMenuShowcase } from './PublicMenuShowcase';
+import { PublicTableAvailability } from './PublicTableAvailability';
+import { PublicPhotoTourSection } from './PublicPhotoTourSection';
 import { PublicOffersAndGallery } from './PublicOffersAndGallery';
 import { PublicReservationAndReviews } from './PublicReservationAndReviews';
+import { PublicOrderTrackerSection } from './PublicOrderTrackerSection';
 import { PublicHoursContactFooter } from './PublicHoursContactFooter';
 import { OnlineOrderDrawer } from './OnlineOrderDrawer';
 import { DeviceBlockedScreen } from '../../components/common/DeviceBlockedScreen';
@@ -56,9 +61,13 @@ export const PublicRestaurantWebsite: React.FC = () => {
   const [isOnlineOrderOpen, setIsOnlineOrderOpen] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  // Live menu catalog synced with staff edits, photo uploads, deletions, and out-of-stock toggles
+  // Live menu catalog & floor tables synced with staff edits and dining sessions
   const [menuCategories, setMenuCategories] = useState(() => dbAdapter.getCategories());
   const [menuItems, setMenuItems] = useState(() => dbAdapter.getMenuItems());
+  const [tables, setTables] = useState<RestaurantTable[]>(() => dbAdapter.getTables());
+  const [selectedReservationTable, setSelectedReservationTable] = useState<string>('');
+  const [trackerInitialOrderCode, setTrackerInitialOrderCode] = useState<string>('');
+  const [recentCodesVersion, setRecentCodesVersion] = useState<number>(0);
   const [deviceRestriction, setDeviceRestriction] = useState(() =>
     abuseProtectionService.getActiveRestriction(
       dbAdapter.getRestaurant().id,
@@ -67,13 +76,74 @@ export const PublicRestaurantWebsite: React.FC = () => {
   );
 
   useEffect(() => {
-    const syncMenu = () => {
+    const syncLocalCatalog = () => {
       setMenuCategories([...dbAdapter.getCategories()]);
       setMenuItems([...dbAdapter.getMenuItems()]);
+      const localTables = dbAdapter.getTables();
+      if (localTables.length > 0) {
+        setTables((prev) => (prev.length === 0 ? [...localTables] : prev));
+      }
     };
-    syncMenu();
-    return dbAdapter.subscribe(syncMenu);
+    syncLocalCatalog();
+    return dbAdapter.subscribe(syncLocalCatalog);
   }, []);
+
+  // Live floor table availability subscription (Firestore + local fallback)
+  useEffect(() => {
+    const restId = bundle?.config?.restaurantId || dbAdapter.getRestaurant().id;
+    if (!restId) return;
+
+    const applyLocalFallback = () => {
+      const localTables = dbAdapter.getTables().filter((t) => !t.restaurant_id || t.restaurant_id === restId);
+      if (localTables.length > 0) {
+        setTables(localTables);
+      }
+    };
+    applyLocalFallback();
+
+    const unsubRemote = TableRepository.subscribeToTables(
+      restId,
+      (remoteTables) => {
+        if (remoteTables.length === 0) {
+          applyLocalFallback();
+          return;
+        }
+        const mapped: RestaurantTable[] = remoteTables.map((ft) => ({
+          id: ft.tableId,
+          restaurant_id: ft.restaurantId,
+          table_number: ft.tableNumber,
+          seating_capacity: ft.seatingCapacity,
+          floor_area: ft.floorArea,
+          status: ft.status,
+          current_session_id: ft.currentSessionId || undefined,
+          current_waiter_id: ft.currentWaiterId || undefined,
+          is_active: ft.isActive !== false,
+          created_at: typeof ft.createdAt === 'string' ? ft.createdAt : '',
+          updated_at: typeof ft.updatedAt === 'string' ? ft.updatedAt : '',
+        }));
+        setTables(mapped);
+      },
+      () => {
+        applyLocalFallback();
+      }
+    );
+
+    const unsubDb = dbAdapter.subscribe(() => {
+      const localTables = dbAdapter.getTables().filter((t) => !t.restaurant_id || t.restaurant_id === restId);
+      if (localTables.length > 0) {
+        setTables((prev) => {
+          if (prev.length === 0) return localTables;
+          const byId = new Map(localTables.map((t) => [t.id, t]));
+          return prev.map((t) => byId.get(t.id) || t);
+        });
+      }
+    });
+
+    return () => {
+      unsubRemote();
+      unsubDb();
+    };
+  }, [bundle?.config?.restaurantId]);
 
   // Live cross-device block/suspension listener on public website & online ordering
   useEffect(() => {
@@ -153,18 +223,22 @@ export const PublicRestaurantWebsite: React.FC = () => {
     if (content.visibility.menu || content.visibility.popularDishes) {
       links.push({ id: 'menu', label: 'Menu' });
     }
+    if (tables.length > 0) {
+      links.push({ id: 'tables', label: 'Tables' });
+    }
     if (content.visibility.gallery && (bundle?.gallery.length || 0) > 0) {
-      links.push({ id: 'gallery', label: 'Gallery' });
+      links.push({ id: 'gallery', label: 'Photos' });
     }
     if (content.visibility.offers && (bundle?.offers.length || 0) > 0) {
       links.push({ id: 'offers', label: 'Offers' });
     }
     if (content.visibility.reservations && content.reservations.enabled) {
-      links.push({ id: 'reservations', label: 'Reservations' });
+      links.push({ id: 'reservations', label: 'Reserve' });
     }
+    links.push({ id: 'track-order', label: 'Track Order' });
     if (content.visibility.contact) links.push({ id: 'contact', label: 'Contact' });
     return links;
-  }, [content, bundle?.gallery.length, bundle?.offers.length]);
+  }, [content, tables.length, bundle?.gallery.length, bundle?.offers.length]);
 
   // Highlight active section smoothly on scroll
   useEffect(() => {
@@ -468,12 +542,46 @@ export const PublicRestaurantWebsite: React.FC = () => {
           />
         </RevealOnScroll>
 
-        {/* Active Offers & Curated Photo Gallery */}
+        {/* Live Table Availability Floor Status */}
+        <RevealOnScroll>
+          <PublicTableAvailability
+            tables={tables}
+            selectedTableNumber={selectedReservationTable}
+            onSelectTable={(tbl) => {
+              setSelectedReservationTable(tbl.table_number);
+              handleNavigateSection('reservations');
+            }}
+            primaryColor={primaryColor}
+            surfaceColor={presetTokens.surfaceColor}
+            textColor={presetTokens.textColor}
+            mutedTextColor={presetTokens.mutedTextColor}
+            borderColor={presetTokens.borderColor}
+            buttonRadiusClass={buttonRadiusClass}
+            headingFont={headingFont}
+            isDark={presetTokens.isDark}
+          />
+        </RevealOnScroll>
+
+        {/* Dedicated Cafe & Restaurant Photo Tour Section */}
+        <RevealOnScroll>
+          <PublicPhotoTourSection
+            content={content}
+            gallery={bundle.gallery}
+            primaryColor={primaryColor}
+            surfaceColor={presetTokens.surfaceColor}
+            textColor={presetTokens.textColor}
+            mutedTextColor={presetTokens.mutedTextColor}
+            borderColor={presetTokens.borderColor}
+            buttonRadiusClass={buttonRadiusClass}
+            headingFont={headingFont}
+          />
+        </RevealOnScroll>
+
+        {/* Active Offers */}
         <RevealOnScroll>
           <PublicOffersAndGallery
             content={content}
             offers={bundle.offers}
-            gallery={bundle.gallery}
             primaryColor={primaryColor}
             surfaceColor={presetTokens.surfaceColor}
             textColor={presetTokens.textColor}
@@ -485,12 +593,14 @@ export const PublicRestaurantWebsite: React.FC = () => {
           />
         </RevealOnScroll>
 
-        {/* Approved Customer Reviews & Upgraded Table Reservations */}
+        {/* Approved Customer Reviews & Upgraded Table Reservations (Birthday / Celebrations / Table Select) */}
         <RevealOnScroll>
           <PublicReservationAndReviews
             restaurantId={bundle.config.restaurantId}
             content={content}
             reviews={bundle.reviews}
+            tables={tables}
+            preselectedTableNumber={selectedReservationTable}
             primaryColor={primaryColor}
             surfaceColor={presetTokens.surfaceColor}
             textColor={presetTokens.textColor}
@@ -499,6 +609,24 @@ export const PublicRestaurantWebsite: React.FC = () => {
             buttonRadiusClass={buttonRadiusClass}
             headingFont={headingFont}
             isDark={presetTokens.isDark}
+          />
+        </RevealOnScroll>
+
+        {/* Live Public Online Order Tracking by Unique Code */}
+        <RevealOnScroll>
+          <PublicOrderTrackerSection
+            restaurantId={bundle.config.restaurantId}
+            initialOrderCode={trackerInitialOrderCode}
+            recentCodesVersion={recentCodesVersion}
+            primaryColor={primaryColor}
+            surfaceColor={presetTokens.surfaceColor}
+            textColor={presetTokens.textColor}
+            mutedTextColor={presetTokens.mutedTextColor}
+            borderColor={presetTokens.borderColor}
+            buttonRadiusClass={buttonRadiusClass}
+            headingFont={headingFont}
+            isDark={presetTokens.isDark}
+            onOpenOnlineOrder={() => setIsOnlineOrderOpen(true)}
           />
         </RevealOnScroll>
 
@@ -536,6 +664,12 @@ export const PublicRestaurantWebsite: React.FC = () => {
         primaryColor={primaryColor}
         headingFont={headingFont}
         buttonRadiusClass={buttonRadiusClass}
+        onOrderPlaced={() => setRecentCodesVersion((v) => v + 1)}
+        onTrackOrderOnPage={(code) => {
+          setTrackerInitialOrderCode(code);
+          setRecentCodesVersion((v) => v + 1);
+          setTimeout(() => handleNavigateSection('track-order'), 120);
+        }}
       />
     </div>
   );

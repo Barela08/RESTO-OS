@@ -95,7 +95,7 @@ export const PublicWebsiteHeader: React.FC<PublicWebsiteHeaderProps> = ({
         </a>
 
         {/* Desktop Navigation Links (Clean typography, zero pills) */}
-        <nav aria-label="Primary restaurant navigation" className="hidden lg:flex items-center gap-6">
+        <nav aria-label="Primary restaurant navigation" className="hidden lg:flex items-center gap-4 xl:gap-5">
           {navLinks.map((link) => {
             const isActive = activeSection === link.id;
             return (

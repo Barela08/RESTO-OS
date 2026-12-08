@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Armchair,
+  Cake,
   Calendar,
   Check,
   CheckCircle2,
@@ -13,18 +15,26 @@ import {
   Users,
   Utensils,
 } from 'lucide-react';
+import { RestaurantTable } from '../../types';
 import {
   PublicCustomerReview,
   RestaurantWebsiteContent,
   TableReservation,
 } from '../../types/website';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
-import { formatTime12Hour, getDayOfWeekFromDateString, parseTimeToMinutes } from '../../services/websiteLogic';
+import {
+  buildCelebrationSpecialRequest,
+  formatTime12Hour,
+  getDayOfWeekFromDateString,
+  parseTimeToMinutes,
+} from '../../services/websiteLogic';
 
 interface PublicReservationAndReviewsProps {
   restaurantId: string;
   content: RestaurantWebsiteContent;
   reviews: PublicCustomerReview[];
+  tables?: RestaurantTable[];
+  preselectedTableNumber?: string;
   primaryColor: string;
   surfaceColor: string;
   textColor: string;
@@ -39,15 +49,24 @@ const SEATING_OPTIONS = [
   'Indoor Dining',
   'Window Table',
   'Outdoor Courtyard',
-  'Quiet Corner',
+  'Cafe Lounge',
 ] as const;
 
 const OCCASION_OPTIONS = [
   'None',
   'Birthday',
   'Anniversary',
+  'Candlelight Dinner',
+  'Private Party / Event',
   'Family Dinner',
   'Business Meal',
+] as const;
+
+const CELEBRATION_EXTRAS = [
+  'Birthday Cake Setup',
+  'Balloons & Table Decor',
+  'Candlelight Ambiance',
+  'Special Song / Wishes',
 ] as const;
 
 function getTodayIsoInTimezone(timezone: string): string {
@@ -82,6 +101,8 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
   restaurantId,
   content,
   reviews,
+  tables = [],
+  preselectedTableNumber,
   primaryColor,
   surfaceColor,
   textColor,
@@ -152,7 +173,11 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
   );
   const [guestCount, setGuestCount] = useState(2);
   const [seatingPref, setSeatingPref] = useState<string>('Indoor Dining');
+  const [preferredTableNumber, setPreferredTableNumber] = useState<string>(preselectedTableNumber || '');
   const [occasion, setOccasion] = useState<string>('None');
+  const [celebrationDate, setCelebrationDate] = useState<string>(defaultOpenDate);
+  const [honoreeName, setHonoreeName] = useState<string>('');
+  const [celebrationExtras, setCelebrationExtras] = useState<string[]>([]);
   const [specialRequest, setSpecialRequest] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -165,16 +190,42 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
   const [lookupResult, setLookupResult] = useState<TableReservation | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
 
+  const availableTables = useMemo(
+    () =>
+      tables
+        .filter((t) => t.is_active !== false && t.status === 'AVAILABLE')
+        .sort((a, b) => a.table_number.localeCompare(b.table_number, undefined, { numeric: true })),
+    [tables]
+  );
+
+  useEffect(() => {
+    if (preselectedTableNumber) {
+      setPreferredTableNumber(preselectedTableNumber);
+      setSubmittedReservation(null);
+    }
+  }, [preselectedTableNumber]);
+
+  const toggleCelebrationExtra = (extra: string) => {
+    setCelebrationExtras((prev) =>
+      prev.includes(extra) ? prev.filter((e) => e !== extra) : [...prev, extra]
+    );
+  };
+
   const handleSubmitReservation = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setSubmitting(true);
 
-    const requestParts: string[] = [];
-    if (seatingPref) requestParts.push(`Seating: ${seatingPref}`);
-    if (occasion && occasion !== 'None') requestParts.push(`Occasion: ${occasion}`);
-    if (specialRequest.trim()) requestParts.push(specialRequest.trim());
-    const combinedRequest = requestParts.join(' · ').slice(0, 300);
+    const activeCelebration = occasion !== 'None';
+    const combinedRequest = buildCelebrationSpecialRequest({
+      seatingPreference: seatingPref,
+      preferredTableNumber: preferredTableNumber || undefined,
+      occasion: activeCelebration ? occasion : undefined,
+      celebrationDate: activeCelebration ? celebrationDate || reservationDate : undefined,
+      honoreeName: activeCelebration ? honoreeName : undefined,
+      celebrationExtras: activeCelebration ? celebrationExtras : undefined,
+      specialRequest,
+    });
 
     try {
       const created = await websiteRepository.createReservation(
@@ -185,6 +236,12 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
           reservationDate,
           reservationTime,
           guestCount,
+          seatingPreference: seatingPref,
+          preferredTableNumber: preferredTableNumber || undefined,
+          occasion: activeCelebration ? occasion : undefined,
+          celebrationDate: activeCelebration ? celebrationDate || reservationDate : undefined,
+          honoreeName: activeCelebration ? honoreeName : undefined,
+          celebrationExtras: activeCelebration ? celebrationExtras : undefined,
           specialRequest: combinedRequest,
         },
         content
@@ -194,6 +251,8 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
       setLookupResult(created);
       setFullName('');
       setMobileNumber('');
+      setHonoreeName('');
+      setCelebrationExtras([]);
       setSpecialRequest('');
     } catch (err: unknown) {
       setFormError((err as Error).message || 'Could not submit reservation request.');
@@ -768,46 +827,80 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
                       )}
                     </div>
 
-                    {/* 4. Seating & Occasion Preferences */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div>
-                        <span className="block text-xs font-semibold mb-1.5" style={{ color: textColor }}>
-                          Seating Preference
-                        </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {SEATING_OPTIONS.map((seat) => {
-                            const active = seatingPref === seat;
-                            return (
-                              <button
-                                key={seat}
-                                type="button"
-                                onClick={() => setSeatingPref(seat)}
-                                className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md transition-colors"
-                                style={{
-                                  backgroundColor: active
-                                    ? primaryColor
-                                    : isDark
-                                    ? '#12100E'
-                                    : '#FAF8F5',
-                                  border: `1px solid ${active ? primaryColor : borderColor}`,
-                                  color: active ? '#FFFFFF' : textColor,
-                                }}
-                              >
-                                {seat}
-                              </button>
-                            );
-                          })}
+                    {/* 4. Seating, Available Table & Birthday/Celebration Details */}
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <span className="block text-xs font-semibold mb-1.5" style={{ color: textColor }}>
+                            Seating Preference
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {SEATING_OPTIONS.map((seat) => {
+                              const active = seatingPref === seat;
+                              return (
+                                <button
+                                  key={seat}
+                                  type="button"
+                                  onClick={() => setSeatingPref(seat)}
+                                  className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md transition-colors"
+                                  style={{
+                                    backgroundColor: active
+                                      ? primaryColor
+                                      : isDark
+                                      ? '#12100E'
+                                      : '#FAF8F5',
+                                    border: `1px solid ${active ? primaryColor : borderColor}`,
+                                    color: active ? '#FFFFFF' : textColor,
+                                  }}
+                                >
+                                  {seat}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div>
+                          <label htmlFor="res-table" className="block text-xs font-semibold mb-1.5 flex items-center gap-1" style={{ color: textColor }}>
+                            <Armchair className="w-3.5 h-3.5" style={{ color: primaryColor }} />
+                            <span>Preferred Available Table</span>
+                          </label>
+                          <select
+                            id="res-table"
+                            value={preferredTableNumber}
+                            onChange={(e) => setPreferredTableNumber(e.target.value)}
+                            className="w-full px-3 py-2 text-xs rounded-md focus:outline-none"
+                            style={{
+                              backgroundColor: isDark ? '#12100E' : '#FAF8F5',
+                              border: `1px solid ${borderColor}`,
+                              color: textColor,
+                            }}
+                          >
+                            <option value="">Any Best Available Table ({availableTables.length} free)</option>
+                            {availableTables.map((tbl) => (
+                              <option key={tbl.id} value={tbl.table_number}>
+                                Table {tbl.table_number} · {tbl.seating_capacity} Seats ({tbl.floor_area || 'Main Hall'})
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </div>
 
                       <div>
-                        <label htmlFor="res-occasion" className="block text-xs font-semibold mb-1.5" style={{ color: textColor }}>
-                          Occasion (Optional)
+                        <label htmlFor="res-occasion" className="block text-xs font-semibold mb-1.5 flex items-center gap-1.5" style={{ color: textColor }}>
+                          <Cake className="w-3.5 h-3.5" style={{ color: primaryColor }} />
+                          <span>Special Occasion / Birthday / Event</span>
                         </label>
                         <select
                           id="res-occasion"
                           value={occasion}
-                          onChange={(e) => setOccasion(e.target.value)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setOccasion(val);
+                            if (val !== 'None' && !celebrationDate) {
+                              setCelebrationDate(reservationDate);
+                            }
+                          }}
                           className="w-full px-3 py-2 text-xs rounded-md focus:outline-none"
                           style={{
                             backgroundColor: isDark ? '#12100E' : '#FAF8F5',
@@ -817,11 +910,91 @@ export const PublicReservationAndReviews: React.FC<PublicReservationAndReviewsPr
                         >
                           {OCCASION_OPTIONS.map((occ) => (
                             <option key={occ} value={occ}>
-                              {occ === 'None' ? 'Standard Dining' : occ}
+                              {occ === 'None' ? 'Standard Dining (No Special Event)' : occ}
                             </option>
                           ))}
                         </select>
                       </div>
+
+                      {occasion !== 'None' && (
+                        <div
+                          className="p-4 rounded-xl space-y-3"
+                          style={{
+                            backgroundColor: isDark ? '#12100E' : '#FAF8F5',
+                            border: `1px solid ${primaryColor}55`,
+                          }}
+                        >
+                          <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: primaryColor }}>
+                            <Sparkles className="w-4 h-4" />
+                            <span>{occasion} Celebration Details</span>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label htmlFor="res-celeb-date" className="block text-[11px] font-semibold mb-1" style={{ color: textColor }}>
+                                Celebration / Birthday Date
+                              </label>
+                              <input
+                                id="res-celeb-date"
+                                type="date"
+                                value={celebrationDate || reservationDate}
+                                onChange={(e) => setCelebrationDate(e.target.value)}
+                                className="w-full px-3 py-1.5 text-xs rounded-md focus:outline-none"
+                                style={{
+                                  backgroundColor: surfaceColor,
+                                  border: `1px solid ${borderColor}`,
+                                  color: textColor,
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label htmlFor="res-honoree" className="block text-[11px] font-semibold mb-1" style={{ color: textColor }}>
+                                Honoree / Birthday Person Name
+                              </label>
+                              <input
+                                id="res-honoree"
+                                type="text"
+                                maxLength={60}
+                                value={honoreeName}
+                                onChange={(e) => setHonoreeName(e.target.value)}
+                                placeholder="e.g. Aarav / Mom & Dad"
+                                className="w-full px-3 py-1.5 text-xs rounded-md focus:outline-none"
+                                style={{
+                                  backgroundColor: surfaceColor,
+                                  border: `1px solid ${borderColor}`,
+                                  color: textColor,
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div>
+                            <span className="block text-[11px] font-semibold mb-1.5" style={{ color: textColor }}>
+                              Celebration Arrangements (Optional)
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {CELEBRATION_EXTRAS.map((extra) => {
+                                const selected = celebrationExtras.includes(extra);
+                                return (
+                                  <button
+                                    key={extra}
+                                    type="button"
+                                    onClick={() => toggleCelebrationExtra(extra)}
+                                    className="px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors"
+                                    style={{
+                                      backgroundColor: selected ? primaryColor : surfaceColor,
+                                      border: `1px solid ${selected ? primaryColor : borderColor}`,
+                                      color: selected ? '#FFFFFF' : textColor,
+                                    }}
+                                  >
+                                    {selected ? `✓ ${extra}` : extra}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* 5. Guest Contact Details */}

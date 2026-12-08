@@ -10,6 +10,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   setDoc,
   updateDoc,
@@ -43,10 +44,13 @@ import {
   validateOnlinePaymentInput,
 } from '../onlineOrderLogic';
 import {
+  buildCelebrationSpecialRequest,
   checkContactSpamCooldown,
   ContactSubmissionInput,
   DEFAULT_OPENING_HOURS,
   DEFAULT_RESERVATION_SLOTS,
+  DPDP_INQUIRY_NOTICE_VERSION,
+  DPDP_INQUIRY_PURPOSE,
   generateReservationCode,
   getActivePublicOffers,
   isValidPublicImageUrl,
@@ -63,6 +67,8 @@ import defaultHeroImg from '../../assets/images/restaurant_hero_1796449275002.jp
 import defaultStoryImg from '../../assets/images/restaurant_story_1796449276926.jpg';
 import defaultFeastImg from '../../assets/images/restaurant_gallery_feast_1796449277026.jpg';
 import defaultEventsImg from '../../assets/images/restaurant_gallery_events_1796449277128.jpg';
+import defaultCafeLoungeImg from '../../assets/images/cafe_coffee_lounge_1796709424600.jpg';
+import defaultOutdoorPatioImg from '../../assets/images/restaurant_outdoor_patio_1796709426051.jpg';
 
 const STORAGE_KEYS = {
   configs: 'resto_os_website_configs_v1',
@@ -73,6 +79,7 @@ const STORAGE_KEYS = {
   reviews: 'resto_os_website_reviews_v1',
   contactCooldown: 'resto_os_contact_last_submit_v1',
   myReservationIds: 'resto_os_my_reservation_ids_v1',
+  myOnlineOrderCodes: 'resto_os_my_online_order_codes_v1',
   onlineOrders: 'resto_os_website_online_orders_v1',
   bundleCache: 'resto_os_website_bundle_cache_v1',
 };
@@ -254,9 +261,31 @@ export function buildDefaultGalleryImages(restaurantId: string): GalleryImage[] 
       restaurantId,
       url: defaultHeroImg,
       alt: 'Warm candlelit dining room interior',
-      caption: 'Main dining room at evening service',
+      caption: 'Main Dining Room — Evening Service',
       category: 'INTERIOR',
       displayOrder: 1,
+      isActive: true,
+      createdAt: now,
+    },
+    {
+      imageId: `gal-${restaurantId}-5`,
+      restaurantId,
+      url: defaultCafeLoungeImg,
+      alt: 'Sunlit boutique cafe lounge with espresso bar and wooden booth seating',
+      caption: 'Daytime Cafe Lounge & Espresso Bar',
+      category: 'INTERIOR',
+      displayOrder: 2,
+      isActive: true,
+      createdAt: now,
+    },
+    {
+      imageId: `gal-${restaurantId}-6`,
+      restaurantId,
+      url: defaultOutdoorPatioImg,
+      alt: 'Outdoor courtyard patio and restaurant storefront under warm string lights',
+      caption: 'Outdoor Garden Patio & Cafe Entrance',
+      category: 'INTERIOR',
+      displayOrder: 3,
       isActive: true,
       createdAt: now,
     },
@@ -265,9 +294,9 @@ export function buildDefaultGalleryImages(restaurantId: string): GalleryImage[] 
       restaurantId,
       url: defaultFeastImg,
       alt: 'Artisan table spread with flatbread, bruschetta, and grilled skewers',
-      caption: 'Signature sharing plates from the hearth',
+      caption: 'Signature Sharing Plates from the Hearth',
       category: 'FOOD',
-      displayOrder: 2,
+      displayOrder: 4,
       isActive: true,
       createdAt: now,
     },
@@ -276,9 +305,9 @@ export function buildDefaultGalleryImages(restaurantId: string): GalleryImage[] 
       restaurantId,
       url: defaultStoryImg,
       alt: 'Chef plating fresh herbs in the open kitchen',
-      caption: 'Fresh finishing touches at the kitchen pass',
+      caption: 'Open Kitchen & Live Chef Pass',
       category: 'FOOD',
-      displayOrder: 3,
+      displayOrder: 5,
       isActive: true,
       createdAt: now,
     },
@@ -286,10 +315,10 @@ export function buildDefaultGalleryImages(restaurantId: string): GalleryImage[] 
       imageId: `gal-${restaurantId}-4`,
       restaurantId,
       url: defaultEventsImg,
-      alt: 'Private dining table set with tapered candles and botanical drinks',
-      caption: 'Intimate celebration table setup',
+      alt: 'Private celebration dining table set with candles and botanical drinks',
+      caption: 'Birthday, Anniversary & Celebration Dining Setup',
       category: 'EVENTS',
-      displayOrder: 4,
+      displayOrder: 6,
       isActive: true,
       createdAt: now,
     },
@@ -863,6 +892,18 @@ class WebsiteRepositoryService {
     const reservationCode = generateReservationCode();
     const reservationId = `${restaurantId}_${reservationCode}`;
 
+    const formattedRequest =
+      (input.specialRequest || '').trim() ||
+      buildCelebrationSpecialRequest({
+        seatingPreference: input.seatingPreference,
+        preferredTableNumber: input.preferredTableNumber,
+        occasion: input.occasion,
+        celebrationDate: input.celebrationDate,
+        honoreeName: input.honoreeName,
+        celebrationExtras: input.celebrationExtras,
+        specialRequest: input.specialRequest,
+      });
+
     const record: TableReservation = {
       reservationId,
       reservationCode,
@@ -873,7 +914,15 @@ class WebsiteRepositoryService {
       reservationDate: input.reservationDate.trim(),
       reservationTime: input.reservationTime.trim(),
       guestCount: Number(input.guestCount),
-      specialRequest: (input.specialRequest || '').trim(),
+      ...(input.occasion && input.occasion !== 'None' ? { occasion: input.occasion.trim() } : {}),
+      ...(input.celebrationDate ? { celebrationDate: input.celebrationDate.trim() } : {}),
+      ...(input.honoreeName?.trim() ? { honoreeName: input.honoreeName.trim() } : {}),
+      ...(input.celebrationExtras && input.celebrationExtras.length > 0
+        ? { celebrationExtras: input.celebrationExtras }
+        : {}),
+      ...(input.seatingPreference ? { seatingPreference: input.seatingPreference.trim() } : {}),
+      ...(input.preferredTableNumber ? { preferredTableNumber: input.preferredTableNumber.trim() } : {}),
+      specialRequest: formattedRequest.slice(0, 300),
       status: 'PENDING',
       staffNote: '',
       reviewedBy: null,
@@ -901,17 +950,49 @@ class WebsiteRepositoryService {
       }
     }
 
-    // Notify Owner, Admin & Counter (not Kitchen directly)
+    const occasionTag = record.occasion ? ` · ${record.occasion}` : '';
+    const tablePrefTag = record.preferredTableNumber ? ` · Pref Table ${record.preferredTableNumber}` : '';
+    const title = `New Table Booking (${reservationCode})`;
+    const body = `${record.fullName} requested a table for ${record.guestCount} guests on ${record.reservationDate} at ${record.reservationTime}${occasionTag}${tablePrefTag}.`;
+
+    try {
+      dbAdapter.addNotification({
+        recipient_role: 'counter',
+        title,
+        message: body,
+        event_type: 'TABLE_BOOKING',
+        reference_id: reservationId,
+        sound_type: 'CHIME',
+      });
+    } catch {
+      // Non-blocking local notification
+    }
+
+    // Notify Cash Counter, Owner & Admin (never Kitchen or Waiter)
     try {
       await notificationEventService.emitPersistentEvent({
+        eventId: `evt_TABLE_BOOKING_${reservationId}`,
         restaurantId,
-        eventType: 'NEW_ORDER',
-        recipientRole: 'owner',
-        recipientRoles: ['owner', 'admin', 'counter'],
-        title: `New Table Reservation (${reservationCode})`,
-        body: `${record.fullName} requested a table for ${record.guestCount} on ${record.reservationDate} at ${record.reservationTime} (Phone UNVERIFIED).`,
-        tableNumber: `RES-${record.guestCount}G`,
-        clickAction: '/admin/website-orders',
+        eventType: 'TABLE_BOOKING',
+        recipientRole: 'counter',
+        recipientRoles: ['counter', 'owner', 'admin'],
+        title,
+        body,
+        spokenText: `Attention Cashier! New table booking from ${record.fullName} for ${record.guestCount} guests on ${record.reservationDate} at ${record.reservationTime}${occasionTag}.`,
+        tableNumber: record.preferredTableNumber || `RES-${record.guestCount}G`,
+        clickAction: '/counter',
+        eventPayload: {
+          reservation_id: reservationId,
+          reservation_code: reservationCode,
+          guest_name: record.fullName,
+          mobile_number: record.mobileNumber,
+          guest_count: record.guestCount,
+          reservation_date: record.reservationDate,
+          reservation_time: record.reservationTime,
+          occasion: record.occasion || '',
+          preferred_table: record.preferredTableNumber || '',
+          notify_counter: true,
+        },
       });
     } catch {
       // Non-blocking notification
@@ -1050,7 +1131,7 @@ class WebsiteRepositoryService {
       );
     }
 
-    const validation = validateContactSubmission(input);
+    const validation = validateContactSubmission({ ...input, requireConsent: true });
     if (!validation.valid) {
       throw new Error(validation.errors[0]);
     }
@@ -1066,6 +1147,10 @@ class WebsiteRepositoryService {
       message: input.message.trim(),
       status: 'NEW',
       createdAt: now,
+      dpdpConsentGiven: true,
+      dpdpConsentTimestamp: now,
+      dpdpNoticeVersion: DPDP_INQUIRY_NOTICE_VERSION,
+      dpdpPurpose: DPDP_INQUIRY_PURPOSE,
     };
 
     const local = readLocal<ContactMessage[]>(STORAGE_KEYS.contacts, []);
@@ -1402,6 +1487,11 @@ class WebsiteRepositoryService {
 
     const existing = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []);
     writeLocal(STORAGE_KEYS.onlineOrders, [record, ...existing]);
+    const myCodes = readLocal<string[]>(STORAGE_KEYS.myOnlineOrderCodes, []);
+    writeLocal(STORAGE_KEYS.myOnlineOrderCodes, [
+      orderCode,
+      ...myCodes.filter((c) => c !== orderCode).slice(0, 9),
+    ]);
     this.notify();
 
     if (isFirebaseConfigured() && db) {
@@ -1412,23 +1502,67 @@ class WebsiteRepositoryService {
       }
     }
 
-    // Route online orders to Counter / Admin / Owner for verification BEFORE Kitchen
+    const orderTitle = `New Online Order (${orderCode})`;
+    const orderBody = `${record.customerName} placed an online ${record.fulfillmentType.toLowerCase()} order (${record.itemCount} items · ₹${record.totalAmount.toFixed(0)} · ${record.paymentMethod} Ref: ${record.paymentReference}). Verify payment at Counter before kitchen prep.`;
+
+    try {
+      dbAdapter.addNotification({
+        recipient_role: 'counter',
+        title: orderTitle,
+        message: orderBody,
+        event_type: 'ONLINE_ORDER',
+        reference_id: orderId,
+        sound_type: 'CHIME',
+      });
+    } catch {
+      // Non-blocking local notification
+    }
+
+    // Route new online orders to Cash Counter / Admin / Owner for payment verification BEFORE Kitchen
     try {
       await notificationEventService.emitPersistentEvent({
+        eventId: `evt_ONLINE_ORDER_${orderId}`,
         restaurantId: params.restaurantId,
-        eventType: 'ORDER_CONFIRMATION_NEEDED',
+        eventType: 'ONLINE_ORDER',
         recipientRole: 'counter',
-        recipientRoles: ['owner', 'admin', 'counter'],
-        title: `New Online Order (${orderCode})`,
-        body: `${record.customerName} placed an online ${record.fulfillmentType.toLowerCase()} order (${record.itemCount} items · ₹${record.totalAmount.toFixed(0)} · Ref: ${record.paymentReference}). Confirm at Counter before kitchen prep.`,
-        tableNumber: record.fulfillmentType === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
-        clickAction: '/admin/website-orders',
+        recipientRoles: ['counter', 'owner', 'admin'],
+        orderId: buildOnlineOrderId(orderId),
+        tableId: ONLINE_WEBSITE_TABLE_ID,
+        tableNumber: buildOnlineOrderTableTag(record.fulfillmentType, orderCode),
+        title: orderTitle,
+        body: orderBody,
+        spokenText: `Attention Cashier! New Online ${record.fulfillmentType} order ${orderCode} of ₹${Math.round(record.totalAmount)} received via ${record.paymentMethod}, reference ${record.paymentReference}.`,
+        clickAction: '/counter',
+        eventPayload: {
+          order_id: buildOnlineOrderId(orderId),
+          online_order_id: orderId,
+          order_code: orderCode,
+          customer_name: record.customerName,
+          mobile_number: record.mobileNumber,
+          amount: record.totalAmount,
+          subtotal: record.subtotal,
+          cgst_amount: record.cgstAmount,
+          sgst_amount: record.sgstAmount,
+          delivery_fee: record.deliveryFee,
+          discount_amount: record.discountAmount || 0,
+          coupon_code: record.couponCode || '',
+          payment_method: record.paymentMethod,
+          payment_reference: record.paymentReference,
+          payment_status: record.paymentStatus,
+          order_source: 'ONLINE_WEBSITE',
+          fulfillment_type: record.fulfillmentType,
+          notify_counter: true,
+        },
       });
     } catch {
       // Non-blocking notification
     }
 
     return record;
+  }
+
+  public getMyRecentOnlineOrderCodes(): string[] {
+    return readLocal<string[]>(STORAGE_KEYS.myOnlineOrderCodes, []);
   }
 
   public async getOnlineOrderByCode(
@@ -1712,6 +1846,174 @@ class WebsiteRepositoryService {
         throw err;
       }
     }
+  }
+
+  /**
+   * Real-time Firestore + local subscription for restaurant online orders (used by Cash Counter & Admin)
+   */
+  public subscribeToOnlineOrders(
+    restaurantId: string,
+    callback: (orders: OnlineOrder[]) => void,
+    onError?: (err: Error) => void
+  ): () => void {
+    const mergeAndEmit = (remoteRows: OnlineOrder[] = []) => {
+      const local = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []).filter(
+        (o) => o.restaurantId === restaurantId
+      );
+      const merged = new Map<string, OnlineOrder>();
+      local.forEach((o) => merged.set(o.orderId, o));
+      remoteRows.forEach((o) => merged.set(o.orderId, o));
+      const sorted = Array.from(merged.values()).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      callback(sorted);
+    };
+
+    let latestRemote: OnlineOrder[] = [];
+    mergeAndEmit(latestRemote);
+
+    const unsubLocal = this.subscribe(() => {
+      mergeAndEmit(latestRemote);
+    });
+
+    let unsubFirestore: (() => void) | null = null;
+    if (isFirebaseConfigured() && db) {
+      const q = query(
+        collection(db, 'onlineOrders'),
+        where('restaurantId', '==', restaurantId),
+        limit(100)
+      );
+      unsubFirestore = onSnapshot(
+        q,
+        (snap) => {
+          latestRemote = snap.docs.map((d) => ({ ...(d.data() as OnlineOrder), orderId: d.id }));
+          const allLocal = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []);
+          const otherLocal = allLocal.filter((o) => o.restaurantId !== restaurantId);
+          writeLocal(STORAGE_KEYS.onlineOrders, [...latestRemote, ...otherLocal]);
+          mergeAndEmit(latestRemote);
+        },
+        (err) => {
+          if (onError) onError(err);
+        }
+      );
+    }
+
+    return () => {
+      unsubLocal();
+      if (unsubFirestore) unsubFirestore();
+    };
+  }
+
+  /**
+   * Real-time Firestore + local subscription for restaurant table bookings (used by Cash Counter & Admin)
+   */
+  public subscribeToReservations(
+    restaurantId: string,
+    callback: (reservations: TableReservation[]) => void,
+    onError?: (err: Error) => void
+  ): () => void {
+    const mergeAndEmit = (remoteRows: TableReservation[] = []) => {
+      const local = readLocal<TableReservation[]>(STORAGE_KEYS.reservations, []).filter(
+        (r) => r.restaurantId === restaurantId
+      );
+      const merged = new Map<string, TableReservation>();
+      local.forEach((r) => merged.set(r.reservationId, r));
+      remoteRows.forEach((r) => merged.set(r.reservationId, r));
+      const sorted = Array.from(merged.values()).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      callback(sorted);
+    };
+
+    let latestRemote: TableReservation[] = [];
+    mergeAndEmit(latestRemote);
+
+    const unsubLocal = this.subscribe(() => {
+      mergeAndEmit(latestRemote);
+    });
+
+    let unsubFirestore: (() => void) | null = null;
+    if (isFirebaseConfigured() && db) {
+      const q = query(
+        collection(db, 'tableReservations'),
+        where('restaurantId', '==', restaurantId),
+        limit(100)
+      );
+      unsubFirestore = onSnapshot(
+        q,
+        (snap) => {
+          latestRemote = snap.docs.map((d) => ({ ...(d.data() as TableReservation), reservationId: d.id }));
+          const allLocal = readLocal<TableReservation[]>(STORAGE_KEYS.reservations, []);
+          const otherLocal = allLocal.filter((r) => r.restaurantId !== restaurantId);
+          writeLocal(STORAGE_KEYS.reservations, [...latestRemote, ...otherLocal]);
+          mergeAndEmit(latestRemote);
+        },
+        (err) => {
+          if (onError) onError(err);
+        }
+      );
+    }
+
+    return () => {
+      unsubLocal();
+      if (unsubFirestore) unsubFirestore();
+    };
+  }
+
+  /**
+   * Real-time single-order tracking listener by ONL-XXXXXX code (Spark safe exact doc get listener)
+   */
+  public subscribeToOnlineOrderByCode(
+    restaurantId: string,
+    codeOrId: string,
+    callback: (order: OnlineOrder | null) => void
+  ): () => void {
+    const clean = (codeOrId || '').trim().toUpperCase();
+    if (!clean) {
+      callback(null);
+      return () => {};
+    }
+    const candidateId = clean.includes('_') ? codeOrId.trim() : `${restaurantId}_${clean}`;
+
+    const emitFromLocal = () => {
+      const local = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []);
+      const found =
+        local.find(
+          (o) =>
+            o.restaurantId === restaurantId &&
+            (o.orderCode.toUpperCase() === clean || o.orderId === candidateId)
+        ) || null;
+      callback(found);
+    };
+
+    emitFromLocal();
+    const unsubLocal = this.subscribe(emitFromLocal);
+
+    let unsubDoc: (() => void) | null = null;
+    if (isFirebaseConfigured() && db) {
+      unsubDoc = onSnapshot(
+        doc(db, 'onlineOrders', candidateId),
+        (snap) => {
+          if (snap.exists()) {
+            const data = { ...(snap.data() as OnlineOrder), orderId: snap.id };
+            const allLocal = readLocal<OnlineOrder[]>(STORAGE_KEYS.onlineOrders, []);
+            writeLocal(STORAGE_KEYS.onlineOrders, [
+              data,
+              ...allLocal.filter((o) => o.orderId !== data.orderId),
+            ]);
+            callback(data);
+          }
+        },
+        () => {
+          // Ignore snapshot permission error and retain local state
+        }
+      );
+    }
+
+    return () => {
+      unsubLocal();
+      if (unsubDoc) unsubDoc();
+    };
   }
 }
 

@@ -456,7 +456,96 @@ export interface ReservationInput {
   reservationDate: string; // YYYY-MM-DD
   reservationTime: string; // HH:mm
   guestCount: number;
+  occasion?: string;
+  celebrationDate?: string;
+  honoreeName?: string;
+  celebrationExtras?: string[];
+  seatingPreference?: string;
+  preferredTableNumber?: string;
   specialRequest?: string;
+}
+
+export function buildCelebrationSpecialRequest(input: {
+  seatingPreference?: string;
+  preferredTableNumber?: string;
+  occasion?: string;
+  celebrationDate?: string;
+  honoreeName?: string;
+  celebrationExtras?: string[];
+  specialRequest?: string;
+}): string {
+  const parts: string[] = [];
+  if (input.preferredTableNumber && input.preferredTableNumber.trim()) {
+    parts.push(`Table ${input.preferredTableNumber.trim()}`);
+  }
+  if (input.seatingPreference && input.seatingPreference.trim()) {
+    parts.push(`Seating: ${input.seatingPreference.trim()}`);
+  }
+  const occasion = (input.occasion || '').trim();
+  if (occasion && occasion !== 'None' && occasion !== 'Standard Dining') {
+    const celebMeta: string[] = [];
+    if (input.celebrationDate && input.celebrationDate.trim()) {
+      celebMeta.push(`Date: ${input.celebrationDate.trim()}`);
+    }
+    if (input.honoreeName && input.honoreeName.trim()) {
+      celebMeta.push(`For: ${input.honoreeName.trim()}`);
+    }
+    if (input.celebrationExtras && input.celebrationExtras.length > 0) {
+      celebMeta.push(input.celebrationExtras.join(', '));
+    }
+    parts.push(
+      celebMeta.length > 0 ? `${occasion} (${celebMeta.join(' · ')})` : `Occasion: ${occasion}`
+    );
+  }
+  if (input.specialRequest && input.specialRequest.trim()) {
+    parts.push(input.specialRequest.trim());
+  }
+  return parts.join(' · ').slice(0, 300);
+}
+
+export interface FloorAvailabilitySummary {
+  totalTables: number;
+  availableTables: number;
+  occupiedTables: number;
+  reservedTables: number;
+  cleaningTables: number;
+  availableSeats: number;
+}
+
+export function summarizeFloorTables(
+  tables: Array<{ status?: string; seating_capacity?: number; seatingCapacity?: number; is_active?: boolean; isActive?: boolean }>
+): FloorAvailabilitySummary {
+  const active = (tables || []).filter(
+    (t) => t.is_active !== false && t.isActive !== false && t.status !== 'DISABLED' && t.status !== 'OUT_OF_SERVICE'
+  );
+  let availableTables = 0;
+  let occupiedTables = 0;
+  let reservedTables = 0;
+  let cleaningTables = 0;
+  let availableSeats = 0;
+
+  active.forEach((t) => {
+    const seats = Number(t.seating_capacity ?? t.seatingCapacity ?? 4) || 4;
+    if (t.status === 'AVAILABLE') {
+      availableTables += 1;
+      availableSeats += seats;
+    } else if (t.status === 'RESERVED') {
+      reservedTables += 1;
+    } else if (t.status === 'CLEANING') {
+      cleaningTables += 1;
+    } else {
+      occupiedTables += 1;
+    }
+  });
+
+  return {
+    totalTables: active.length,
+    availableTables,
+    occupiedTables,
+    reservedTables,
+    cleaningTables,
+    availableSeats,
+  };
 }
 
 export function normalizeMobileNumber(raw: string): string {
@@ -634,12 +723,18 @@ export function validateReservationInput(
 // Contact Form Validation & Spam Protection
 // ====================================================================
 
+export const DPDP_INQUIRY_NOTICE_VERSION = 'DPDP-2023-v1';
+export const DPDP_INQUIRY_PURPOSE =
+  'Responding to your restaurant inquiry, private event or catering request, and direct staff callback.';
+
 export interface ContactSubmissionInput {
   fullName: string;
   mobileNumber: string;
   subject: string;
   message: string;
   honeypot?: string;
+  dpdpConsentGiven?: boolean;
+  requireConsent?: boolean;
 }
 
 export function validateContactSubmission(input: ContactSubmissionInput): {
@@ -663,6 +758,11 @@ export function validateContactSubmission(input: ContactSubmissionInput): {
   }
   if ((input.message || '').trim().length < 10 || (input.message || '').trim().length > 1000) {
     errors.push('Please enter a message between 10 and 1,000 characters.');
+  }
+  if (input.dpdpConsentGiven === false || (input.requireConsent && input.dpdpConsentGiven !== true)) {
+    errors.push(
+      'Please tick the DPDP Act 2023 consent checkbox to allow us to respond to your inquiry.'
+    );
   }
 
   return { valid: errors.length === 0, errors };

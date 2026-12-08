@@ -364,6 +364,8 @@ class DatabaseAdapter {
       FOOD_SERVED: true,
       TABLE_CLEANING: true,
       TABLE_AVAILABLE: true,
+      ONLINE_ORDER: true,
+      TABLE_BOOKING: true,
     },
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
@@ -2663,6 +2665,81 @@ class DatabaseAdapter {
     return newSession;
   }
 
+  public async getOrCreateStaffTableSessionAsync(params: {
+    tableId: string;
+    guestCount?: number;
+    customerName?: string;
+    customerPhone?: string;
+  }): Promise<TableSession> {
+    const table = this.tables.find((t) => t.id === params.tableId);
+    if (!table) {
+      throw new Error('Selected floor table could not be found.');
+    }
+    const existing = this.sessions.find(
+      (s) => s.table_id === params.tableId && s.status === 'ACTIVE'
+    );
+    if (existing) {
+      if (params.customerName && !existing.customer_name) {
+        existing.customer_name = params.customerName.trim();
+      }
+      if (params.customerPhone && !existing.customer_phone) {
+        existing.customer_phone = params.customerPhone.trim();
+      }
+      return existing;
+    }
+
+    const nowIso = new Date().toISOString();
+    const sessionId = `ses-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const sessionToken = `tok_${Math.random().toString(36).substring(2, 12)}`;
+    const permToken = this.getPermanentQRForTable(params.tableId);
+    const cleanName = params.customerName?.trim() || undefined;
+    const cleanPhone = params.customerPhone?.trim() || undefined;
+
+    const newSession: TableSession = {
+      id: sessionId,
+      restaurant_id: this.restaurant.id,
+      table_id: params.tableId,
+      table,
+      qr_token_id: permToken?.id || `qrt-${params.tableId}`,
+      session_token: sessionToken,
+      status: 'ACTIVE',
+      guest_count: params.guestCount || Math.max(1, table.seating_capacity || 2),
+      customer_name: cleanName,
+      customer_phone: cleanPhone,
+      opened_at: nowIso,
+      created_at: nowIso,
+      orders: [],
+      invoices: [],
+    };
+
+    this.sessions.push(newSession);
+    this.saveToStorage();
+    this.notify();
+
+    if (this.isFirebaseMode() && db) {
+      const firestorePayload: Record<string, unknown> = {
+        sessionId,
+        restaurantId: this.restaurant.id,
+        tableId: table.id,
+        tableNumber: table.table_number || table.id,
+        qrTokenId: permToken?.id || `qrt-${table.id}`,
+        sessionToken,
+        status: 'ACTIVE',
+        guestCount: newSession.guest_count || 2,
+        totalAmount: 0,
+        openedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanName) firestorePayload.customerName = cleanName.slice(0, 100);
+      if (cleanPhone) firestorePayload.customerPhone = cleanPhone.slice(0, 25);
+
+      await setDoc(doc(db, 'tableSessions', sessionId), firestorePayload);
+    }
+
+    return newSession;
+  }
+
   public createOrder(params: {
     tableSessionId: string;
     items: Array<{ menuItemId: string; quantity: number; unitPrice?: number }>;
@@ -2977,6 +3054,8 @@ class DatabaseAdapter {
       risk_score: riskScore,
       risk_flags: riskFlags,
       special_notes: params.specialNotes,
+      order_source: params.orderSource || 'CUSTOMER_QR',
+      table_number: table.table_number,
       items: orderItems,
       created_at: nowIso,
       updated_at: nowIso,
@@ -3348,6 +3427,8 @@ class DatabaseAdapter {
           risk_score: fo.riskScore || 0,
           risk_flags: fo.riskFlags || [],
           special_notes: fo.specialNotes || undefined,
+          order_source: params.orderSource || 'CUSTOMER_QR',
+          table_number: table.table_number,
           items: (fo.items || []).map((it) => ({
             id: it.orderItemId,
             order_id: fo.orderId,
@@ -3966,11 +4047,264 @@ class DatabaseAdapter {
     }
   }
 
+  public buildOrderFromOnlineOrder(onlineOrder: OnlineOrder): Order {
+    const linkedOrderId = buildOnlineOrderId(onlineOrder.orderId);
+    const existing = this.orders.find((o) => o.id === linkedOrderId);
+    if (existing) return existing;
+
+    const nowIso = onlineOrder.updatedAt || onlineOrder.createdAt || new Date().toISOString();
+    const restId = onlineOrder.restaurantId || this.restaurant.id;
+    const tableNumber = buildOnlineOrderTableTag(onlineOrder.fulfillmentType, onlineOrder.orderCode);
+    const tableSessionId = `sess-web-${onlineOrder.orderId}`;
+    const addressSummary =
+      onlineOrder.fulfillmentType === 'PICKUP'
+        ? 'Self Pickup at Counter'
+        : [onlineOrder.deliveryAddress, onlineOrder.landmark, onlineOrder.city, onlineOrder.pincode]
+            .filter(Boolean)
+            .join(', ');
+    const specialNotes = [
+      `[ONLINE_WEBSITE] [${onlineOrder.fulfillmentType}] ${onlineOrder.customerName} (${onlineOrder.mobileNumber})`,
+      addressSummary,
+      onlineOrder.deliveryNotes ? `Note: ${onlineOrder.deliveryNotes}` : '',
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    const mappedItems: OrderItem[] = onlineOrder.items.map((entry, idx) => ({
+      id: `oi-${linkedOrderId}-${idx + 1}`,
+      order_id: linkedOrderId,
+      menu_item_id: entry.menuItemId || `web-item-${idx + 1}`,
+      item_name: entry.name,
+      unit_price: entry.unitPrice,
+      quantity: entry.quantity,
+      total_price: entry.totalPrice,
+      status: 'NEW',
+      kitchen_station_id: 'stn-1',
+      addons: [],
+    }));
+
+    return {
+      id: linkedOrderId,
+      restaurant_id: restId,
+      order_number: onlineOrder.orderCode,
+      table_id: ONLINE_WEBSITE_TABLE_ID,
+      table_session_id: tableSessionId,
+      customer_name: onlineOrder.customerName,
+      customer_phone: onlineOrder.mobileNumber,
+      subtotal_amount: onlineOrder.subtotal,
+      cgst_amount: onlineOrder.cgstAmount,
+      sgst_amount: onlineOrder.sgstAmount,
+      service_charge_amount: 0,
+      discount_amount: onlineOrder.discountAmount || 0,
+      total_amount: onlineOrder.totalAmount,
+      paid_amount: onlineOrder.totalAmount,
+      balance_due: 0,
+      status:
+        onlineOrder.status === 'COMPLETED'
+          ? 'SERVED'
+          : onlineOrder.status === 'OUT_FOR_DELIVERY'
+          ? 'PICKED_UP'
+          : onlineOrder.status === 'PREPARING'
+          ? 'PREPARING'
+          : 'PLACED',
+      payment_status: 'PAID',
+      preferred_payment_mode: 'ONLINE_PREPAID',
+      confirmation_status: 'CONFIRMED',
+      coupon_code: onlineOrder.couponCode,
+      special_notes: specialNotes,
+      order_source: 'ONLINE_WEBSITE',
+      fulfillment_type: onlineOrder.fulfillmentType,
+      table_number: tableNumber,
+      items: mappedItems,
+      created_at: onlineOrder.createdAt || nowIso,
+      updated_at: nowIso,
+    };
+  }
+
+  public ensureInvoiceForOrder(
+    order: Order,
+    onlineOrder?: OnlineOrder,
+    verifiedByUserId?: string
+  ): Invoice {
+    const restId = onlineOrder?.restaurantId || order.restaurant_id || this.restaurant.id;
+    const isOnline =
+      Boolean(onlineOrder) ||
+      isOnlineWebsiteOrderPayload({
+        order_id: order.id,
+        table_id: order.table_id,
+        table_number: order.table?.table_number || (order as any).table_number,
+        order_source: order.order_source,
+        fulfillment_type: order.fulfillment_type,
+      });
+    const tableSessionId =
+      order.table_session_id ||
+      (onlineOrder ? `sess-web-${onlineOrder.orderId}` : `ses-${order.id}`);
+
+    const existingInvoice = this.invoices.find(
+      (i) =>
+        (order.id && i.order_id === order.id) ||
+        (tableSessionId && i.table_session_id === tableSessionId)
+    );
+    if (existingInvoice) {
+      return existingInvoice;
+    }
+
+    const totalAmount = Number(onlineOrder?.totalAmount ?? order.total_amount ?? 0);
+    const subtotalAmount = Number(onlineOrder?.subtotal ?? order.subtotal_amount ?? totalAmount);
+    const cgstAmount = Number(onlineOrder?.cgstAmount ?? order.cgst_amount ?? 0);
+    const sgstAmount = Number(onlineOrder?.sgstAmount ?? order.sgst_amount ?? 0);
+    const discountAmount = Number(onlineOrder?.discountAmount ?? order.discount_amount ?? 0);
+
+    const existingPayment = this.payments.find(
+      (p) =>
+        p.payment_status === 'PAID' &&
+        ((order.id && p.order_id === order.id) ||
+          (tableSessionId && p.table_session_id === tableSessionId))
+    );
+
+    const paymentMethod: Payment['payment_method'] =
+      existingPayment?.payment_method ||
+      (onlineOrder?.paymentMethod === 'CARD_ONLINE' ? 'CARD' : 'UPI');
+    const transactionRef =
+      existingPayment?.transaction_ref ||
+      onlineOrder?.paymentReference ||
+      order.order_number;
+
+    const cleanSuffix = (onlineOrder?.orderId || order.id).replace(/[^a-zA-Z0-9_-]/g, '');
+    const invoiceId = isOnline
+      ? `inv-web-${cleanSuffix}`.slice(0, 128)
+      : `inv-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    const invoiceNumber = isOnline
+      ? `INV-WEB-${(onlineOrder?.orderCode || order.order_number || cleanSuffix.slice(-6)).toUpperCase()}`.slice(
+          0,
+          60
+        )
+      : `INV-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+    const nowIso = onlineOrder?.updatedAt || order.created_at || new Date().toISOString();
+    const resolvedTableNumber = (
+      order.table?.table_number ||
+      (order as any).table_number ||
+      (onlineOrder
+        ? buildOnlineOrderTableTag(onlineOrder.fulfillmentType, onlineOrder.orderCode)
+        : order.table_id) ||
+      'COUNTER'
+    ).slice(0, 60);
+
+    let paymentRecord = existingPayment;
+    if (!paymentRecord && (isOnline || order.payment_status === 'PAID') && totalAmount > 0) {
+      const paymentId = isOnline
+        ? `pay-web-${cleanSuffix}`.slice(0, 128)
+        : `pay-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+      paymentRecord = {
+        id: paymentId,
+        restaurant_id: restId,
+        table_session_id: tableSessionId,
+        table_id: order.table_id || ONLINE_WEBSITE_TABLE_ID,
+        order_id: order.id,
+        amount: totalAmount,
+        payment_method: paymentMethod,
+        payment_status: 'PAID',
+        transaction_ref: transactionRef,
+        confirmed_by_staff_id: verifiedByUserId,
+        confirmed_at: nowIso,
+        created_at: nowIso,
+      };
+      if (!this.payments.some((p) => p.id === paymentId)) {
+        this.payments = [paymentRecord, ...this.payments];
+      }
+
+      if (this.isFirebaseMode() && db) {
+        const fsPayment: Record<string, unknown> = {
+          paymentId,
+          restaurantId: restId,
+          invoiceId,
+          orderId: order.id,
+          tableSessionId,
+          amount: totalAmount,
+          paymentMethod,
+          status: 'PAID',
+          createdAt: serverTimestamp(),
+          completedAt: serverTimestamp(),
+        };
+        if (transactionRef) fsPayment.transactionReference = transactionRef.slice(0, 128);
+        if (verifiedByUserId) fsPayment.verifiedByUserId = verifiedByUserId.slice(0, 128);
+
+        setDoc(doc(db, 'payments', paymentId), fsPayment).catch((err) => {
+          console.warn('[DatabaseAdapter] Online payment Firestore sync warning:', err);
+        });
+      }
+    }
+
+    const invoice: Invoice = {
+      id: invoiceId,
+      restaurant_id: restId,
+      invoice_number: invoiceNumber,
+      payment_id: paymentRecord?.id || '',
+      table_session_id: tableSessionId,
+      table_id: order.table_id || (isOnline ? ONLINE_WEBSITE_TABLE_ID : 'tbl-pos'),
+      order_id: order.id,
+      customer_name: onlineOrder?.customerName || order.customer_name || 'Guest',
+      customer_phone: onlineOrder?.mobileNumber || order.customer_phone,
+      subtotal_amount: subtotalAmount,
+      cgst_rate: this.settings.cgst_rate,
+      cgst_amount: cgstAmount,
+      sgst_rate: this.settings.sgst_rate,
+      sgst_amount: sgstAmount,
+      service_charge_amount: 0,
+      discount_amount: discountAmount,
+      total_amount: totalAmount,
+      paid_amount: totalAmount,
+      balance_due: 0,
+      status: 'PAID',
+      payment_method: paymentMethod,
+      transaction_ref: transactionRef,
+      issued_at: nowIso,
+    };
+
+    this.invoices = [invoice, ...this.invoices.filter((i) => i.id !== invoiceId)];
+    this.saveToStorage();
+    this.notify(false);
+
+    if (this.isFirebaseMode() && db) {
+      const fsInvoice: Record<string, unknown> = {
+        invoiceId,
+        invoiceNumber,
+        restaurantId: restId,
+        tableSessionId,
+        tableId: invoice.table_id,
+        tableNumber: resolvedTableNumber,
+        orderIds: [order.id],
+        subtotalAmount,
+        cgstAmount,
+        sgstAmount,
+        discountAmount,
+        netAmount: totalAmount,
+        paidAmount: totalAmount,
+        balanceDue: 0,
+        status: 'PAID',
+        paymentMethod,
+        createdAt: serverTimestamp(),
+        paidAt: serverTimestamp(),
+      };
+      if (invoice.customer_name) fsInvoice.customerName = invoice.customer_name.slice(0, 100);
+      if (invoice.customer_phone) fsInvoice.customerPhone = invoice.customer_phone.slice(0, 35);
+      if (transactionRef) fsInvoice.transactionReference = transactionRef.slice(0, 128);
+
+      setDoc(doc(db, 'invoices', invoiceId), fsInvoice).catch((err) => {
+        console.warn('[DatabaseAdapter] Online invoice Firestore sync warning:', err);
+      });
+    }
+
+    return invoice;
+  }
+
   public async dispatchOnlineOrderToKitchenAsync(onlineOrder: OnlineOrder): Promise<Order> {
     const linkedOrderId = buildOnlineOrderId(onlineOrder.orderId);
     const existingOrder = this.orders.find((o) => o.id === linkedOrderId);
     const existingTickets = this.kitchenTickets.filter((t) => t.order_id === linkedOrderId);
     if (existingOrder && existingTickets.length > 0) {
+      this.ensureInvoiceForOrder(existingOrder, onlineOrder);
       return existingOrder;
     }
 
@@ -4090,6 +4424,9 @@ class DatabaseAdapter {
         }
       });
     }
+
+    // Always generate & persist authoritative Payment & Invoice so Cashier can view/print bill immediately
+    this.ensureInvoiceForOrder(order, onlineOrder);
 
     // Notify ONLY Kitchen and Counter (NEVER Waiter!)
     this.addNotification({

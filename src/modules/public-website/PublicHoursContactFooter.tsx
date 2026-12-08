@@ -8,6 +8,7 @@ import {
   MapPin,
   MessageCircle,
   Phone,
+  ShieldCheck,
 } from 'lucide-react';
 import { OpeningStatusResult, RestaurantWebsiteContent } from '../../types/website';
 import { formatTime12Hour } from '../../services/websiteLogic';
@@ -52,9 +53,15 @@ export const PublicHoursContactFooter: React.FC<PublicHoursContactFooterProps> =
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [honeypot, setHoneypot] = useState('');
+  const [dpdpConsentGiven, setDpdpConsentGiven] = useState(false);
   const [sending, setSending] = useState(false);
   const [contactError, setContactError] = useState<string | null>(null);
   const [contactSent, setContactSent] = useState(false);
+  const [lastConsentReceipt, setLastConsentReceipt] = useState<{
+    messageId: string;
+    timestamp: string;
+    noticeVersion: string;
+  } | null>(null);
 
   // Legal modal state
   const [legalModal, setLegalModal] = useState<'PRIVACY' | 'TERMS' | null>(null);
@@ -62,20 +69,34 @@ export const PublicHoursContactFooter: React.FC<PublicHoursContactFooterProps> =
   const handleContactSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setContactError(null);
+    if (!dpdpConsentGiven) {
+      setContactError(
+        'Under the DPDP Act 2023, please review the Privacy Notice below and tick the consent checkbox before submitting.'
+      );
+      return;
+    }
     setSending(true);
     try {
-      await websiteRepository.submitContactMessage(restaurantId, {
+      const saved = await websiteRepository.submitContactMessage(restaurantId, {
         fullName,
         mobileNumber,
         subject,
         message,
         honeypot,
+        dpdpConsentGiven: true,
+        requireConsent: true,
+      });
+      setLastConsentReceipt({
+        messageId: saved.messageId,
+        timestamp: saved.dpdpConsentTimestamp || saved.createdAt,
+        noticeVersion: saved.dpdpNoticeVersion || 'DPDP-2023-v1',
       });
       setContactSent(true);
       setFullName('');
       setMobileNumber('');
       setSubject('');
       setMessage('');
+      setDpdpConsentGiven(false);
     } catch (err: unknown) {
       setContactError((err as Error).message || 'Could not send your message.');
     } finally {
@@ -317,11 +338,37 @@ export const PublicHoursContactFooter: React.FC<PublicHoursContactFooterProps> =
                           <p className="text-sm mt-1" style={{ color: mutedTextColor }}>
                             Thank you for writing to {content.restaurantName}. Your message has been securely delivered to our management team.
                           </p>
+                          {lastConsentReceipt && (
+                            <div
+                              className="mt-3 p-3 rounded-md text-xs space-y-1"
+                              style={{
+                                backgroundColor: surfaceColor,
+                                border: `1px solid ${borderColor}`,
+                                color: mutedTextColor,
+                              }}
+                            >
+                              <p className="font-semibold flex items-center gap-1.5" style={{ color: textColor }}>
+                                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                                <span>DPDP Act 2023 Consent Recorded</span>
+                              </p>
+                              <p>
+                                Ref: <span className="font-mono">{lastConsentReceipt.messageId}</span> · Notice{' '}
+                                <span className="font-mono">{lastConsentReceipt.noticeVersion}</span>
+                              </p>
+                              <p>
+                                To withdraw consent or request deletion of this inquiry, call{' '}
+                                {content.publicPhone || 'our management desk'}.
+                              </p>
+                            </div>
+                          )}
                         </div>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setContactSent(false)}
+                        onClick={() => {
+                          setContactSent(false);
+                          setLastConsentReceipt(null);
+                        }}
                         className={`px-4 py-2 text-xs font-semibold text-white ${buttonRadiusClass}`}
                         style={{ backgroundColor: primaryColor }}
                       >
@@ -451,10 +498,70 @@ export const PublicHoursContactFooter: React.FC<PublicHoursContactFooterProps> =
                         />
                       </div>
 
+                      {/* DPDP Act 2023 Privacy Notice & Explicit Consent */}
+                      <div
+                        className="p-3.5 rounded-md space-y-2.5 text-xs"
+                        style={{
+                          backgroundColor: surfaceColor,
+                          border: `1px solid ${borderColor}`,
+                        }}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 font-semibold" style={{ color: textColor }}>
+                            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <span>DPDP Act, 2023 Privacy Notice (Section 5)</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setLegalModal('PRIVACY')}
+                            className="text-[11px] font-semibold underline shrink-0"
+                            style={{ color: primaryColor }}
+                          >
+                            View Full Notice &amp; Rights
+                          </button>
+                        </div>
+                        <ul className="space-y-1 text-[11px] leading-relaxed" style={{ color: mutedTextColor }}>
+                          <li>
+                            <strong style={{ color: textColor }}>Data Fiduciary:</strong> {content.restaurantName}
+                          </li>
+                          <li>
+                            <strong style={{ color: textColor }}>Personal Data &amp; Purpose:</strong> Your Name, Mobile Number, and Message are collected strictly to reply to your dining, event, or catering inquiry — never sold or shared for third-party marketing.
+                          </li>
+                          <li>
+                            <strong style={{ color: textColor }}>Retention &amp; Rights:</strong> Stored only until inquiry resolution. You may access, correct, withdraw consent, or erase your data via{' '}
+                            {content.publicPhone || content.publicEmail || 'restaurant management'}.
+                          </li>
+                        </ul>
+
+                        <label
+                          htmlFor="contact-dpdp-consent"
+                          className="flex items-start gap-2.5 pt-2 border-t cursor-pointer select-none"
+                          style={{ borderColor }}
+                        >
+                          <input
+                            id="contact-dpdp-consent"
+                            type="checkbox"
+                            required
+                            checked={dpdpConsentGiven}
+                            onChange={(e) => {
+                              setDpdpConsentGiven(e.target.checked);
+                              if (e.target.checked && contactError) {
+                                setContactError(null);
+                              }
+                            }}
+                            className="mt-0.5 w-4 h-4 rounded accent-emerald-600 shrink-0 cursor-pointer"
+                          />
+                          <span className="text-xs leading-relaxed font-medium" style={{ color: textColor }}>
+                            I freely and explicitly consent under the Digital Personal Data Protection (DPDP) Act, 2023 to{' '}
+                            {content.restaurantName} processing my contact details to respond to this inquiry. *
+                          </span>
+                        </label>
+                      </div>
+
                       <button
                         type="submit"
-                        disabled={sending}
-                        className={`px-6 py-3 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60 ${buttonRadiusClass}`}
+                        disabled={sending || !dpdpConsentGiven}
+                        className={`px-6 py-3 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed ${buttonRadiusClass}`}
                         style={{ backgroundColor: primaryColor }}
                       >
                         {sending ? 'Sending...' : 'Send Message'}
@@ -621,17 +728,39 @@ export const PublicHoursContactFooter: React.FC<PublicHoursContactFooterProps> =
         </div>
       </footer>
 
-      {/* Privacy Policy & Terms Modal */}
+      {/* Privacy Policy & DPDP Act 2023 Notice Modal */}
       {legalModal && (
         <Modal
           isOpen={!!legalModal}
           onClose={() => setLegalModal(null)}
-          title={legalModal === 'PRIVACY' ? 'Privacy Policy' : 'Terms & Conditions'}
+          title={legalModal === 'PRIVACY' ? 'Privacy Policy & DPDP Act 2023 Notice' : 'Terms & Conditions'}
           description={content.restaurantName}
         >
-          <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-            {legalModal === 'PRIVACY' ? content.privacyPolicyText : content.termsText}
-          </p>
+          <div className="space-y-4">
+            <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+              {legalModal === 'PRIVACY' ? content.privacyPolicyText : content.termsText}
+            </p>
+            {legalModal === 'PRIVACY' && (
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-2">
+                <p className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>Digital Personal Data Protection (DPDP) Act, 2023 Compliance</span>
+                </p>
+                <p>
+                  <strong>Data Fiduciary:</strong> {content.restaurantName}
+                  {content.publicAddress ? ` (${content.publicAddress}${content.city ? `, ${content.city}` : ''})` : ''}
+                </p>
+                <p>
+                  <strong>Purpose Limitation:</strong> Contact details entered in inquiries and table bookings are processed exclusively to communicate regarding your request.
+                </p>
+                <p>
+                  <strong>Data Principal Rights &amp; Grievance Redressal:</strong> You have the right to obtain a summary of personal data processed, request correction or erasure, withdraw consent, or nominate a representative by contacting{' '}
+                  <strong>{content.publicPhone || 'our restaurant desk'}</strong>
+                  {content.publicEmail ? ` or ${content.publicEmail}` : ''}.
+                </p>
+              </div>
+            )}
+          </div>
         </Modal>
       )}
     </>

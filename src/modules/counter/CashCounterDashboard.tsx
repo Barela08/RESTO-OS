@@ -20,6 +20,7 @@ import {
   KitchenTicket,
 } from '../../types';
 import {
+  extractOnlineOrderId,
   isOnlineWebsiteOrderPayload,
   formatOrderTargetLabel,
   parseOnlineOrderTableTag,
@@ -36,7 +37,12 @@ import { WebsiteBookingsAndOrdersPanel } from '../../components/common/WebsiteBo
 import { CounterCustomersAndStampsPanel } from '../../components/common/CounterCustomersAndStampsPanel';
 import { CouponManagerPanel } from '../../components/common/CouponManagerPanel';
 import { websiteRepository } from '../../services/firebase/websiteRepository';
+import { OnlineOrder, TableReservation } from '../../types/website';
 import {
+  Armchair,
+  BellRing,
+  Cake,
+  Copy,
   CreditCard,
   Banknote,
   Receipt,
@@ -67,6 +73,8 @@ import {
   Trash2,
   RotateCcw,
   Globe,
+  Phone,
+  MapPin,
 } from 'lucide-react';
 
 export const CashCounterDashboard: React.FC = () => {
@@ -80,7 +88,17 @@ export const CashCounterDashboard: React.FC = () => {
   const [selectedDetailTable, setSelectedDetailTable] = useState<RestaurantTable | null>(null);
   const [counterWorkspaceTab, setCounterWorkspaceTab] = useState<'POS' | 'CUSTOMERS_LOYALTY' | 'COUPONS' | 'WEBSITE_ORDERS'>('POS');
   const [customersCount, setCustomersCount] = useState<number>(() => dbAdapter.getCustomers().length);
-  const [pendingWebsiteCount, setPendingWebsiteCount] = useState<number>(0);
+  const [liveWebsiteOnlineOrders, setLiveWebsiteOnlineOrders] = useState<OnlineOrder[]>([]);
+  const [liveWebsiteReservations, setLiveWebsiteReservations] = useState<TableReservation[]>([]);
+  const [liveWebsiteAlertBanner, setLiveWebsiteAlertBanner] = useState<{
+    id: string;
+    kind: 'ONLINE_ORDER' | 'TABLE_BOOKING';
+    title: string;
+    subtitle: string;
+    code: string;
+  } | null>(null);
+  const [websiteActionBusyId, setWebsiteActionBusyId] = useState<string | null>(null);
+  const [copiedWebsiteUtrId, setCopiedWebsiteUtrId] = useState<string | null>(null);
   const [onlineDispatchBusyId, setOnlineDispatchBusyId] = useState<string | null>(null);
 
   // Table Collection Summary Filter State
@@ -111,6 +129,8 @@ export const CashCounterDashboard: React.FC = () => {
 
   // Invoice Preview Modal
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+  const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<Order | null>(null);
+  const [selectedInvoiceOnlineOrder, setSelectedInvoiceOnlineOrder] = useState<OnlineOrder | null>(null);
 
   // Live Order Register State (Module 5)
   const [selectedOrderForDetail, setSelectedOrderForDetail] = useState<Order | null>(null);
@@ -173,6 +193,10 @@ export const CashCounterDashboard: React.FC = () => {
   const notifiedCounterOrderIdsRef = useRef<Set<string>>(new Set());
   const notifiedCounterOnlineReadyRef = useRef<Set<string>>(new Set());
   const isInitialCounterMountRef = useRef<boolean>(true);
+  const seenWebsiteOnlineOrderIdsRef = useRef<Set<string>>(new Set());
+  const seenWebsiteReservationIdsRef = useRef<Set<string>>(new Set());
+  const initialWebsiteOrdersLoadedRef = useRef<boolean>(false);
+  const initialWebsiteReservationsLoadedRef = useRef<boolean>(false);
 
   useEffect(() => {
     const updateData = () => {
@@ -289,38 +313,125 @@ export const CashCounterDashboard: React.FC = () => {
         });
       }
     };
-    const refreshWebsitePendingCount = async () => {
-      try {
-        const [onlineOrders, reservations] = await Promise.all([
-          websiteRepository.getOnlineOrdersForRestaurant(restaurantId),
-          websiteRepository.getReservationsForRestaurant(restaurantId),
-        ]);
-        const pendingOrders = onlineOrders.filter(
-          (o) =>
-            o.status === 'PENDING_VERIFICATION' ||
-            o.status === 'CONFIRMED' ||
-            o.status === 'PREPARING' ||
-            o.status === 'OUT_FOR_DELIVERY'
-        ).length;
-        const pendingRes = reservations.filter((r) => r.status === 'PENDING').length;
-        setPendingWebsiteCount(pendingOrders + pendingRes);
-      } catch {
-        // Ignore transient fetch errors
-      }
-    };
     updateData();
-    void refreshWebsitePendingCount();
     const unsubLocal = dbAdapter.subscribe(updateData);
-    const unsubWebsite = websiteRepository.subscribe(() => {
-      void refreshWebsitePendingCount();
+
+    const unsubWebsiteOrders = websiteRepository.subscribeToOnlineOrders(restaurantId, (onlineOrders) => {
+      setLiveWebsiteOnlineOrders(onlineOrders);
+      if (!initialWebsiteOrdersLoadedRef.current) {
+        onlineOrders.forEach((o) => seenWebsiteOnlineOrderIdsRef.current.add(o.orderId));
+        initialWebsiteOrdersLoadedRef.current = true;
+      } else {
+        const freshPending = onlineOrders.filter(
+          (o) => o.status === 'PENDING_VERIFICATION' && !seenWebsiteOnlineOrderIdsRef.current.has(o.orderId)
+        );
+        onlineOrders.forEach((o) => seenWebsiteOnlineOrderIdsRef.current.add(o.orderId));
+        freshPending.forEach((ord) => {
+          const dedupKey = `evt_ONLINE_ORDER_${ord.orderId}`;
+          if (voiceAnnouncementService.hasAnnounced(dedupKey)) return;
+          voiceAnnouncementService.markAnnounced(dedupKey);
+          const currentVoice = dbAdapter.getVoiceSettings();
+          if (currentVoice.sound_enabled !== false) {
+            audioService.playCounterChime();
+          }
+          if (typeof navigator !== 'undefined' && navigator.vibrate) {
+            navigator.vibrate([200, 100, 200]);
+          }
+          voiceAnnouncementService.processNotificationEvent(
+            {
+              id: `ev-ctr-online-${ord.orderId}`,
+              restaurant_id: ord.restaurantId,
+              event_type: 'ONLINE_ORDER',
+              reference_id: ord.orderId,
+              event_payload: {
+                order_id: ord.orderId,
+                order_code: ord.orderCode,
+                order_source: 'ONLINE_WEBSITE',
+                fulfillment_type: ord.fulfillmentType,
+                amount: ord.totalAmount,
+                payment_method: ord.paymentMethod,
+                payment_reference: ord.paymentReference,
+                customer_name: ord.customerName,
+                notify_counter: true,
+              },
+              created_at: new Date().toISOString(),
+            },
+            { ...currentVoice, sound_enabled: false },
+            'counter'
+          );
+          setLiveWebsiteAlertBanner({
+            id: ord.orderId,
+            kind: 'ONLINE_ORDER',
+            code: ord.orderCode,
+            title: `New Online ${ord.fulfillmentType === 'PICKUP' ? 'Pickup' : 'Delivery'} Order • ${ord.orderCode}`,
+            subtitle: `${ord.customerName} (${ord.mobileNumber}) • ${formatCurrency(ord.totalAmount)} paid via ${ord.paymentMethod} (UTR: ${ord.paymentReference})`,
+          });
+        });
+      }
     });
+
+    const unsubWebsiteReservations = websiteRepository.subscribeToReservations(restaurantId, (reservations) => {
+      setLiveWebsiteReservations(reservations);
+      if (!initialWebsiteReservationsLoadedRef.current) {
+        reservations.forEach((r) => seenWebsiteReservationIdsRef.current.add(r.reservationId));
+        initialWebsiteReservationsLoadedRef.current = true;
+      } else {
+        const freshPendingRes = reservations.filter(
+          (r) => r.status === 'PENDING' && !seenWebsiteReservationIdsRef.current.has(r.reservationId)
+        );
+        reservations.forEach((r) => seenWebsiteReservationIdsRef.current.add(r.reservationId));
+        freshPendingRes.forEach((resv) => {
+          const dedupKey = `evt_TABLE_BOOKING_${resv.reservationId}`;
+          if (voiceAnnouncementService.hasAnnounced(dedupKey)) return;
+          voiceAnnouncementService.markAnnounced(dedupKey);
+          const currentVoice = dbAdapter.getVoiceSettings();
+          if (currentVoice.sound_enabled !== false) {
+            audioService.playCounterChime();
+          }
+          if (typeof navigator !== 'undefined' && navigator.vibrate) {
+            navigator.vibrate([200, 100, 200]);
+          }
+          voiceAnnouncementService.processNotificationEvent(
+            {
+              id: `ev-ctr-booking-${resv.reservationId}`,
+              restaurant_id: resv.restaurantId,
+              event_type: 'TABLE_BOOKING',
+              reference_id: resv.reservationId,
+              event_payload: {
+                reservation_id: resv.reservationId,
+                reservation_code: resv.reservationCode,
+                guest_name: resv.fullName,
+                guest_count: resv.guestCount,
+                reservation_date: resv.reservationDate,
+                reservation_time: resv.reservationTime,
+                occasion: resv.occasion || '',
+                preferred_table: resv.preferredTableNumber || '',
+                notify_counter: true,
+              },
+              created_at: new Date().toISOString(),
+            },
+            { ...currentVoice, sound_enabled: false },
+            'counter'
+          );
+          setLiveWebsiteAlertBanner({
+            id: resv.reservationId,
+            kind: 'TABLE_BOOKING',
+            code: resv.reservationCode,
+            title: `New Table Booking Request • ${resv.reservationCode}`,
+            subtitle: `${resv.fullName} • ${resv.guestCount} guests on ${resv.reservationDate} at ${resv.reservationTime}${resv.occasion ? ` (${resv.occasion})` : ''}${resv.preferredTableNumber ? ` • Table ${resv.preferredTableNumber}` : ''}`,
+          });
+        });
+      }
+    });
+
     const routingInterval = setInterval(() => {
       dbAdapter.processPendingOrderRoutingTick();
     }, 5000);
 
     return () => {
       unsubLocal();
-      unsubWebsite();
+      unsubWebsiteOrders();
+      unsubWebsiteReservations();
       clearInterval(routingInterval);
     };
   }, [restaurantId]);
@@ -376,14 +487,37 @@ export const CashCounterDashboard: React.FC = () => {
     let cashTotal = 0;
     let onlineTotal = 0;
     let pendingTotal = 0;
+    const paidOrderOrSessionKeys = new Set<string>();
 
     payments.forEach((p) => {
       if (p.payment_method === 'CASH' && p.payment_status === 'PENDING') {
         pendingCash.push(p);
         pendingTotal += p.amount;
       } else if (p.payment_status === 'PAID') {
+        if (p.order_id) paidOrderOrSessionKeys.add(p.order_id);
+        if (p.table_session_id) paidOrderOrSessionKeys.add(p.table_session_id);
         if (p.payment_method === 'CASH') cashTotal += p.amount;
-        else if (p.payment_method === 'UPI' || p.payment_method === 'RAZORPAY') onlineTotal += p.amount;
+        else if (
+          p.payment_method === 'UPI' ||
+          p.payment_method === 'RAZORPAY' ||
+          p.payment_method === 'CARD' ||
+          p.payment_method === 'ONLINE'
+        ) {
+          onlineTotal += p.amount;
+        }
+      }
+    });
+
+    // Include paid online website orders that may not yet have a separate payment doc in Firestore
+    orders.forEach((o) => {
+      if (
+        isOnlineWebsiteOrderPayload(o) &&
+        o.payment_status === 'PAID' &&
+        !['CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.status) &&
+        !paidOrderOrSessionKeys.has(o.id) &&
+        (!o.table_session_id || !paidOrderOrSessionKeys.has(o.table_session_id))
+      ) {
+        onlineTotal += Number(o.paid_amount || o.total_amount || 0);
       }
     });
 
@@ -393,7 +527,7 @@ export const CashCounterDashboard: React.FC = () => {
       totalOnlineCollected: onlineTotal,
       totalPendingAmount: pendingTotal,
     };
-  }, [payments]);
+  }, [payments, orders]);
 
   const pendingUpiVerifications = useMemo(
     () => verificationRequests.filter((r) => r.status === 'PENDING'),
@@ -428,6 +562,141 @@ export const CashCounterDashboard: React.FC = () => {
       }),
     [kitchenTickets, orders]
   );
+
+  const pendingWebsiteOnlineOrders = useMemo(
+    () => liveWebsiteOnlineOrders.filter((o) => o.status === 'PENDING_VERIFICATION'),
+    [liveWebsiteOnlineOrders]
+  );
+
+  const pendingWebsiteReservations = useMemo(
+    () => liveWebsiteReservations.filter((r) => r.status === 'PENDING'),
+    [liveWebsiteReservations]
+  );
+
+  const pendingWebsiteCount = useMemo(() => {
+    const activeOrders = liveWebsiteOnlineOrders.filter(
+      (o) =>
+        o.status === 'PENDING_VERIFICATION' ||
+        o.status === 'CONFIRMED' ||
+        o.status === 'PREPARING' ||
+        o.status === 'OUT_FOR_DELIVERY'
+    ).length;
+    return activeOrders + pendingWebsiteReservations.length;
+  }, [liveWebsiteOnlineOrders, pendingWebsiteReservations]);
+
+  const handleCopyWebsiteUtr = (orderId: string, ref: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && ref) {
+      navigator.clipboard.writeText(ref).catch(() => {});
+    }
+    setCopiedWebsiteUtrId(orderId);
+    setTimeout(() => setCopiedWebsiteUtrId(null), 1800);
+  };
+
+  const handleConfirmOnlineOrderAtCounter = async (order: OnlineOrder) => {
+    setWebsiteActionBusyId(order.orderId);
+    setCounterFeedback(null);
+    try {
+      await websiteRepository.updateOnlineOrderStatus(
+        order.orderId,
+        'CONFIRMED',
+        `Payment UTR verified & dispatched to Kitchen by ${currentProfile?.full_name || 'Cash Counter'}`
+      );
+      setCounterFeedback({
+        type: 'success',
+        message: `Online order ${order.orderCode} payment verified & sent to Kitchen!`,
+      });
+      if (liveWebsiteAlertBanner?.id === order.orderId) {
+        setLiveWebsiteAlertBanner(null);
+      }
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not confirm online order.',
+      });
+    } finally {
+      setWebsiteActionBusyId(null);
+    }
+  };
+
+  const handleCancelOnlineOrderAtCounter = async (order: OnlineOrder) => {
+    setWebsiteActionBusyId(order.orderId);
+    setCounterFeedback(null);
+    try {
+      await websiteRepository.updateOnlineOrderStatus(
+        order.orderId,
+        'CANCELLED',
+        `Cancelled by ${currentProfile?.full_name || 'Cash Counter'}`
+      );
+      setCounterFeedback({
+        type: 'success',
+        message: `Online order ${order.orderCode} cancelled.`,
+      });
+      if (liveWebsiteAlertBanner?.id === order.orderId) {
+        setLiveWebsiteAlertBanner(null);
+      }
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not cancel online order.',
+      });
+    } finally {
+      setWebsiteActionBusyId(null);
+    }
+  };
+
+  const handleConfirmReservationAtCounter = async (resv: TableReservation) => {
+    setWebsiteActionBusyId(resv.reservationId);
+    setCounterFeedback(null);
+    try {
+      await websiteRepository.updateReservationStatus(
+        resv.reservationId,
+        'CONFIRMED',
+        `Table confirmed by ${currentProfile?.full_name || 'Cash Counter'}`,
+        currentProfile?.full_name || 'Cash Counter'
+      );
+      setCounterFeedback({
+        type: 'success',
+        message: `Table booking ${resv.reservationCode} (${resv.fullName}) confirmed!`,
+      });
+      if (liveWebsiteAlertBanner?.id === resv.reservationId) {
+        setLiveWebsiteAlertBanner(null);
+      }
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not confirm table booking.',
+      });
+    } finally {
+      setWebsiteActionBusyId(null);
+    }
+  };
+
+  const handleRejectReservationAtCounter = async (resv: TableReservation) => {
+    setWebsiteActionBusyId(resv.reservationId);
+    setCounterFeedback(null);
+    try {
+      await websiteRepository.updateReservationStatus(
+        resv.reservationId,
+        'REJECTED',
+        `Rejected at counter by ${currentProfile?.full_name || 'Cash Counter'}`,
+        currentProfile?.full_name || 'Cash Counter'
+      );
+      setCounterFeedback({
+        type: 'success',
+        message: `Table booking ${resv.reservationCode} marked as rejected.`,
+      });
+      if (liveWebsiteAlertBanner?.id === resv.reservationId) {
+        setLiveWebsiteAlertBanner(null);
+      }
+    } catch (err: unknown) {
+      setCounterFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not reject table booking.',
+      });
+    } finally {
+      setWebsiteActionBusyId(null);
+    }
+  };
 
   const handleCompleteOnlineHandoverAtCounter = async (ticket: KitchenTicket) => {
     setOnlineDispatchBusyId(ticket.id);
@@ -802,6 +1071,21 @@ export const CashCounterDashboard: React.FC = () => {
     }
   };
 
+  const handleOpenBillForOrder = (ord: Order) => {
+    const extractedId = extractOnlineOrderId(ord.id);
+    const linkedOnline =
+      liveWebsiteOnlineOrders.find(
+        (lo) =>
+          (extractedId && lo.orderId === extractedId) ||
+          (ord.order_number && lo.orderCode === ord.order_number)
+      ) || undefined;
+    const inv = dbAdapter.ensureInvoiceForOrder(ord, linkedOnline, activeCounterId);
+    setSelectedOrderForDetail(null);
+    setSelectedInvoiceOrder(ord);
+    setSelectedInvoiceOnlineOrder(linkedOnline || null);
+    setSelectedInvoice(inv);
+  };
+
   // ------------------------------------------------------------------
   // Transaction Correction (Edit/Fix) & Permanent Delete Handlers
   // ------------------------------------------------------------------
@@ -973,6 +1257,52 @@ export const CashCounterDashboard: React.FC = () => {
           </div>
         )}
 
+        {/* Real-Time Incoming Website Online Order / Booking Alert Banner */}
+        {liveWebsiteAlertBanner && (
+          <div
+            role="status"
+            className={`px-4 py-3.5 rounded-2xl border-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg ${
+              liveWebsiteAlertBanner.kind === 'ONLINE_ORDER'
+                ? 'bg-emerald-950/75 border-emerald-400/70 text-emerald-100'
+                : 'bg-purple-950/75 border-purple-400/70 text-purple-100'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-white/10 shrink-0 mt-0.5">
+                <BellRing className="w-5 h-5 text-amber-300 animate-bounce" />
+              </div>
+              <div>
+                <p className="text-xs font-black uppercase tracking-wider text-amber-300">
+                  {liveWebsiteAlertBanner.title}
+                </p>
+                <p className="text-xs mt-0.5 text-slate-200">
+                  {liveWebsiteAlertBanner.subtitle}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                size="sm"
+                variant="orange"
+                onClick={() => {
+                  setCounterWorkspaceTab('POS');
+                  setLiveWebsiteAlertBanner(null);
+                }}
+              >
+                Review &amp; Verify Now
+              </Button>
+              <button
+                type="button"
+                onClick={() => setLiveWebsiteAlertBanner(null)}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                aria-label="Dismiss notification"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Cash Counter Top Workspace Switcher */}
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
           <button
@@ -1085,6 +1415,278 @@ export const CashCounterDashboard: React.FC = () => {
             <span className="text-[10px] text-orange-400 font-semibold">Session Authorizations</span>
           </div>
         </div>
+
+        {/* ============================================================== */}
+        {/* INCOMING WEBSITE ONLINE ORDERS & TABLE BOOKINGS (LIVE DESK)    */}
+        {/* ============================================================== */}
+        {(pendingWebsiteOnlineOrders.length > 0 || pendingWebsiteReservations.length > 0) && (
+          <div className="bg-slate-900 border-2 border-emerald-500/60 rounded-2xl p-4 sm:p-5 shadow-card space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <BellRing className="w-5 h-5 text-emerald-400 animate-pulse shrink-0" />
+                <div>
+                  <h3 className="font-extrabold text-sm uppercase tracking-wider text-white">
+                    Live Incoming Website Orders &amp; Bookings ({pendingWebsiteOnlineOrders.length + pendingWebsiteReservations.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Verify customer online payment UTR before sending to Kitchen, or confirm pending table bookings.
+                  </p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-xs border-slate-700 text-slate-200 hover:bg-slate-800 self-start sm:self-auto"
+                onClick={() => setCounterWorkspaceTab('WEBSITE_ORDERS')}
+              >
+                Full Website Desk ({pendingWebsiteCount})
+              </Button>
+            </div>
+
+            {/* Pending Online Orders with Full Payment Details */}
+            {pendingWebsiteOnlineOrders.length > 0 && (
+              <div className="space-y-2.5">
+                <p className="text-[11px] font-black uppercase tracking-wider text-emerald-400">
+                  Online Orders Awaiting Payment Verification ({pendingWebsiteOnlineOrders.length})
+                </p>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                  {pendingWebsiteOnlineOrders.map((ord) => {
+                    const isBusy = websiteActionBusyId === ord.orderId;
+                    return (
+                      <div
+                        key={ord.orderId}
+                        className="bg-slate-950/90 border border-emerald-500/40 rounded-xl p-4 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-mono font-black text-sm text-brand-orange">
+                                {ord.orderCode}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                                {ord.fulfillmentType}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                VERIFY PAYMENT
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-white mt-1">
+                              {ord.customerName} · <span className="font-mono text-slate-300">{ord.mobileNumber}</span>
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-lg font-black text-emerald-400">
+                              {formatCurrency(ord.totalAmount)}
+                            </p>
+                            <p className="text-[10px] text-slate-400">{formatDateTime(ord.createdAt)}</p>
+                          </div>
+                        </div>
+
+                        {/* Complete Payment Details Box */}
+                        <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-extrabold text-emerald-300">
+                              <CreditCard className="w-3.5 h-3.5" />
+                              {ord.paymentMethod === 'UPI_QR'
+                                ? 'UPI QR Payment'
+                                : ord.paymentMethod === 'UPI_APP'
+                                ? 'UPI App Transfer'
+                                : 'Card / Bank Online'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-bold">
+                              {ord.paymentStatus}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 bg-slate-950 px-2.5 py-1.5 rounded-lg border border-slate-800">
+                            <span className="text-[11px] text-slate-400">
+                              UTR / Txn Ref:{' '}
+                              <strong className="font-mono text-white">{ord.paymentReference || 'N/A'}</strong>
+                            </span>
+                            {ord.paymentReference && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyWebsiteUtr(ord.orderId, ord.paymentReference)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-slate-200"
+                              >
+                                {copiedWebsiteUtrId === ord.orderId ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy UTR</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-4 gap-2 text-[11px] text-slate-400 pt-1">
+                            <div>
+                              <span className="block text-[10px]">Subtotal</span>
+                              <span className="font-semibold text-slate-200">{formatCurrency(ord.subtotal)}</span>
+                            </div>
+                            <div>
+                              <span className="block text-[10px]">Tax</span>
+                              <span className="font-semibold text-slate-200">
+                                {formatCurrency((ord.cgstAmount || 0) + (ord.sgstAmount || 0))}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="block text-[10px]">Delivery</span>
+                              <span className="font-semibold text-slate-200">
+                                {ord.deliveryFee > 0 ? formatCurrency(ord.deliveryFee) : 'FREE'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="block text-[10px]">
+                                {ord.discountAmount && ord.discountAmount > 0
+                                  ? `Promo (${ord.couponCode || 'DISC'})`
+                                  : 'Paid'}
+                              </span>
+                              <span className="font-bold text-emerald-400">
+                                {ord.discountAmount && ord.discountAmount > 0
+                                  ? `-${formatCurrency(ord.discountAmount)}`
+                                  : formatCurrency(ord.totalAmount)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] text-slate-300 flex items-start gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-brand-orange shrink-0 mt-0.5" />
+                          <span>
+                            {ord.deliveryAddress}
+                            {ord.landmark ? ` (${ord.landmark})` : ''}, {ord.city} - {ord.pincode}
+                          </span>
+                        </p>
+
+                        <p className="text-[11px] text-slate-300 bg-slate-900/70 rounded-lg px-2.5 py-1.5 border border-slate-800">
+                          {ord.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')}
+                        </p>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <Button
+                            size="sm"
+                            variant="orange"
+                            className="flex-1 text-xs font-extrabold"
+                            isLoading={isBusy}
+                            disabled={isBusy}
+                            leftIcon={<Check className="w-3.5 h-3.5" />}
+                            onClick={() => handleConfirmOnlineOrderAtCounter(ord)}
+                          >
+                            Verify Payment &amp; Send to Kitchen
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            className="text-xs"
+                            disabled={isBusy}
+                            onClick={() => handleCancelOnlineOrderAtCounter(ord)}
+                          >
+                            Reject
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Pending Table Bookings with Celebration & Table Preferences */}
+            {pendingWebsiteReservations.length > 0 && (
+              <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                <p className="text-[11px] font-black uppercase tracking-wider text-purple-400">
+                  Pending Website Table Bookings ({pendingWebsiteReservations.length})
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {pendingWebsiteReservations.map((resv) => {
+                    const isBusy = websiteActionBusyId === resv.reservationId;
+                    return (
+                      <div
+                        key={resv.reservationId}
+                        className="bg-slate-950/90 border border-purple-500/40 rounded-xl p-3.5 space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="font-mono font-black text-xs text-brand-orange">
+                              {resv.reservationCode}
+                            </span>
+                            <p className="text-xs font-extrabold text-white mt-0.5">{resv.fullName}</p>
+                            <p className="text-[11px] font-mono text-slate-400 flex items-center gap-1">
+                              <Phone className="w-3 h-3" />
+                              {resv.mobileNumber}
+                            </p>
+                          </div>
+                          <div className="text-right text-[11px]">
+                            <p className="font-bold text-purple-300">
+                              {resv.reservationDate} · {resv.reservationTime}
+                            </p>
+                            <p className="text-slate-300 font-semibold">
+                              {resv.guestCount} Guest{resv.guestCount === 1 ? '' : 's'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 text-[10px]">
+                          {resv.preferredTableNumber && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
+                              <Armchair className="w-3 h-3" />
+                              Table {resv.preferredTableNumber}
+                            </span>
+                          )}
+                          {resv.occasion && resv.occasion !== 'None' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pink-500/15 text-pink-300 border border-pink-500/30 font-bold">
+                              <Cake className="w-3 h-3" />
+                              {resv.occasion}
+                              {resv.honoreeName ? ` · ${resv.honoreeName}` : ''}
+                            </span>
+                          )}
+                          {resv.celebrationDate && (
+                            <span className="px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30 font-semibold">
+                              Date: {resv.celebrationDate}
+                            </span>
+                          )}
+                        </div>
+
+                        {resv.specialRequest && (
+                          <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                            {resv.specialRequest}
+                          </p>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <Button
+                            size="sm"
+                            variant="success"
+                            className="text-xs font-bold"
+                            isLoading={isBusy}
+                            disabled={isBusy}
+                            leftIcon={<Check className="w-3.5 h-3.5" />}
+                            onClick={() => handleConfirmReservationAtCounter(resv)}
+                          >
+                            Confirm Table
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            className="text-xs"
+                            disabled={isBusy}
+                            onClick={() => handleRejectReservationAtCounter(resv)}
+                          >
+                            Reject
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ============================================================== */}
         {/* ONLINE WEBSITE ORDERS READY FOR COUNTER HANDOVER / DISPATCH    */}
@@ -1516,6 +2118,20 @@ export const CashCounterDashboard: React.FC = () => {
                             >
                               Inspect
                             </Button>
+                            {(ord.payment_status === 'PAID' || isOnlineWebsiteOrderPayload(ord)) &&
+                              ord.status !== 'CANCELLED' &&
+                              ord.status !== 'REJECTED' && (
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  className="text-xs py-1 px-2"
+                                  leftIcon={<Printer className="w-3 h-3" />}
+                                  title="View & Print Tax Invoice"
+                                  onClick={() => handleOpenBillForOrder(ord)}
+                                >
+                                  Bill
+                                </Button>
+                              )}
                             {ord.payment_status !== 'PAID' &&
                               ord.status !== 'PENDING_CONFIRMATION' &&
                               ord.status !== 'REJECTED' &&
@@ -2551,15 +3167,39 @@ export const CashCounterDashboard: React.FC = () => {
       {/* Invoice Preview Modal */}
       <Modal
         isOpen={Boolean(selectedInvoice)}
-        onClose={() => setSelectedInvoice(null)}
+        onClose={() => {
+          setSelectedInvoice(null);
+          setSelectedInvoiceOrder(null);
+          setSelectedInvoiceOnlineOrder(null);
+        }}
         maxWidth="lg"
       >
         {selectedInvoice && (
           <PrintableInvoice
             invoice={selectedInvoice}
             restaurant={restaurant}
-            order={orders.find((o) => o.table_session_id === selectedInvoice.table_session_id)}
-            onClose={() => setSelectedInvoice(null)}
+            order={
+              selectedInvoiceOrder ||
+              orders.find(
+                (o) =>
+                  (selectedInvoice.order_id && o.id === selectedInvoice.order_id) ||
+                  o.table_session_id === selectedInvoice.table_session_id
+              )
+            }
+            onlineOrder={
+              selectedInvoiceOnlineOrder ||
+              liveWebsiteOnlineOrders.find(
+                (lo) =>
+                  (selectedInvoice.order_id &&
+                    extractOnlineOrderId(selectedInvoice.order_id) === lo.orderId) ||
+                  `sess-web-${lo.orderId}` === selectedInvoice.table_session_id
+              )
+            }
+            onClose={() => {
+              setSelectedInvoice(null);
+              setSelectedInvoiceOrder(null);
+              setSelectedInvoiceOnlineOrder(null);
+            }}
           />
         )}
       </Modal>
@@ -2740,6 +3380,7 @@ export const CashCounterDashboard: React.FC = () => {
                   Close
                 </Button>
               {selectedOrderForDetail.payment_status !== 'PAID' &&
+              !isOnlineWebsiteOrderPayload(selectedOrderForDetail) &&
               selectedOrderForDetail.status !== 'PENDING_CONFIRMATION' &&
               selectedOrderForDetail.status !== 'REJECTED' &&
               selectedOrderForDetail.status !== 'EXPIRED' &&
@@ -2752,25 +3393,13 @@ export const CashCounterDashboard: React.FC = () => {
                 >
                   Open Bill & Settle ({formatCurrency(selectedOrderForDetail.balance_due ?? selectedOrderForDetail.total_amount)})
                 </Button>
-              ) : selectedOrderForDetail.payment_status === 'PAID' ? (
+              ) : selectedOrderForDetail.payment_status === 'PAID' ||
+                isOnlineWebsiteOrderPayload(selectedOrderForDetail) ? (
                 <Button
                   variant="primary"
                   className="text-xs"
                   leftIcon={<Printer className="w-4 h-4" />}
-                  onClick={() => {
-                    const inv = invoices.find(
-                      (i) => i.order_id === selectedOrderForDetail.id || i.table_session_id === selectedOrderForDetail.table_session_id
-                    );
-                    if (inv) {
-                      setSelectedOrderForDetail(null);
-                      setSelectedInvoice(inv);
-                    } else {
-                      setCounterFeedback({
-                        type: 'error',
-                        message: 'Settlement invoice record is still syncing from Firestore.',
-                      });
-                    }
-                  }}
+                  onClick={() => handleOpenBillForOrder(selectedOrderForDetail)}
                 >
                   View / Print Tax Invoice
                 </Button>

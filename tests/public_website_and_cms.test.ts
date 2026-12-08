@@ -4,7 +4,10 @@ import path from 'node:path';
 import {
   DEFAULT_OPENING_HOURS,
   DEFAULT_RESERVATION_SLOTS,
+  buildCelebrationSpecialRequest,
   buildRestaurantJsonLd,
+  DPDP_INQUIRY_NOTICE_VERSION,
+  DPDP_INQUIRY_PURPOSE,
   checkContactSpamCooldown,
   computeOpeningStatus,
   generateReservationCode,
@@ -17,12 +20,16 @@ import {
   resolveFontPairing,
   resolveThemePresetColors,
   sanitizeRestaurantSlug,
+  summarizeFloorTables,
   validateContactSubmission,
   validateGalleryImageFile,
   validateOfferConditions,
   validateReservationInput,
 } from '../src/services/websiteLogic';
-import { websiteRepository } from '../src/services/firebase/websiteRepository';
+import {
+  buildDefaultGalleryImages,
+  websiteRepository,
+} from '../src/services/firebase/websiteRepository';
 import { dbAdapter } from '../src/services/databaseAdapter';
 import {
   buildOnlineUpiUri,
@@ -373,6 +380,52 @@ describe('Public Website Pure Business Logic', () => {
     expect(clearedCooldown.allowed).toBe(true);
   });
 
+  it('requires explicit DPDP Act 2023 consent on contact inquiries and stores consent audit metadata', async () => {
+    const missingConsent = validateContactSubmission({
+      fullName: 'Priya Verma',
+      mobileNumber: '9876543210',
+      subject: 'Corporate Event Inquiry',
+      message: 'We want to book a private dining area for 18 colleagues next Saturday.',
+      requireConsent: true,
+    });
+    expect(missingConsent.valid).toBe(false);
+    expect(missingConsent.errors.some((e) => e.toLowerCase().includes('consent'))).toBe(true);
+
+    const declinedConsent = validateContactSubmission({
+      fullName: 'Priya Verma',
+      mobileNumber: '9876543210',
+      subject: 'Corporate Event Inquiry',
+      message: 'We want to book a private dining area for 18 colleagues next Saturday.',
+      dpdpConsentGiven: false,
+      requireConsent: true,
+    });
+    expect(declinedConsent.valid).toBe(false);
+
+    const restId = 'rest-dpdp-test';
+    await expect(
+      websiteRepository.submitContactMessage(restId, {
+        fullName: 'Priya Verma',
+        mobileNumber: '9876543210',
+        subject: 'Corporate Event Inquiry',
+        message: 'We want to book a private dining area for 18 colleagues next Saturday.',
+        dpdpConsentGiven: false,
+      })
+    ).rejects.toThrow(/consent|DPDP/i);
+
+    const saved = await websiteRepository.submitContactMessage(restId, {
+      fullName: 'Priya Verma',
+      mobileNumber: '9876543210',
+      subject: 'Corporate Event Inquiry',
+      message: 'We want to book a private dining area for 18 colleagues next Saturday.',
+      dpdpConsentGiven: true,
+    });
+    expect(saved.dpdpConsentGiven).toBe(true);
+    expect(saved.dpdpNoticeVersion).toBe(DPDP_INQUIRY_NOTICE_VERSION);
+    expect(saved.dpdpPurpose).toBe(DPDP_INQUIRY_PURPOSE);
+    expect(typeof saved.dpdpConsentTimestamp).toBe('string');
+    expect(saved.dpdpConsentTimestamp!.length).toBeGreaterThan(10);
+  });
+
   it('validates gallery image MIME types, file size limits, and safe image URLs', () => {
     expect(validateGalleryImageFile({ type: 'image/jpeg', size: 500_000 }).valid).toBe(true);
     expect(validateGalleryImageFile({ type: 'image/webp', size: 1_200_000 }).valid).toBe(true);
@@ -598,4 +651,43 @@ describe('Online Ordering Checkout Logic & Staff Menu Management', () => {
     dbAdapter.deleteMenuItem(added!.id);
     expect(dbAdapter.getMenuItems().some((m) => m.id === added!.id)).toBe(false);
   });
+
+  it('summarizes live floor table availability, formats birthday celebration notes, and includes full cafe & restaurant tour defaults', () => {
+    const summary = summarizeFloorTables([
+      { status: 'AVAILABLE', seating_capacity: 4, is_active: true },
+      { status: 'AVAILABLE', seating_capacity: 6, is_active: true },
+      { status: 'OCCUPIED', seating_capacity: 4, is_active: true },
+      { status: 'RESERVED', seating_capacity: 2, is_active: true },
+      { status: 'CLEANING', seating_capacity: 4, is_active: true },
+      { status: 'OUT_OF_SERVICE', seating_capacity: 8, is_active: true },
+      { status: 'AVAILABLE', seating_capacity: 2, is_active: false },
+    ]);
+    expect(summary.totalTables).toBe(5);
+    expect(summary.availableTables).toBe(2);
+    expect(summary.occupiedTables).toBe(1);
+    expect(summary.reservedTables).toBe(1);
+    expect(summary.cleaningTables).toBe(1);
+    expect(summary.availableSeats).toBe(10);
+
+    const celebText = buildCelebrationSpecialRequest({
+      preferredTableNumber: 'T-05',
+      seatingPreference: 'Outdoor Courtyard',
+      occasion: 'Birthday',
+      celebrationDate: '2026-12-28',
+      honoreeName: 'Aarav',
+      celebrationExtras: ['Birthday Cake Setup', 'Balloons & Table Decor'],
+      specialRequest: 'Window side please',
+    });
+    expect(celebText).toContain('Table T-05');
+    expect(celebText).toContain('Birthday');
+    expect(celebText).toContain('Aarav');
+    expect(celebText.length).toBeLessThanOrEqual(300);
+
+    const defaultTour = buildDefaultGalleryImages('rest-001-main');
+    expect(defaultTour.length).toBeGreaterThanOrEqual(6);
+    expect(new Set(defaultTour.map((img) => img.category))).toEqual(
+      new Set(['INTERIOR', 'FOOD', 'EVENTS'])
+    );
+  });
 });
+

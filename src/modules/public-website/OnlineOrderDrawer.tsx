@@ -53,6 +53,8 @@ interface OnlineOrderDrawerProps {
   primaryColor: string;
   headingFont: string;
   buttonRadiusClass: string;
+  onOrderPlaced?: (order: OnlineOrder) => void;
+  onTrackOrderOnPage?: (orderCode: string) => void;
 }
 
 export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
@@ -65,6 +67,8 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
   primaryColor,
   headingFont,
   buttonRadiusClass,
+  onOrderPlaced,
+  onTrackOrderOnPage,
 }) => {
   const settings = dbAdapter.getSettings();
   const paymentSettings = dbAdapter.getPaymentSettings();
@@ -115,16 +119,31 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
   const [trackLoading, setTrackLoading] = useState(false);
   const [trackedOrder, setTrackedOrder] = useState<OnlineOrder | null>(null);
   const [trackError, setTrackError] = useState<string | null>(null);
+  const [recentOrderCodes, setRecentOrderCodes] = useState<string[]>(() =>
+    websiteRepository.getMyRecentOnlineOrderCodes()
+  );
 
   // Close on Escape key
   useEffect(() => {
     if (!isOpen) return;
+    setRecentOrderCodes(websiteRepository.getMyRecentOnlineOrderCodes());
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
+
+  // Live subscription when tracking an order code inside drawer
+  useEffect(() => {
+    if (!isOpen || step !== 'TRACK' || !trackCode.trim()) return;
+    return websiteRepository.subscribeToOnlineOrderByCode(restaurantId, trackCode.trim(), (found) => {
+      if (found) {
+        setTrackedOrder(found);
+        setTrackError(null);
+      }
+    });
+  }, [isOpen, step, restaurantId, trackCode]);
 
   const orderItems: OnlineOrderItem[] = useMemo(() => {
     const result: OnlineOrderItem[] = [];
@@ -358,6 +377,10 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
       setPlacedOrder(created);
       setTrackCode(created.orderCode);
       setTrackedOrder(created);
+      setRecentOrderCodes(websiteRepository.getMyRecentOnlineOrderCodes());
+      if (onOrderPlaced) {
+        onOrderPlaced(created);
+      }
       setQuantities({});
       setAppliedCoupon(null);
       setCouponDiscount(0);
@@ -940,7 +963,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                     />
                     <span>
                       I have completed the online payment of{' '}
-                      <strong>{formatCurrency(totals.totalAmount)}</strong> and entered the valid transaction reference above.
+                      <strong>{formatCurrency(payableTotalAmount)}</strong> and entered the valid transaction reference above.
                     </span>
                   </label>
                 </div>
@@ -987,7 +1010,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                   </span>
                 </div>
                 <strong className="text-emerald-900 tabular-nums">
-                  {formatCurrency(totals.totalAmount)}
+                  {formatCurrency(payableTotalAmount)}
                 </strong>
               </div>
 
@@ -1146,13 +1169,33 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
         {/* ============================================================== */}
         {step === 'CONFIRMED' && placedOrder && (
           <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-5 space-y-4">
-            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-start gap-2.5">
-              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-600" />
-              <div className="text-xs text-emerald-950">
-                <p className="font-bold">Online Order Confirmed &amp; Queued!</p>
-                <p className="text-emerald-800 mt-0.5">
-                  Payment ref verified at submission. Printing your receipt below.
-                </p>
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-2">
+              <div className="flex items-start gap-2.5">
+                <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-600" />
+                <div className="text-xs text-emerald-950 flex-1">
+                  <p className="font-bold">Online Order Sent to Cashier!</p>
+                  <p className="text-emerald-800 mt-0.5">
+                    Save your unique order code <strong className="font-mono">{placedOrder.orderCode}</strong> to track live kitchen &amp; delivery updates anytime.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 bg-white border border-emerald-200 rounded-lg px-3 py-2">
+                <div>
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-stone-500">
+                    Live Tracking Code
+                  </span>
+                  <span className="text-lg font-mono font-black text-stone-900">
+                    {placedOrder.orderCode}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('code-banner', placedOrder.orderCode)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-stone-300 bg-stone-50 text-xs font-semibold text-stone-800 hover:bg-stone-100"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedKey === 'code-banner' ? 'Copied' : 'Copy Code'}</span>
+                </button>
               </div>
             </div>
 
@@ -1164,6 +1207,19 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
               printerSubtitle={`Tracking ${placedOrder.orderCode}`}
               actions={
                 <>
+                  {onTrackOrderOnPage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onTrackOrderOnPage(placedOrder.orderCode);
+                        onClose();
+                      }}
+                      className={`px-4 py-2 text-xs font-semibold text-white ${buttonRadiusClass}`}
+                      style={{ backgroundColor: primaryColor }}
+                    >
+                      Track Live on Page
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => window.print()}
@@ -1175,17 +1231,9 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                   <button
                     type="button"
                     onClick={resetForNewOrder}
-                    className={`px-4 py-2 text-xs font-semibold text-white ${buttonRadiusClass}`}
-                    style={{ backgroundColor: primaryColor }}
-                  >
-                    Place Another Order
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onClose}
                     className="px-3.5 py-2 text-xs font-semibold border border-stone-300 bg-white rounded-lg text-stone-700 hover:bg-stone-50"
                   >
-                    Done
+                    New Order
                   </button>
                 </>
               }
@@ -1281,7 +1329,7 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                 <input
                   type="text"
                   value={trackCode}
-                  onChange={(e) => setTrackCode(e.target.value)}
+                  onChange={(e) => setTrackCode(e.target.value.toUpperCase())}
                   placeholder="ONL-XXXXXX"
                   className="flex-1 px-3 py-2 text-xs font-mono uppercase rounded-lg border border-stone-300 bg-stone-50 focus:outline-none"
                 />
@@ -1294,6 +1342,24 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                   {trackLoading ? 'Checking...' : 'Track'}
                 </button>
               </form>
+              {recentOrderCodes.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-stone-500">Recent codes:</span>
+                  {recentOrderCodes.map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => {
+                        setTrackCode(code);
+                        setTrackError(null);
+                      }}
+                      className="px-2 py-0.5 rounded border border-stone-300 bg-stone-50 font-mono font-semibold text-stone-800 hover:bg-stone-100"
+                    >
+                      {code}
+                    </button>
+                  ))}
+                </div>
+              )}
               {trackError && <p className="text-xs text-red-600 font-medium">{trackError}</p>}
 
               {trackedOrder && (
@@ -1309,12 +1375,26 @@ export const OnlineOrderDrawer: React.FC<OnlineOrderDrawerProps> = ({
                     <strong>{formatCurrency(trackedOrder.totalAmount)}</strong>
                   </p>
                   <p className="text-stone-500">
-                    Payment Ref: <span className="font-mono">{trackedOrder.paymentReference}</span> ({trackedOrder.paymentStatus})
+                    Payment: {trackedOrder.paymentMethod} · Ref:{' '}
+                    <span className="font-mono">{trackedOrder.paymentReference}</span> ({trackedOrder.paymentStatus})
                   </p>
                   {trackedOrder.staffNote && (
                     <p className="p-2 rounded bg-stone-50 border border-stone-200 text-stone-800">
                       Kitchen Note: {trackedOrder.staffNote}
                     </p>
+                  )}
+                  {onTrackOrderOnPage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onTrackOrderOnPage(trackedOrder.orderCode);
+                        onClose();
+                      }}
+                      className="text-xs font-semibold underline"
+                      style={{ color: primaryColor }}
+                    >
+                      Open Full Live Tracker on Page
+                    </button>
                   )}
                 </div>
               )}

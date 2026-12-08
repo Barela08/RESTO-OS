@@ -154,9 +154,14 @@ class VoiceAnnouncementService {
       ) {
         return true;
       }
+      if (eventType === 'ORDER_CONFIRMATION_NEEDED' && isOnlineOrder) {
+        return true;
+      }
       return [
         'NEW_ORDER',
         'NEW_TABLE_ORDER',
+        'ONLINE_ORDER',
+        'TABLE_BOOKING',
         'REQUEST_BILL',
         'PAYMENT_RECEIVED',
         'REPEAT_SCAN',
@@ -166,8 +171,8 @@ class VoiceAnnouncementService {
     }
 
     if (role === 'waiter') {
-      // Waiter ONLY handles restaurant dine-in table orders/calls — never online website orders
-      if (isOnlineOrder) {
+      // Waiter ONLY handles restaurant dine-in table orders/calls — never online website orders or website bookings
+      if (isOnlineOrder || eventType === 'ONLINE_ORDER' || eventType === 'TABLE_BOOKING') {
         return false;
       }
       // If order/table is assigned to another waiter, skip personal waiter alert
@@ -204,7 +209,22 @@ class VoiceAnnouncementService {
     language: VoiceLanguage = 'hi',
     targetRole?: StaffRoleType
   ): string {
-    const isOnlineOrder = isOnlineWebsiteOrderPayload(payload);
+    if (eventType === 'TABLE_BOOKING') {
+      const guestName = payload.guest_name || payload.customer_name || 'Guest';
+      const guestCount = payload.guest_count || 2;
+      const dateStr = payload.reservation_date || '';
+      const timeStr = payload.reservation_time || '';
+      const occasion = payload.occasion && payload.occasion !== 'None' ? payload.occasion : '';
+      const occasionHi = occasion ? ` (${occasion})` : '';
+      const occasionEn = occasion ? ` for ${occasion}` : '';
+
+      if (language === 'hi') {
+        return `Cashier dhyan dein! ${guestName} ki taraf se ${guestCount} guests ke liye nayi table booking${occasionHi} aayi hai${dateStr ? `, ${dateStr}` : ''}${timeStr ? ` ${timeStr}` : ''}. Kripya confirm karein.`;
+      }
+      return `Attention Cashier! New table booking request from ${guestName} for ${guestCount} guests${occasionEn}${dateStr ? ` on ${dateStr}` : ''}${timeStr ? ` at ${timeStr}` : ''}. Please review and confirm.`;
+    }
+
+    const isOnlineOrder = isOnlineWebsiteOrderPayload(payload) || eventType === 'ONLINE_ORDER';
     const parsedOnline = parseOnlineOrderTableTag(payload.table_number || payload.tableNumber);
     const fulfillment =
       String(payload.fulfillment_type || payload.fulfillmentType || parsedOnline.fulfillmentType || 'DELIVERY').toUpperCase() === 'PICKUP'
@@ -214,8 +234,17 @@ class VoiceAnnouncementService {
     const onlineLabel = orderCode ? `Online ${fulfillment} order ${orderCode}` : `Online ${fulfillment} order`;
 
     if (isOnlineOrder) {
+      const amountVal = Number(payload.amount || payload.total_amount || 0);
+      const amountTextHi = amountVal > 0 ? `, kul rashi ${Math.round(amountVal)} rupaye` : '';
+      const amountTextEn = amountVal > 0 ? ` of ₹${Math.round(amountVal)}` : '';
+      const payMethod = payload.payment_method ? ` ${payload.payment_method}` : '';
+      const payRef = payload.payment_reference ? ` reference ${payload.payment_reference}` : '';
+
       if (language === 'hi') {
         switch (eventType) {
+          case 'ONLINE_ORDER':
+          case 'ORDER_CONFIRMATION_NEEDED':
+            return `Cashier dhyan dein! Naya ${onlineLabel} aaya hai${amountTextHi}${payRef ? `, payment${payMethod}${payRef}` : ''}. Kripya payment verify karke kitchen bhejein.`;
           case 'NEW_ORDER':
           case 'NEW_TABLE_ORDER':
             return `Dhyan dijiye! Naya ${onlineLabel} kitchen mein confirm ho gaya hai. Kripya order check karein.`;
@@ -230,6 +259,9 @@ class VoiceAnnouncementService {
         }
       } else {
         switch (eventType) {
+          case 'ONLINE_ORDER':
+          case 'ORDER_CONFIRMATION_NEEDED':
+            return `Attention Cashier! New ${onlineLabel}${amountTextEn} received${payRef ? ` via${payMethod}${payRef}` : ''}. Please verify payment and confirm to kitchen.`;
           case 'NEW_ORDER':
           case 'NEW_TABLE_ORDER':
             return `Attention Kitchen! New ${onlineLabel} has been confirmed and sent for preparation.`;

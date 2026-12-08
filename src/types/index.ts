@@ -675,6 +675,8 @@ export type VoiceEventType =
   | 'ORDER_REJECTED'
   | 'ORDER_EXPIRED'
   | 'ORDER_ESCALATED'
+  | 'ONLINE_ORDER'
+  | 'TABLE_BOOKING'
   | 'CALL_WAITER'
   | 'REQUEST_BILL'
   | 'ORDER_READY'

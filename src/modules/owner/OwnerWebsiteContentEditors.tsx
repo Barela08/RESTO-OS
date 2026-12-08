@@ -1047,7 +1047,19 @@ export const OperationsInboxPanel: React.FC<OperationsInboxPanelProps> = ({
                       from {msg.fullName} ({msg.mobileNumber})
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {msg.dpdpConsentGiven ? (
+                      <span
+                        title={`Consent given at ${msg.dpdpConsentTimestamp || msg.createdAt} (${msg.dpdpNoticeVersion || 'DPDP-2023-v1'})`}
+                        className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      >
+                        DPDP Consent Verified ({msg.dpdpNoticeVersion || 'DPDP-2023-v1'})
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                        Pre-Consent Record
+                      </span>
+                    )}
                     <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
                       {msg.status}
                     </span>
@@ -1066,6 +1078,11 @@ export const OperationsInboxPanel: React.FC<OperationsInboxPanelProps> = ({
                   </div>
                 </div>
                 <p className="text-xs text-slate-700 leading-relaxed">{msg.message}</p>
+                {msg.dpdpConsentGiven && (
+                  <p className="text-[10px] text-slate-500">
+                    Purpose: {msg.dpdpPurpose || 'Inquiry response'} · Consented on {new Date(msg.dpdpConsentTimestamp || msg.createdAt).toLocaleString()}
+                  </p>
+                )}
               </div>
             ))}
           </div>

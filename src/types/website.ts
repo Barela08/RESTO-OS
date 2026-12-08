@@ -212,6 +212,12 @@ export interface TableReservation {
   reservationDate: string; // YYYY-MM-DD
   reservationTime: string; // HH:mm
   guestCount: number;
+  occasion?: string;
+  celebrationDate?: string;
+  honoreeName?: string;
+  celebrationExtras?: string[];
+  seatingPreference?: string;
+  preferredTableNumber?: string;
   specialRequest?: string;
   status: ReservationStatus;
   staffNote?: string;
@@ -232,6 +238,10 @@ export interface ContactMessage {
   message: string;
   status: ContactMessageStatus;
   createdAt: string;
+  dpdpConsentGiven?: boolean;
+  dpdpConsentTimestamp?: string;
+  dpdpNoticeVersion?: string;
+  dpdpPurpose?: string;
 }
 
 export interface PublicCustomerReview {

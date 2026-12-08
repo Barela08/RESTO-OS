@@ -221,11 +221,13 @@ export class NotificationEventService {
         case 'ORDER_REJECTED':
         case 'ORDER_EXPIRED':
         case 'ORDER_ESCALATED':
+        case 'ONLINE_ORDER':
+        case 'TABLE_BOOKING':
         case 'CALL_WAITER':
         case 'PAYMENT_RECEIVED':
         case 'REQUEST_BILL':
         default:
-          // Kitchen must NOT receive unconfirmed pending orders, waiter calls, or payment alerts
+          // Kitchen must NOT receive unconfirmed pending orders, bookings, waiter calls, or payment alerts
           return {
             notify: false,
             sound: 'NONE',
@@ -238,8 +240,8 @@ export class NotificationEventService {
     }
 
     if (role === 'waiter') {
-      // Waiter strictly handles restaurant dine-in table orders/calls — NEVER online website orders
-      if (isOnlineOrder) {
+      // Waiter strictly handles restaurant dine-in table orders/calls — NEVER online website orders or website table bookings
+      if (isOnlineOrder || eventType === 'ONLINE_ORDER' || eventType === 'TABLE_BOOKING') {
         return {
           notify: false,
           sound: 'NONE',
@@ -295,8 +297,11 @@ export class NotificationEventService {
 
     if (role === 'counter') {
       if (
-        (eventType === 'ORDER_READY' || eventType === 'ORDER_SERVED') &&
-        (isOnlineOrder || eventPayload?.notify_counter === true)
+        eventType === 'ONLINE_ORDER' ||
+        eventType === 'TABLE_BOOKING' ||
+        (eventType === 'ORDER_CONFIRMATION_NEEDED' && isOnlineOrder) ||
+        ((eventType === 'ORDER_READY' || eventType === 'ORDER_SERVED') &&
+          (isOnlineOrder || eventPayload?.notify_counter === true))
       ) {
         return {
           notify: true,
@@ -359,6 +364,8 @@ export class NotificationEventService {
       eventType === 'ORDER_CONFIRMATION_NEEDED';
     const isOrderEvent = eventType === 'NEW_ORDER' || eventType === 'ORDER_CONFIRMED';
     const isCounterEvent =
+      eventType === 'ONLINE_ORDER' ||
+      eventType === 'TABLE_BOOKING' ||
       eventType === 'REQUEST_BILL' ||
       eventType === 'PAYMENT_RECEIVED' ||
       eventType === 'ORDER_ESCALATED';
@@ -381,6 +388,9 @@ export class NotificationEventService {
 
   public getTargetRolesForEvent(eventType: PersistentNotificationEventType): DeviceRoleContext[] {
     switch (eventType) {
+      case 'ONLINE_ORDER':
+      case 'TABLE_BOOKING':
+        return ['counter', 'owner', 'admin'];
       case 'ORDER_CONFIRMATION_NEEDED':
         return ['waiter', 'counter', 'admin', 'owner', 'customer'];
       case 'ORDER_ESCALATED':

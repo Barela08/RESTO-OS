@@ -134,6 +134,14 @@ export const PublicHeroSection: React.FC<PublicHeroSectionProps> = ({
                 {content.tertiaryCtaLabel}
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => onNavigateLink('#track-order')}
+              className="px-3 py-3 text-sm font-medium text-stone-200 hover:text-white underline underline-offset-4 transition-colors"
+            >
+              Track Order
+            </button>
           </div>
         </div>
       </div>

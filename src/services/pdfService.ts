@@ -3,14 +3,20 @@
 // ====================================================================
 
 import { Invoice, Order, Restaurant } from '../types';
+import type { OnlineOrder } from '../types/website';
 import { formatCurrency } from '../utils/currency';
 import { formatDateTime } from '../utils/date';
+import {
+  formatOrderTargetLabel,
+  isOnlineWebsiteOrderPayload,
+} from '../utils/orderSource';
 
 export class PDFInvoiceService {
   public static async generateInvoicePDF(
     invoice: Invoice,
     restaurant: Restaurant,
-    order?: Order
+    order?: Order,
+    onlineOrder?: OnlineOrder
   ): Promise<void> {
     const { default: jsPDF } = await import('jspdf');
     const doc = new jsPDF({
@@ -20,7 +26,6 @@ export class PDFInvoiceService {
     });
 
     const primaryColor = '#111827';
-    const accentColor = '#7047EB';
 
     // Header Background
     doc.setFillColor(17, 24, 39); // #111827
@@ -36,6 +41,28 @@ export class PDFInvoiceService {
     doc.setFontSize(9);
     doc.text(`${restaurant.address}, ${restaurant.city} - Phone: ${restaurant.phone}`, 14, 23);
     doc.text(`GSTIN: ${restaurant.gstin || '29ABCDE1234F1Z5'} | FSSAI: ${restaurant.fssai_license || '11223344556677'}`, 14, 29);
+
+    const isOnline =
+      Boolean(onlineOrder) ||
+      isOnlineWebsiteOrderPayload({
+        order_id: order?.id || invoice.order_id,
+        table_id: invoice.table_id,
+        table_number: order?.table?.table_number || (order as any)?.table_number,
+        order_source: order?.order_source,
+        fulfillment_type: order?.fulfillment_type,
+      });
+
+    const tableOrChannelLabel = isOnline
+      ? onlineOrder
+        ? `${onlineOrder.fulfillmentType === 'PICKUP' ? 'Self Pickup' : 'Online Delivery'} (${onlineOrder.orderCode})`
+        : formatOrderTargetLabel({
+            order_id: order?.id || invoice.order_id,
+            table_id: invoice.table_id,
+            table_number: order?.table?.table_number || (order as any)?.table_number || order?.order_number,
+            order_source: order?.order_source || 'ONLINE_WEBSITE',
+            fulfillment_type: order?.fulfillment_type,
+          })
+      : order?.table?.table_number || `Table #${invoice.table_id.substring(0, 5)}`;
 
     // Invoice Meta Header
     doc.setTextColor(primaryColor);
@@ -59,17 +86,21 @@ export class PDFInvoiceService {
     doc.setFont('helvetica', 'normal');
     doc.text(`${invoice.payment_method} (${invoice.transaction_ref || 'CONFIRMED'})`, 36, 68);
 
-    // Table & Customer Box (Right column)
+    // Table / Order Channel & Customer Box (Right column)
     doc.setFont('helvetica', 'bold');
-    doc.text(`Table:`, 140, 56);
+    doc.text(isOnline ? `Channel:` : `Table:`, 135, 56);
     doc.setFont('helvetica', 'normal');
-    doc.text(`Table #${invoice.table_id.substring(0, 5)}`, 160, 56);
+    doc.text(tableOrChannelLabel, 155, 56);
 
-    if (invoice.customer_phone) {
+    if (invoice.customer_phone || invoice.customer_name) {
       doc.setFont('helvetica', 'bold');
-      doc.text(`Customer:`, 140, 62);
+      doc.text(`Customer:`, 135, 62);
       doc.setFont('helvetica', 'normal');
-      doc.text(`${invoice.customer_name || 'Guest'} (${invoice.customer_phone})`, 160, 62);
+      doc.text(
+        `${invoice.customer_name || 'Guest'}${invoice.customer_phone ? ` (${invoice.customer_phone})` : ''}`,
+        155,
+        62
+      );
     }
 
     // Line Divider
@@ -90,8 +121,20 @@ export class PDFInvoiceService {
     let y = 92;
     doc.setFont('helvetica', 'normal');
 
-    if (order && order.items && order.items.length > 0) {
-      order.items.forEach(item => {
+    const lineItems =
+      order && order.items && order.items.length > 0
+        ? order.items
+        : onlineOrder && onlineOrder.items && onlineOrder.items.length > 0
+        ? onlineOrder.items.map((it) => ({
+            item_name: it.name,
+            quantity: it.quantity,
+            unit_price: it.unitPrice,
+            total_price: it.totalPrice,
+          }))
+        : null;
+
+    if (lineItems) {
+      lineItems.forEach((item) => {
         doc.text(item.item_name, 18, y);
         doc.text(String(item.quantity), 122, y);
         doc.text(formatCurrency(item.unit_price), 145, y);
@@ -100,7 +143,7 @@ export class PDFInvoiceService {
       });
     } else {
       // Consolidated billing line
-      doc.text('Restaurant Food & Beverage Service (Consolidated Table Session)', 18, y);
+      doc.text('Restaurant Food & Beverage Service (Consolidated Session)', 18, y);
       doc.text('1', 122, y);
       doc.text(formatCurrency(invoice.subtotal_amount), 145, y);
       doc.text(formatCurrency(invoice.subtotal_amount), 175, y);
@@ -128,6 +171,27 @@ export class PDFInvoiceService {
     doc.text(formatCurrency(invoice.sgst_amount), rightValX, y);
     y += 6;
 
+    const deliveryFee = onlineOrder?.deliveryFee
+      ? onlineOrder.deliveryFee
+      : isOnline
+      ? Math.max(
+          0,
+          Math.round(
+            (invoice.total_amount -
+              (invoice.subtotal_amount +
+                invoice.cgst_amount +
+                invoice.sgst_amount -
+                (invoice.discount_amount || 0))) *
+              100
+          ) / 100
+        )
+      : 0;
+    if (deliveryFee > 0) {
+      doc.text('Delivery Fee:', rightLabelX, y);
+      doc.text(formatCurrency(deliveryFee), rightValX, y);
+      y += 6;
+    }
+
     if (invoice.discount_amount > 0) {
       doc.text('Discount:', rightLabelX, y);
       doc.text(`-${formatCurrency(invoice.discount_amount)}`, rightValX, y);
@@ -147,7 +211,7 @@ export class PDFInvoiceService {
     doc.setTextColor(107, 114, 128);
     doc.setFontSize(8);
     doc.setFont('helvetica', 'normal');
-    doc.text('Thank you for dining with us! System-generated tax invoice powered by RESTO OS — a product of HackifyPro.', 14, 275);
+    doc.text('Thank you for ordering with us! System-generated tax invoice powered by RESTO OS — a product of HackifyPro.', 14, 275);
     doc.text('For queries or reservations, contact: ' + restaurant.phone, 14, 280);
 
     // Save PDF

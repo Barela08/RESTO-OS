@@ -584,6 +584,8 @@ export type PersistentNotificationEventType =
   | 'ORDER_REJECTED'
   | 'ORDER_EXPIRED'
   | 'ORDER_ESCALATED'
+  | 'ONLINE_ORDER'
+  | 'TABLE_BOOKING'
   | 'ORDER_PREPARING'
   | 'ORDER_READY'
   | 'ORDER_SERVED'

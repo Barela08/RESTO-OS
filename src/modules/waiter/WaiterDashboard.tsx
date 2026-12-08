@@ -10,6 +10,8 @@ import {
   KitchenTicket,
   LoyaltyReward,
   Customer,
+  MenuCategory,
+  MenuItem,
   TableStatus,
   OrderStatus,
   WaiterAvailabilityStatus,
@@ -47,6 +49,13 @@ import {
   UserCheck,
   X,
   RotateCcw,
+  ClipboardList,
+  Plus,
+  Minus,
+  Search,
+  ShoppingBag,
+  Send,
+  Armchair,
 } from 'lucide-react';
 import { notificationEventService } from '../../services/firebase/notificationEventService';
 
@@ -72,7 +81,7 @@ export const WaiterDashboard: React.FC = () => {
 
   // Navigation & Filtering State - Supervisors default to ALL tables and ALL calls
   const [activeTab, setActiveTab] = useState<
-    'ALL' | 'FOOD_TABLES' | 'READY_AT_PASS' | 'COMPLETED_ORDERS' | 'SERVICE_CALLS' | 'REWARDS'
+    'ALL' | 'FOOD_TABLES' | 'TAKE_ORDER' | 'READY_AT_PASS' | 'COMPLETED_ORDERS' | 'SERVICE_CALLS' | 'REWARDS'
   >('ALL');
   const [tableFilter, setTableFilter] = useState<'MY_ASSIGNED' | 'ALL'>(
     isAdminOrSupervisor ? 'ALL' : 'MY_ASSIGNED'
@@ -80,6 +89,29 @@ export const WaiterDashboard: React.FC = () => {
   const [callFilter, setCallFilter] = useState<'MY_CALLS' | 'ALL_CALLS'>(
     isAdminOrSupervisor ? 'ALL_CALLS' : 'MY_CALLS'
   );
+
+  // Waiter Table-Select & Order Taking State
+  const [menuCategories, setMenuCategories] = useState<MenuCategory[]>(() => dbAdapter.getCategories());
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(() => dbAdapter.getMenuItems());
+  const [selectedOrderTableId, setSelectedOrderTableId] = useState<string>('');
+  const [orderTableStatusFilter, setOrderTableStatusFilter] = useState<'ALL' | 'AVAILABLE' | 'OCCUPIED'>('ALL');
+  const [orderMenuSearch, setOrderMenuSearch] = useState<string>('');
+  const [orderMenuCategoryId, setOrderMenuCategoryId] = useState<string>('ALL');
+  const [orderVegOnly, setOrderVegOnly] = useState<boolean>(false);
+  const [waiterCart, setWaiterCart] = useState<
+    Array<{
+      menuItemId: string;
+      itemName: string;
+      unitPrice: number;
+      quantity: number;
+      specialInstructions: string;
+    }>
+  >([]);
+  const [waiterGuestName, setWaiterGuestName] = useState<string>('');
+  const [waiterGuestPhone, setWaiterGuestPhone] = useState<string>('');
+  const [waiterOrderNotes, setWaiterOrderNotes] = useState<string>('');
+  const [waiterPaymentMode, setWaiterPaymentMode] = useState<'PAY_AT_COUNTER' | 'CASH' | 'UPI_AT_COUNTER'>('PAY_AT_COUNTER');
+  const [submittingWaiterOrder, setSubmittingWaiterOrder] = useState<boolean>(false);
 
   // Interactive Table Action Modal
   const [selectedTable, setSelectedTable] = useState<RestaurantTable | null>(null);
@@ -125,6 +157,8 @@ export const WaiterDashboard: React.FC = () => {
       setTables([...dbAdapter.getTables()]);
       setOrders([...dineInOrders]);
       setWaiterCalls([...dbAdapter.getWaiterCalls()]);
+      setMenuCategories([...dbAdapter.getCategories()]);
+      setMenuItems([...dbAdapter.getMenuItems()]);
       const rosterEntry = dbAdapter
         .getWaiterAvailabilityRoster()
         .find((w) => w.staffId === currentWaiterId);
@@ -324,6 +358,146 @@ export const WaiterDashboard: React.FC = () => {
           ? 'Your status is BUSY — incoming QR orders are routed to available colleagues.'
           : 'Your status is OFFLINE — pending orders have been reassigned.',
     });
+  };
+
+  // Waiter Table-Select & Order Taking Helpers
+  const selectedOrderTable = tables.find((t) => t.id === selectedOrderTableId) || null;
+  const activeOrderTables = tables.filter((t) => {
+    if (t.is_active === false) return false;
+    if (orderTableStatusFilter === 'AVAILABLE') return t.status === 'AVAILABLE';
+    if (orderTableStatusFilter === 'OCCUPIED') return t.status === 'OCCUPIED' || t.status === 'PAYMENT_PENDING';
+    return t.status !== 'OUT_OF_SERVICE' && t.status !== 'DISABLED';
+  });
+
+  const filteredOrderMenuItems = menuItems.filter((item) => {
+    if (item.is_available === false) return false;
+    if (orderMenuCategoryId !== 'ALL' && item.category_id !== orderMenuCategoryId) return false;
+    if (orderVegOnly && !item.is_veg) return false;
+    const q = orderMenuSearch.trim().toLowerCase();
+    if (q) {
+      return (
+        item.name.toLowerCase().includes(q) ||
+        (item.description || '').toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const waiterCartSubtotal = waiterCart.reduce((s, it) => s + it.unitPrice * it.quantity, 0);
+  const currentTaxSettings = dbAdapter.getSettings();
+  const waiterCgstRate = Number(currentTaxSettings?.cgst_rate ?? 2.5);
+  const waiterSgstRate = Number(currentTaxSettings?.sgst_rate ?? 2.5);
+  const waiterCartCgst = Math.round(waiterCartSubtotal * (waiterCgstRate / 100) * 100) / 100;
+  const waiterCartSgst = Math.round(waiterCartSubtotal * (waiterSgstRate / 100) * 100) / 100;
+  const waiterCartTotal = Math.round((waiterCartSubtotal + waiterCartCgst + waiterCartSgst) * 100) / 100;
+
+  const openTakeOrderForTable = (table: RestaurantTable) => {
+    setSelectedOrderTableId(table.id);
+    setSelectedTable(null);
+    setActiveTab('TAKE_ORDER');
+    setActionFeedback(null);
+  };
+
+  const addToWaiterCart = (item: MenuItem) => {
+    setWaiterCart((prev) => {
+      const idx = prev.findIndex((c) => c.menuItemId === item.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          menuItemId: item.id,
+          itemName: item.name,
+          unitPrice: item.base_price,
+          quantity: 1,
+          specialInstructions: '',
+        },
+      ];
+    });
+  };
+
+  const updateWaiterCartQty = (menuItemId: string, delta: number) => {
+    setWaiterCart((prev) =>
+      prev
+        .map((c) =>
+          c.menuItemId === menuItemId ? { ...c, quantity: c.quantity + delta } : c
+        )
+        .filter((c) => c.quantity > 0)
+    );
+  };
+
+  const updateWaiterCartItemNote = (menuItemId: string, note: string) => {
+    setWaiterCart((prev) =>
+      prev.map((c) =>
+        c.menuItemId === menuItemId ? { ...c, specialInstructions: note } : c
+      )
+    );
+  };
+
+  const handleSubmitWaiterOrder = async () => {
+    if (submittingWaiterOrder) return;
+    if (!selectedOrderTable) {
+      setActionFeedback({
+        type: 'error',
+        message: 'Please select a floor table first before taking an order.',
+      });
+      return;
+    }
+    if (waiterCart.length === 0) {
+      setActionFeedback({
+        type: 'error',
+        message: 'Add at least one dish to place an order.',
+      });
+      return;
+    }
+
+    setSubmittingWaiterOrder(true);
+    setActionFeedback(null);
+    try {
+      const session = await dbAdapter.getOrCreateStaffTableSessionAsync({
+        tableId: selectedOrderTable.id,
+        customerName: waiterGuestName.trim() || undefined,
+        customerPhone: waiterGuestPhone.trim() || undefined,
+      });
+
+      const placedOrder = await dbAdapter.placeOrderAsync({
+        tableSessionId: session.id,
+        items: waiterCart.map((c) => ({
+          menuItemId: c.menuItemId,
+          quantity: c.quantity,
+          specialInstructions: c.specialInstructions.trim() || undefined,
+        })),
+        customerName: waiterGuestName.trim() || undefined,
+        customerPhone: waiterGuestPhone.trim() || undefined,
+        specialNotes:
+          waiterOrderNotes.trim() ||
+          `Taken at Table ${selectedOrderTable.table_number} by ${currentWaiterName}`,
+        preferredPaymentMode: waiterPaymentMode,
+        orderSource: 'STAFF_POS',
+        preAuthorizedStaff: true,
+        idempotencyKey: `wtr-${selectedOrderTable.id}-${Date.now()}`,
+      });
+
+      audioService.playCounterChime();
+      setWaiterCart([]);
+      setWaiterGuestName('');
+      setWaiterGuestPhone('');
+      setWaiterOrderNotes('');
+      setActionFeedback({
+        type: 'success',
+        message: `Order ${placedOrder.order_number} for Table ${selectedOrderTable.table_number} sent directly to Kitchen!`,
+      });
+    } catch (err: unknown) {
+      setActionFeedback({
+        type: 'error',
+        message: (err as Error).message || 'Could not submit table order.',
+      });
+    } finally {
+      setSubmittingWaiterOrder(false);
+    }
   };
 
   const handleAcceptPendingOrder = async (order: Order) => {
@@ -678,6 +852,21 @@ export const WaiterDashboard: React.FC = () => {
           >
             <UtensilsCrossed className="w-3.5 h-3.5" />
             <span>Food Tables ({displayedTables.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('TAKE_ORDER')}
+            className={`px-3.5 py-2 rounded-xl transition-all whitespace-nowrap flex items-center gap-1.5 ${
+              activeTab === 'TAKE_ORDER'
+                ? 'bg-emerald-600 text-white font-extrabold shadow-sm'
+                : 'bg-slate-900 text-emerald-300 hover:text-white border border-emerald-700/50'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5" />
+            <span>
+              Take Table Order
+              {waiterCart.length > 0 ? ` (${waiterCart.reduce((s, i) => s + i.quantity, 0)})` : ''}
+            </span>
           </button>
 
           <button
@@ -1498,14 +1687,26 @@ export const WaiterDashboard: React.FC = () => {
                         </div>
                       )}
 
-                      <div className="pt-2">
+                      <div className="pt-2 flex items-center gap-2">
                         <Button
                           size="sm"
                           variant="outline"
-                          className="w-full text-xs py-1.5 border-slate-700 text-slate-200 group-hover:border-brand-orange group-hover:text-white"
+                          className="flex-1 text-xs py-1.5 border-slate-700 text-slate-200 group-hover:border-brand-orange group-hover:text-white"
                           leftIcon={<Eye className="w-3.5 h-3.5 text-brand-orange" />}
                         >
-                          View Table & Orders
+                          View
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="success"
+                          className="flex-1 text-xs py-1.5 font-bold"
+                          leftIcon={<ClipboardList className="w-3.5 h-3.5" />}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openTakeOrderForTable(table);
+                          }}
+                        >
+                          Take Order
                         </Button>
                       </div>
                     </div>
@@ -1513,6 +1714,402 @@ export const WaiterDashboard: React.FC = () => {
                 })}
               </div>
             )}
+          </div>
+        )}
+
+        {/* 3B. WAITER TABLE-SELECT & ORDER TAKING DESK */}
+        {activeTab === 'TAKE_ORDER' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left Side: Table Picker + Menu Browser */}
+            <div className="lg:col-span-7 space-y-5">
+              {/* Step 1: Select Floor Table */}
+              <div className="bg-slate-900 rounded-2xl border border-slate-800 p-4 sm:p-5 space-y-3.5 shadow-card">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                  <div>
+                    <h3 className="font-extrabold text-sm uppercase tracking-wider text-white flex items-center gap-2">
+                      <Armchair className="w-4 h-4 text-emerald-400" />
+                      <span>Step 1 · Select Table</span>
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Choose any floor table to start a dining session or add dishes to an occupied table.
+                    </p>
+                  </div>
+                  <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800 text-[11px] font-bold self-start">
+                    {(['ALL', 'AVAILABLE', 'OCCUPIED'] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setOrderTableStatusFilter(st)}
+                        className={`px-2.5 py-1 rounded-lg transition-all ${
+                          orderTableStatusFilter === st
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {st === 'ALL' ? 'All' : st === 'AVAILABLE' ? 'Available' : 'Occupied'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {activeOrderTables.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">
+                    No floor tables match this status filter.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                    {activeOrderTables.map((t) => {
+                      const isSelected = selectedOrderTableId === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setSelectedOrderTableId(t.id)}
+                          className={`p-3 rounded-xl border text-left transition-all space-y-1.5 ${
+                            isSelected
+                              ? 'bg-emerald-950/60 border-2 border-emerald-400 shadow-sm'
+                              : 'bg-slate-950 border-slate-800 hover:border-slate-600'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-black text-xs text-white">
+                              Table {t.table_number}
+                            </span>
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                t.status === 'AVAILABLE'
+                                  ? 'bg-emerald-400'
+                                  : t.status === 'OCCUPIED'
+                                  ? 'bg-amber-400'
+                                  : 'bg-purple-400'
+                              }`}
+                            />
+                          </div>
+                          <p className="text-[10px] text-slate-400 truncate">
+                            {t.floor_area} · {t.seating_capacity} Seats
+                          </p>
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                            {t.status.replace('_', ' ')}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Step 2: Menu Selection */}
+              <div className="bg-slate-900 rounded-2xl border border-slate-800 p-4 sm:p-5 space-y-4 shadow-card">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                  <div>
+                    <h3 className="font-extrabold text-sm uppercase tracking-wider text-white flex items-center gap-2">
+                      <UtensilsCrossed className="w-4 h-4 text-brand-orange" />
+                      <span>Step 2 · Pick Dishes &amp; Drinks</span>
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Tap + to add dishes for{' '}
+                      <strong className="text-white">
+                        {selectedOrderTable ? `Table ${selectedOrderTable.table_number}` : 'the selected table'}
+                      </strong>
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={orderMenuSearch}
+                        onChange={(e) => setOrderMenuSearch(e.target.value)}
+                        placeholder="Search dish..."
+                        className="pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white placeholder:text-slate-500 w-40 sm:w-48 focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setOrderVegOnly((v) => !v)}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all ${
+                        orderVegOnly
+                          ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50'
+                          : 'bg-slate-950 text-slate-400 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      Veg Only
+                    </button>
+                  </div>
+                </div>
+
+                {/* Category Filter */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setOrderMenuCategoryId('ALL')}
+                    className={`px-3 py-1.5 rounded-xl whitespace-nowrap border ${
+                      orderMenuCategoryId === 'ALL'
+                        ? 'bg-brand-orange text-white border-brand-orange'
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                    }`}
+                  >
+                    All Menu ({menuItems.filter((m) => m.is_available !== false).length})
+                  </button>
+                  {menuCategories
+                    .filter((c) => c.is_active !== false)
+                    .map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setOrderMenuCategoryId(cat.id)}
+                        className={`px-3 py-1.5 rounded-xl whitespace-nowrap border ${
+                          orderMenuCategoryId === cat.id
+                            ? 'bg-brand-orange text-white border-brand-orange'
+                            : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                        }`}
+                      >
+                        {cat.name}
+                      </button>
+                    ))}
+                </div>
+
+                {/* Menu Grid */}
+                {filteredOrderMenuItems.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500">
+                    No available menu items match your filter.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[520px] overflow-y-auto pr-1">
+                    {filteredOrderMenuItems.map((item) => {
+                      const inCart = waiterCart.find((c) => c.menuItemId === item.id);
+                      return (
+                        <div
+                          key={item.id}
+                          className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                            inCart
+                              ? 'bg-emerald-950/25 border-emerald-600/50'
+                              : 'bg-slate-950 border-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  item.is_veg ? 'bg-emerald-400' : 'bg-red-400'
+                                }`}
+                              />
+                              <p className="font-bold text-xs text-white truncate">{item.name}</p>
+                            </div>
+                            <p className="text-xs font-mono font-extrabold text-brand-orange mt-1">
+                              {formatCurrency(item.base_price)}
+                            </p>
+                          </div>
+
+                          {inCart ? (
+                            <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-xl p-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => updateWaiterCartQty(item.id, -1)}
+                                className="p-1 rounded-lg hover:bg-slate-800 text-slate-200"
+                                aria-label={`Decrease ${item.name}`}
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="font-mono font-black text-xs text-white px-1.5">
+                                {inCart.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateWaiterCartQty(item.id, 1)}
+                                className="p-1 rounded-lg hover:bg-slate-800 text-emerald-400"
+                                aria-label={`Increase ${item.name}`}
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-xs py-1 px-2.5 border-slate-700 text-slate-200 hover:border-emerald-500 hover:text-emerald-300 shrink-0"
+                              leftIcon={<Plus className="w-3.5 h-3.5" />}
+                              onClick={() => addToWaiterCart(item)}
+                            >
+                              Add
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right Side: Live Table Order Ticket & Kitchen Dispatch */}
+            <div className="lg:col-span-5 bg-slate-900 rounded-2xl border border-slate-800 p-4 sm:p-5 space-y-4 shadow-card lg:sticky lg:top-6">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+                <div className="flex items-center gap-2">
+                  <ShoppingBag className="w-4 h-4 text-emerald-400" />
+                  <h3 className="font-extrabold text-sm uppercase tracking-wider text-white">
+                    Step 3 · Review &amp; Send KOT
+                  </h3>
+                </div>
+                {selectedOrderTable ? (
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-black text-xs">
+                    Table {selectedOrderTable.table_number}
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold text-[11px]">
+                    Pick a Table
+                  </span>
+                )}
+              </div>
+
+              {/* Guest Info */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Guest Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={waiterGuestName}
+                    onChange={(e) => setWaiterGuestName(e.target.value)}
+                    placeholder="e.g. Rahul Verma"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Guest Mobile (Optional)
+                  </label>
+                  <input
+                    type="tel"
+                    value={waiterGuestPhone}
+                    onChange={(e) => setWaiterGuestPhone(e.target.value)}
+                    placeholder="10-digit phone"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              {/* Cart Items */}
+              {waiterCart.length === 0 ? (
+                <div className="py-8 text-center bg-slate-950 rounded-xl border border-dashed border-slate-800 text-xs text-slate-500 space-y-1">
+                  <ShoppingBag className="w-7 h-7 mx-auto opacity-30" />
+                  <p>No dishes added yet.</p>
+                  <p className="text-[11px]">Tap + Add on dishes from the menu to build the order.</p>
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                  {waiterCart.map((c) => (
+                    <div
+                      key={c.menuItemId}
+                      className="p-2.5 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-white truncate">{c.itemName}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-lg px-1 py-0.5">
+                            <button
+                              type="button"
+                              onClick={() => updateWaiterCartQty(c.menuItemId, -1)}
+                              className="p-0.5 text-slate-300 hover:text-white"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="font-mono font-bold px-1 text-white">{c.quantity}</span>
+                            <button
+                              type="button"
+                              onClick={() => updateWaiterCartQty(c.menuItemId, 1)}
+                              className="p-0.5 text-emerald-400 hover:text-emerald-300"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <span className="font-mono font-bold text-emerald-400 min-w-[54px] text-right">
+                            {formatCurrency(c.unitPrice * c.quantity)}
+                          </span>
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        value={c.specialInstructions}
+                        onChange={(e) => updateWaiterCartItemNote(c.menuItemId, e.target.value)}
+                        placeholder="Item note (e.g. less spicy, no onion)..."
+                        className="w-full px-2.5 py-1 bg-slate-900 border border-slate-800 rounded-lg text-[11px] text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-brand-orange"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Order Note & Payment Preference */}
+              <div className="space-y-2.5 text-xs">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Kitchen / Table Note
+                  </label>
+                  <input
+                    type="text"
+                    value={waiterOrderNotes}
+                    onChange={(e) => setWaiterOrderNotes(e.target.value)}
+                    placeholder="Optional cooking instructions or serve sequence..."
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Preferred Bill Payment
+                  </label>
+                  <select
+                    value={waiterPaymentMode}
+                    onChange={(e) =>
+                      setWaiterPaymentMode(
+                        e.target.value as 'PAY_AT_COUNTER' | 'CASH' | 'UPI_AT_COUNTER'
+                      )
+                    }
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs font-semibold focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="PAY_AT_COUNTER">Pay at Counter</option>
+                    <option value="CASH">Cash Payment</option>
+                    <option value="UPI_AT_COUNTER">UPI at Counter</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Financial Summary */}
+              <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1 text-xs">
+                <div className="flex justify-between text-slate-400">
+                  <span>Subtotal</span>
+                  <span className="font-mono text-slate-200">{formatCurrency(waiterCartSubtotal)}</span>
+                </div>
+                <div className="flex justify-between text-slate-400">
+                  <span>CGST ({waiterCgstRate}%) + SGST ({waiterSgstRate}%)</span>
+                  <span className="font-mono text-slate-200">
+                    {formatCurrency(waiterCartCgst + waiterCartSgst)}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center pt-1.5 border-t border-slate-800 font-extrabold text-sm text-white">
+                  <span>Order Total</span>
+                  <span className="font-mono text-emerald-400 text-base">
+                    {formatCurrency(waiterCartTotal)}
+                  </span>
+                </div>
+              </div>
+
+              <Button
+                variant="success"
+                size="md"
+                className="w-full font-extrabold"
+                isLoading={submittingWaiterOrder}
+                disabled={!selectedOrderTable || waiterCart.length === 0 || submittingWaiterOrder}
+                leftIcon={<Send className="w-4 h-4" />}
+                onClick={handleSubmitWaiterOrder}
+              >
+                {selectedOrderTable
+                  ? `Send Order for Table ${selectedOrderTable.table_number} to Kitchen`
+                  : 'Select a Table to Place Order'}
+              </Button>
+            </div>
           </div>
         )}
 
@@ -1733,6 +2330,15 @@ export const WaiterDashboard: React.FC = () => {
                 Waiter Table Operations
               </h5>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <Button
+                  size="sm"
+                  variant="success"
+                  className="text-xs font-bold sm:col-span-2"
+                  leftIcon={<ClipboardList className="w-3.5 h-3.5" />}
+                  onClick={() => openTakeOrderForTable(selectedTable)}
+                >
+                  Take Order on Table {selectedTable.table_number}
+                </Button>
                 <Button
                   size="sm"
                   variant="primary"
